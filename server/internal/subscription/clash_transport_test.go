@@ -44,7 +44,7 @@ func TestClashTransportMapping(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			out := s.generateClash(user, nil, []string{c.link}, cfg)
+			out := s.generateClash(user, nil, []string{c.link}, cfg, newSkipStats())
 			if out == "" {
 				t.Fatalf("生成结果为空（链接未被解析？）link=%s", c.link)
 			}

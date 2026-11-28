@@ -291,7 +291,7 @@ func TestIssue141ContextCanceledNotCached(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // 请求已取消：所有取数都返回 ctx.Err()
 
-	body, err := h.renderCached(ctx, "tok", user, FormatBase64)
+	body, _, err := h.renderCached(ctx, "tok", user, FormatBase64)
 	if err != nil {
 		t.Fatalf("ctx 取消不该把错误抛给调用方（响应早已断开），实际 %v", err)
 	}
