@@ -306,7 +306,7 @@ func scanNode(row interface{ Scan(...any) error }) (*Node, error) {
 //
 // 排序沿用 Eloquent->get() 的隐式主键顺序，保证输出稳定。
 func (s *sqlStore) OnlineNodesForProtocol(ctx context.Context, protocol string, userID uint64) ([]Node, error) {
-	allowed, restricted, err := planregion.Allowed(ctx, s.db, userID)
+	allowed, restricted, strict, err := planregion.Allowed(ctx, s.db, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -326,7 +326,7 @@ func (s *sqlStore) OnlineNodesForProtocol(ctx context.Context, protocol string, 
 		  )`
 	args := []any{userID, userID}
 	if restricted {
-		clause, extra := planregion.NodeFilter(allowed)
+		clause, extra := planregion.NodeFilter(allowed, strict)
 		query += clause
 		args = append(args, extra...)
 	}

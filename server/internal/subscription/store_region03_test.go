@@ -100,6 +100,16 @@ var region03SchemaDDL = []string{
 		region_ids json DEFAULT NULL,
 		PRIMARY KEY (id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+	// 分组严格模式（regions.strict）：planregion.Allowed 会读它决定是否收紧过滤。
+	`CREATE TABLE regions (
+		id bigint unsigned NOT NULL AUTO_INCREMENT,
+		name varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,
+		sort int NOT NULL DEFAULT 0,
+		strict tinyint(1) NOT NULL DEFAULT 0,
+		created_at timestamp NULL DEFAULT NULL,
+		updated_at timestamp NULL DEFAULT NULL,
+		PRIMARY KEY (id)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	// 端到端 Generate 用例会读站点配置；空表即「全部取默认值」。
 	`CREATE TABLE site_configs (
 		id bigint unsigned NOT NULL AUTO_INCREMENT,

@@ -83,6 +83,8 @@ func (s *recFakeStore) NodeBinding(_ context.Context, nodeID uint64) (*uint64, *
 func (s *recFakeStore) NodeSetRegion(context.Context, uint64, *uint64) error { return nil }
 
 func (s *recFakeStore) NodeSetCapacity(context.Context, uint64, *int64) error { return nil }
+func (s *recFakeStore) NodeSetDispatchMode(context.Context, uint64, string) error  { return nil }
+func (s *recFakeStore) RegionSetStrict(context.Context, uint64, bool) error        { return nil }
 
 // ---- 假指标存储 ----
 

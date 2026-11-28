@@ -93,7 +93,7 @@ func (s *Scheduler) boundNodeInRegion(ctx context.Context, userID uint64, region
 // 口径与订阅过滤完全一致：套餐不限地区（region_ids 为 NULL）→ 一条都不删；
 // n.region_id IS NULL 的老节点不受套餐地区限制，同样不删。
 func (s *Scheduler) PrunePlanRegions(ctx context.Context, userID uint64) (int64, error) {
-	allowed, restricted, err := planregion.Allowed(ctx, s.db, userID)
+	allowed, restricted, _, err := planregion.Allowed(ctx, s.db, userID)
 	if err != nil {
 		return 0, err
 	}
@@ -118,7 +118,7 @@ func (s *Scheduler) PrunePlanRegions(ctx context.Context, userID uint64) (int64,
 // 套餐地区过滤（#地区功能-15）：套餐绑了地区就只在这些地区里分配；
 // 套餐不限地区（region_ids 为 NULL，老套餐）时 SQL 与升级前完全一致。
 func (s *Scheduler) unboundRegions(ctx context.Context, userID uint64) ([]int64, error) {
-	allowed, restricted, err := planregion.Allowed(ctx, s.db, userID)
+	allowed, restricted, _, err := planregion.Allowed(ctx, s.db, userID)
 	if err != nil {
 		return nil, err
 	}

@@ -233,11 +233,12 @@ func scheduleRecipientWhere(cfg scheduleMailConfig, now time.Time) (string, []an
 	switch cfg.UserStatus {
 	case "all":
 		// 不加状态条件
-	case "depleted":
-		where = append(where, "(",
-			"(u.expired_at IS NOT NULL AND u.expired_at < ?)",
-			"OR (u.traffic_limit > 0 AND u.traffic_used >= u.traffic_limit)",
-			"OR (u.monthly_traffic_limit > 0 AND u.monthly_traffic_used >= u.monthly_traffic_limit))")
+	case "depleted", "over", "expired":
+		// over / expired 是旧前端写入的历史值，统一按 depleted 处理（否则落 default 当 normal）。
+		// OR 条件必须拼成一条字符串，拆多个 append 元素会被 join(" AND ") 拼成 `AND ( AND (a) AND OR ...)`，MySQL 1064。
+		where = append(where, "((u.expired_at IS NOT NULL AND u.expired_at < ?)"+
+			" OR (u.traffic_limit > 0 AND u.traffic_used >= u.traffic_limit)"+
+			" OR (u.monthly_traffic_limit > 0 AND u.monthly_traffic_used >= u.monthly_traffic_limit))")
 		args = append(args, now)
 	default: // normal（含空值）
 		where = append(where,

@@ -178,12 +178,15 @@ func mailRecipientWhere(f MailRecipientFilter, now time.Time) (string, []any) {
 	case "all":
 		// 全部：所有【已启用且有邮箱】用户（含无套餐 / 已过期 / 已超量，但【不含被封禁】）。
 		// 用于「向全站已启用用户发宣传」，没买过套餐的人也能收到。
-	case "depleted":
-		// 已耗尽：过期 或 流量超量（二者都表示套餐已经用不了了）。
-		where = append(where, "(",
-			"(u.expired_at IS NOT NULL AND u.expired_at < ?)",
-			"OR (u.traffic_limit > 0 AND u.traffic_used >= u.traffic_limit)",
-			"OR (u.monthly_traffic_limit > 0 AND u.monthly_traffic_used >= u.monthly_traffic_limit))")
+	case "depleted", "over", "expired":
+		// 已耗尽：过期 或 流量超量（二者都表示套餐已经用不成了）。
+		// over / expired 是旧前端写入的历史值，这里一并按 depleted 处理；
+		// 不映射的话它们会落到 default 被当成 normal（语义反转：本来发给已过期用户）。
+		// 三个条件必须拼成一条字符串再 append —— 拆成多个 append 元素会被
+		// join(" AND ") 拼成 `AND ( AND (a) AND OR (b) ...)`，MySQL 报 1064。
+		where = append(where, "((u.expired_at IS NOT NULL AND u.expired_at < ?)"+
+			" OR (u.traffic_limit > 0 AND u.traffic_used >= u.traffic_limit)"+
+			" OR (u.monthly_traffic_limit > 0 AND u.monthly_traffic_used >= u.monthly_traffic_limit))")
 		args = append(args, now)
 	default: // normal：正常可用 = 未过期 且 未超量。
 		where = append(where,
