@@ -286,7 +286,7 @@ func TestProtocolMatrixClash(t *testing.T) {
 	for _, c := range matrixCombos() {
 		t.Run(c.name, func(t *testing.T) {
 			link := matrixLinkOf(t, c)
-			out := svc.generateClash(user, nil, []string{link}, cfg)
+			out := svc.generateClash(user, nil, []string{link}, cfg, newSkipStats())
 			if c.expectClashSkip {
 				// mihomo 不支持的组合必须整条跳过：写进去会让整份配置加载失败。
 				if strings.Contains(out, matrixNodeName+"-"+matrixInbound) {
@@ -351,7 +351,7 @@ func TestProtocolMatrixSingbox(t *testing.T) {
 	for _, c := range matrixCombos() {
 		t.Run(c.name, func(t *testing.T) {
 			link := matrixLinkOf(t, c)
-			out := svc.generateSingbox(user, nil, []string{link}, cfg)
+			out := svc.generateSingbox(user, nil, []string{link}, cfg, newSkipStats())
 
 			var doc struct {
 				Outbounds []map[string]any `json:"outbounds"`

@@ -26,6 +26,12 @@ const (
 	// DEFAULT_DEST / DEFAULT_SNI 是 Reality 缺省目标与 SNI。
 	DEFAULT_DEST = "www.cloudflare.com:443"
 	DEFAULT_SNI  = "www.cloudflare.com"
+
+	// DEFAULT_MIN_CLIENT_VER 是 realitySettings.minClientVer 的下限默认值。
+	//
+	// 留空时内核按 26.3.27 卡客户端版本，mihomo / sing-box 会握手失败（issue #152）；
+	// 显式写 1.0.0 等于「不限制」，同时避免留空带来的隐式下限。
+	DEFAULT_MIN_CLIENT_VER = "1.0.0"
 )
 
 // RenderData 是 render() 的全部输入（一次查询集齐，避免渲染期间数据漂移）。
@@ -591,9 +597,18 @@ func realitySettingsFor(ib RenderInbound, key []byte) (Object, error) {
 	}
 
 	// 高级字段：仅写「显式设置且非内核默认」的值（空值会让内核静默拒绝握手）。
+	//
+	// minClientVer 例外：留空时显式补 1.0.0。留空会让内核按 26.3.27 卡客户端，
+	// mihomo / sing-box 握手失败（issue #152）；1.0.0 等价于「不限制」。
 	for _, def := range realityAdvDefaults {
 		v, ok := public.Get(def.Key)
-		if !ok || v == nil || stringOf(v) == "" || equalScalar(v, def.Value) {
+		if !ok || v == nil || stringOf(v) == "" {
+			if def.Key == "minClientVer" {
+				out = append(out, Member{Key: def.Key, Value: DEFAULT_MIN_CLIENT_VER})
+			}
+			continue
+		}
+		if equalScalar(v, def.Value) {
 			continue
 		}
 		out = append(out, Member{Key: def.Key, Value: v})
