@@ -73,6 +73,11 @@ export const adminApi = {
   // 节点归属（region_id 传 null = 移出地区，回到全量下发）/ 容量上限（null = 不限）
   setNodeRegion: (id, regionId) => client.put(`/admin-api/nodes/${id}/region`, { region_id: regionId }),
   setNodeCapacity: (id, capacity) => client.put(`/admin-api/nodes/${id}/capacity`, { capacity }),
+  // 分发模式（nodes.dispatch_mode）：inherit 跟随 = 老机器行为 / group 只发组内 / full 全量。
+  // 字段名固定 dispatch_mode，取值只能是这三个字符串。
+  setNodeDispatchMode: (id, mode) => client.post(`/admin-api/nodes/${id}/dispatch-mode`, { dispatch_mode: mode }),
+  // 分组严格模式（regions.strict）：开 = 只输出该组机器 + 全量机器，未归组的机器不再漏入。
+  setRegionStrict: (id, strict) => client.post(`/admin-api/regions/${id}/strict`, { strict: !!strict }),
   // 单节点容量推荐（按最近 7 天内存样本反推）：
   //   data = { NodeID, Suggest, PerUserKB, Basis, Confidence: high|medium|low, Samples, Reason }
   // 后端未合入 / 节点没有样本时 404 或空：页面不显示建议值（不兜底编数字）。
