@@ -110,6 +110,13 @@ var nodesBindingDDL = []string{
 		plan_id bigint unsigned DEFAULT NULL,
 		PRIMARY KEY (id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+	// regions 只有 planregion.Allowed 读 strict 一列（判断分组严格模式）。
+	`CREATE TABLE regions (
+		id bigint unsigned NOT NULL AUTO_INCREMENT,
+		name varchar(64) NOT NULL,
+		strict tinyint(1) NOT NULL DEFAULT 0,
+		PRIMARY KEY (id)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	`CREATE TABLE plans (
 		id bigint unsigned NOT NULL AUTO_INCREMENT,
 		name varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,

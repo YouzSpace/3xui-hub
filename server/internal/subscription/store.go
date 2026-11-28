@@ -244,7 +244,7 @@ func (r *SQLRepository) SubscribableNodes(ctx context.Context, protocol string, 
 	// 而 PHP 是先把并发组全部铺完、再跑串行组 —— 分组错了，链接顺序就会变。
 	// driver_config 必须一起取：host_v6 存在里面（nodes 表没有该列，老库也不做 ALTER），
 	// 订阅按入站地址族选地址时要用。
-	allowed, restricted, err := planregion.Allowed(ctx, r.DB, userID)
+	allowed, restricted, strict, err := planregion.Allowed(ctx, r.DB, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -272,7 +272,7 @@ func (r *SQLRepository) SubscribableNodes(ctx context.Context, protocol string, 
 	if restricted {
 		// 按入站过滤（#入站级分组）：只留下「有效地区命中」入站的节点；
 		// 一个命中的入站都没有 → 整台节点不出现在订阅里。
-		clause, extra := planregion.InboundNodeFilter(allowed)
+		clause, extra := planregion.InboundNodeFilter(allowed, strict)
 		query += clause
 		args = append(args, extra...)
 	}
