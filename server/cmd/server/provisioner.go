@@ -38,17 +38,22 @@ func NewQueueProvisioner(db *sql.DB, queue *task.Queue, appKey []byte, logger *l
 
 // Dispatch 实现 api.Provisioner：为每个"用户可用"的 enabled 节点派发 ProvisionClientJob。
 //
-// 节点范围（#地区功能）：用户有绑定记录（user_nodes）时只在他绑定的节点上建号；
-// 一条绑定都没有时保持老行为 —— 全部 enabled 节点。
+// 节点范围按节点分发模式（nodes.dispatch_mode，与 nodeapi / subscription / api 同语义）：
+//   - full → 全量（不看绑定）；
+//   - group → 只在用户绑定的节点上建号；
+//   - inherit（默认，老数据）→ 该用户一条绑定都没有 → 全量；否则只在绑定节点上建号
+//     （升级前的原逻辑，按用户判空，不是按节点）。
 //
-// 兼容分支写在 SQL 里而不是先查一次绑定：注册/购买这条链路上 Dispatch 是同步调用，
+// 判定写在 SQL 里而不是先查一次绑定：注册/购买这条链路上 Dispatch 是同步调用，
 // 少一次往返就少一段锁窗口，两种情形也天然没有 TOCTOU（同一语句同一快照）。
 func (p *queueProvisioner) Dispatch(ctx context.Context, user *api.User) error {
 	const query = `SELECT id FROM nodes
 WHERE enabled = 1
   AND (
-    NOT EXISTS (SELECT 1 FROM user_nodes un0 WHERE un0.user_id = ?)
+    dispatch_mode = 'full'
     OR EXISTS (SELECT 1 FROM user_nodes un WHERE un.user_id = ? AND un.node_id = nodes.id)
+    OR (dispatch_mode = 'inherit'
+        AND NOT EXISTS (SELECT 1 FROM user_nodes un0 WHERE un0.user_id = ?))
   )`
 
 	uid := int64(user.ID)

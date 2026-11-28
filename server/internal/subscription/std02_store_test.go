@@ -130,6 +130,7 @@ func newStd02SubDB(t *testing.T, caseName string) (*sql.DB, string) {
 	for _, ddl := range []string{
 		"ALTER TABLE plans ADD COLUMN region_ids json DEFAULT NULL",
 		"ALTER TABLE nodes ADD COLUMN region_id bigint unsigned DEFAULT NULL",
+		"ALTER TABLE nodes ADD COLUMN dispatch_mode varchar(16) NOT NULL DEFAULT 'inherit'",
 		`CREATE TABLE user_nodes (
 			user_id bigint unsigned NOT NULL,
 			node_id bigint unsigned NOT NULL,

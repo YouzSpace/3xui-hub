@@ -1,17 +1,17 @@
 package api
 
-// /api/nodes 按「节点是否归属地区」过滤的集成测试（真连 MySQL，独立库 ch_region04_*，自建自删）。
+// /api/nodes 按 nodes.dispatch_mode 过滤的集成测试（真连 MySQL，独立库 ch_region04_*，自建自删）。
 //
 // 口径（与 nodeapi / subscription 同语义）：
-//   - 未归属地区（region_id IS NULL）的节点 → 对所有用户全量下发；
-//   - 已归属地区的节点 → 只返回绑定给该用户的那些；
+//   - full → 对所有用户全量下发；
+//   - group → 只返回绑定给该用户的那些；
+//   - inherit（默认）→ 该用户无任何绑定 → 全量，否则只返回绑定节点；
 //   - 绑定的节点离线/禁用 → 该用户拿不到它（不会回退成全量）。
 //
-// 为什么必须连真库：这段过滤是 SQL 语义（EXISTS 组合 + region 判空 + 参数顺序），
+// 为什么必须连真库：这段过滤是 SQL 语义（EXISTS 组合 + 模式判定 + 参数顺序），
 // 用 fake store 只能证明「参数传下去了」，证明不了「SQL 写对了」。
 //
-// 变异测试锚点：把 `n.region_id IS NULL` 换成 `NOT EXISTS (user_nodes un0 ...)`
-// （旧的按绑定判定），「未归属节点对所有用户全量」用例必须变红。
+// 变异测试锚点：把 `n.dispatch_mode = 'full'` 分支删掉，「full 节点对所有用户全量」用例必须变红。
 
 import (
 	"context"
@@ -77,6 +77,7 @@ var nodesBindingDDL = []string{
 		traffic_multiplier decimal(6,2) DEFAULT NULL,
 		latency int NOT NULL DEFAULT 0,
 		region_id bigint unsigned DEFAULT NULL,
+		dispatch_mode varchar(16) NOT NULL DEFAULT 'inherit',
 		PRIMARY KEY (id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	`CREATE TABLE node_inbounds (
@@ -163,16 +164,16 @@ func newNodesBindingDB(t *testing.T, schema string) *sql.DB {
 	return db
 }
 
-// nodesFilterFixture 铺 6 个节点 + 3 条绑定：
+// nodesFilterFixture 铺 7 个节点 + 2 条绑定：
 //
-//	1、2、3 = 在线、有 node_inbounds、未归属地区（region_id=NULL）→ 对所有用户全量可见
+//	1、2、3 = 在线、有 node_inbounds、full（全量）→ 对所有用户全量可见
 //	4       = 在线但没有入站（基础筛选的第 2 条，任何用户都不该看到）
 //	5       = 有入站但 enabled=0（第 1 条）
 //	6       = 有入站但 status=offline（第 1 条；case C 绑定的就是它）
-//	7       = 在线、有入站、已归属地区(region=5)，只对绑定用户可见
+//	7       = 在线、有入站、group（只发组内），只对绑定用户可见
 //
-// 绑定：user 102 → 节点 7（已归属地区，应只看到 7）；user 103 → 节点 6（离线，应看到空）；
-// user 101 无任何绑定（未归属的 1/2/3 仍全对他可见）。
+// 绑定：user 102 → 节点 7（group，应只看到 7）；user 103 → 节点 6（离线，应看到空）；
+// user 101 无任何绑定（full 的 1/2/3 全对他可见）。
 func nodesFilterFixture(t *testing.T, db *sql.DB) {
 	t.Helper()
 
@@ -180,21 +181,21 @@ func nodesFilterFixture(t *testing.T, db *sql.DB) {
 		status  string
 		enabled int
 		inbound bool
-		region  any // nil = 未归属；否则地区 id
+		mode    string
 	}{
-		{"online", 1, true, nil},      // 1
-		{"online", 1, true, nil},      // 2
-		{"online", 1, true, nil},      // 3
-		{"online", 1, false, nil},     // 4 无入站
-		{"online", 0, true, nil},      // 5 禁用
-		{"offline", 1, true, nil},     // 6 离线
-		{"online", 1, true, int64(5)}, // 7 已归属地区
+		{"online", 1, true, "full"},  // 1
+		{"online", 1, true, "full"},  // 2
+		{"online", 1, true, "full"},  // 3
+		{"online", 1, false, "full"}, // 4 无入站
+		{"online", 0, true, "full"},  // 5 禁用
+		{"offline", 1, true, "full"}, // 6 离线
+		{"online", 1, true, "group"}, // 7 组内
 	} {
 		nodeID := id + 1
 		if _, err := db.Exec(
-			`INSERT INTO nodes (id, name, host, port, enabled, status, driver_type, latency, region_id)
+			`INSERT INTO nodes (id, name, host, port, enabled, status, driver_type, latency, dispatch_mode)
 			 VALUES (?, ?, ?, 443, ?, ?, '3x-ui', 20, ?)`,
-			nodeID, fmt.Sprintf("节点%02d", nodeID), fmt.Sprintf("10.0.0.%d", nodeID), row.enabled, row.status, row.region,
+			nodeID, fmt.Sprintf("节点%02d", nodeID), fmt.Sprintf("10.0.0.%d", nodeID), row.enabled, row.status, row.mode,
 		); err != nil {
 			t.Fatalf("插入节点 %d 失败: %v", nodeID, err)
 		}
@@ -237,7 +238,7 @@ func assertNodeIDs(t *testing.T, got []Node, want []uint64) {
 	}
 }
 
-// TestOnlineNodesForProtocolNoBindingReturnsAll：用户没有任何绑定 → 未归属地区的节点全量可见。
+// TestOnlineNodesForProtocolNoBindingReturnsAll：用户没有任何绑定 → full 节点全量可见。
 func TestOnlineNodesForProtocolNoBindingReturnsAll(t *testing.T) {
 	db := newNodesBindingDB(t, region04Schema("nobind"))
 	nodesFilterFixture(t, db)
@@ -247,11 +248,11 @@ func TestOnlineNodesForProtocolNoBindingReturnsAll(t *testing.T) {
 	if err != nil {
 		t.Fatalf("查询失败: %v", err)
 	}
-	// 1/2/3 未归属地区 → 全量可见；7 已归属地区且未绑给 101 → 不可见；4/5/6 被基础筛选排除。
+	// 1/2/3 full → 全量可见；7 group 且未绑给 101 → 不可见；4/5/6 被基础筛选排除。
 	assertNodeIDs(t, nodes, []uint64{1, 2, 3})
 }
 
-// TestOnlineNodesForProtocolBoundReturnsOnlyBound：已归属地区的节点只对绑定用户可见。
+// TestOnlineNodesForProtocolBoundReturnsOnlyBound：group 节点只对绑定用户可见。
 func TestOnlineNodesForProtocolBoundReturnsOnlyBound(t *testing.T) {
 	db := newNodesBindingDB(t, region04Schema("bound"))
 	nodesFilterFixture(t, db)
@@ -261,12 +262,12 @@ func TestOnlineNodesForProtocolBoundReturnsOnlyBound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("查询失败: %v", err)
 	}
-	// 1/2/3 未归属地区 → 仍全量可见；7 绑给了 102（已归属）→ 也可见。共 [1 2 3 7]。
+	// 1/2/3 full → 仍全量可见；7 绑给了 102（group）→ 也可见。共 [1 2 3 7]。
 	assertNodeIDs(t, nodes, []uint64{1, 2, 3, 7})
 }
 
-// TestOnlineNodesForProtocolBoundOfflineKeepsOnlyUnassigned：绑定的节点离线时，
-// 该用户看不到它，但未归属地区(region=NULL)的全量节点仍在（1/2/3）。
+// TestOnlineNodesForProtocolBoundOfflineKeepsOnlyFull：绑定的节点离线时，
+// 该用户看不到它，但 full 的全量节点仍在（1/2/3）。
 func TestOnlineNodesForProtocolBoundOfflineKeepsOnlyUnassigned(t *testing.T) {
 	db := newNodesBindingDB(t, region04Schema("offline"))
 	nodesFilterFixture(t, db)
@@ -276,6 +277,6 @@ func TestOnlineNodesForProtocolBoundOfflineKeepsOnlyUnassigned(t *testing.T) {
 	if err != nil {
 		t.Fatalf("查询失败: %v", err)
 	}
-	// 6 绑给 103 但离线（排除）；1/2/3 未归属地区 → 全量可见。
+	// 6 绑给 103 但离线（排除）；1/2/3 full → 全量可见。
 	assertNodeIDs(t, nodes, []uint64{1, 2, 3})
 }

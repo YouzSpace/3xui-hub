@@ -2,10 +2,11 @@ package admin
 
 // 管理端「协议分布」按节点统计的集成测试（地区功能 #06，实连 MySQL）。
 //
-// 验证 EligibleProtocolCounts(ctx, nodeID) 的下发过滤口径（按节点是否归属地区）：
-//   - 已归属地区的节点 A 绑了 1 个 vless 用户 → A = vless:1（按绑定切片）；
+// 验证 EligibleProtocolCounts(ctx, nodeID) 的下发过滤口径（按 nodes.dispatch_mode）：
+//   - group 的节点 A 绑了 1 个 vless 用户 → A = vless:1（按绑定切片）；
 //   - nodeID = 0 → 不过滤（全局面板口径）→ vless:3；
-//   - 未归属地区（region_id=NULL）的节点，即使有旧绑定 → 全量（移出地区即全量，保留绑定）。
+//   - full 的节点 B，即使有旧绑定 → 全量（全量下发不看绑定）；
+//   - inherit（默认）无绑定 → 全量；inherit 有绑定 → 只算绑定用户。
 //
 // 自建 schema（ch_region06_counts）、跑完 DROP，不碰任何已有库。
 
@@ -41,6 +42,7 @@ CREATE TABLE user_nodes (
 CREATE TABLE nodes (
   id bigint unsigned NOT NULL AUTO_INCREMENT,
   region_id bigint unsigned DEFAULT NULL,
+  dispatch_mode varchar(16) NOT NULL DEFAULT 'inherit',
   PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 `
@@ -122,17 +124,19 @@ func newCountsSchema(t *testing.T, schema, ddl string) *sql.DB {
 }
 
 // TestEligibleProtocolCountsByNodeScope 是 #06 的验收用例：
-// 节点 A（归属地区）绑 1 个 vless 用户 → A = vless:1，nodeID=0 = vless:3；
-// 节点 B 未归属地区（region=NULL）但有旧绑定 → 全量 vless:3（移出地区即全量）。
+// 节点 A（group）绑 1 个 vless 用户 → A = vless:1，nodeID=0 = vless:3；
+// 节点 B（full）有旧绑定 → 全量 vless:3；节点 C（inherit 无绑定）→ 全量；
+// 节点 D（inherit 有绑定）→ 只算绑定用户 vless:1。
 func TestEligibleProtocolCountsByNodeScope(t *testing.T) {
 	db := newCountsSchema(t, "ch_region06_counts", countsScopeDDL)
 	store := NewNodeSQLStore(db, nil)
 	ctx := context.Background()
 
 	const (
-		nodeA     int64 = 201 // 已归属地区，绑了 user 1
-		nodeB     int64 = 202 // 未归属地区（NULL），绑了 user 1（旧绑定保留）
-		regionOfA int64 = 7
+		nodeA int64 = 201 // group：绑了 user 1
+		nodeB int64 = 202 // full：绑了 user 1（旧绑定保留）→ 仍全量
+		nodeC int64 = 203 // inherit：无绑定 → 全量
+		nodeD int64 = 204 // inherit：绑了 user 1 → 只算 user 1
 	)
 
 	mustExec := func(query string, args ...any) {
@@ -144,14 +148,16 @@ func TestEligibleProtocolCountsByNodeScope(t *testing.T) {
 	for id := 1; id <= 3; id++ {
 		mustExec("INSERT INTO users (id, protocol, enabled, plan_id) VALUES (?, 'vless', 1, 9)", id)
 	}
-	// 节点 A 归属地区 7；节点 B 未归属地区（NULL）。
-	mustExec("INSERT INTO nodes (id, region_id) VALUES (?, ?)", nodeA, regionOfA)
-	mustExec("INSERT INTO nodes (id, region_id) VALUES (?, NULL)", nodeB)
-	// 两个节点都有 user 1 的绑定（快照旧数据：B 移出地区后旧绑定仍在）。
+	// A=group、B=full、C=inherit 无绑定、D=inherit 有绑定。
+	mustExec("INSERT INTO nodes (id, region_id, dispatch_mode) VALUES (?, 7, 'group')", nodeA)
+	mustExec("INSERT INTO nodes (id, region_id, dispatch_mode) VALUES (?, NULL, 'full')", nodeB)
+	mustExec("INSERT INTO nodes (id, region_id, dispatch_mode) VALUES (?, NULL, 'inherit')", nodeC)
+	mustExec("INSERT INTO nodes (id, region_id, dispatch_mode) VALUES (?, NULL, 'inherit')", nodeD)
 	mustExec("INSERT INTO user_nodes (user_id, node_id) VALUES (1, ?)", nodeA)
 	mustExec("INSERT INTO user_nodes (user_id, node_id) VALUES (1, ?)", nodeB)
+	mustExec("INSERT INTO user_nodes (user_id, node_id) VALUES (1, ?)", nodeD)
 
-	// ① 节点 A（已归属地区）：只算绑给它的 1 个 vless。
+	// ① 节点 A（group）：只算绑给它的 1 个 vless。
 	gotA, err := store.EligibleProtocolCounts(ctx, nodeA)
 	if err != nil {
 		t.Fatalf("EligibleProtocolCounts(A) 报错: %v", err)
@@ -169,12 +175,30 @@ func TestEligibleProtocolCountsByNodeScope(t *testing.T) {
 		t.Fatalf("nodeID=0 期望 vless:3 且只有 vless，实际 %v", gotAll)
 	}
 
-	// ③ 节点 B（未归属地区，有旧绑定）：全量 vless:3 —— 移出地区即全量，不因旧绑定被切片。
+	// ③ 节点 B（full，有旧绑定）：全量 vless:3 —— 全量下发不看绑定。
 	gotB, err := store.EligibleProtocolCounts(ctx, nodeB)
 	if err != nil {
 		t.Fatalf("EligibleProtocolCounts(B) 报错: %v", err)
 	}
 	if gotB["vless"] != 3 || len(gotB) != 1 {
-		t.Fatalf("节点 B 未归属地区，期望全量 vless:3（旧绑定不应切片），实际 %v", gotB)
+		t.Fatalf("节点 B（full）期望全量 vless:3（旧绑定不应切片），实际 %v", gotB)
+	}
+
+	// ④ 节点 C（inherit、无绑定）：全量 vless:3（老用户升级后行为不变）。
+	gotC, err := store.EligibleProtocolCounts(ctx, nodeC)
+	if err != nil {
+		t.Fatalf("EligibleProtocolCounts(C) 报错: %v", err)
+	}
+	if gotC["vless"] != 3 || len(gotC) != 1 {
+		t.Fatalf("节点 C（inherit、无绑定）期望全量 vless:3，实际 %v", gotC)
+	}
+
+	// ⑤ 节点 D（inherit、有绑定）：只算绑定的 1 个 vless（老用户升级后行为不变）。
+	gotD, err := store.EligibleProtocolCounts(ctx, nodeD)
+	if err != nil {
+		t.Fatalf("EligibleProtocolCounts(D) 报错: %v", err)
+	}
+	if gotD["vless"] != 1 || len(gotD) != 1 {
+		t.Fatalf("节点 D（inherit、绑 1 人）期望 vless:1，实际 %v", gotD)
 	}
 }

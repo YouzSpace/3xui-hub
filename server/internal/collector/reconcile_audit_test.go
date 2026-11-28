@@ -133,9 +133,10 @@ func (c *fakeConn) QueryContext(_ context.Context, query string, args []driver.N
 		return c.userRows(), nil
 	case strings.Contains(q, "FROM nodes WHERE enabled = 1"):
 		return c.nodeRows(), nil
-	case strings.Contains(q, "SELECT region_id FROM nodes WHERE id"):
-		// reconcileUsers 先读节点的地区归属，决定是否全量。测试节点按「未归属地区」处理。
-		return &fakeRows{cols: []string{"region_id"}, vals: [][]driver.Value{{nil}}}, nil
+	case strings.Contains(q, "SELECT dispatch_mode FROM nodes WHERE id"):
+		// reconcileUsers 先读节点的分发模式，决定是否全量。测试节点按 inherit（默认）处理，
+		// 由 user_nodes 决定是否切片（与该函数升级前判据一致）。
+		return &fakeRows{cols: []string{"dispatch_mode"}, vals: [][]driver.Value{{"inherit"}}}, nil
 	case strings.Contains(q, "SELECT protocol, inbound_id FROM node_inbounds"):
 		return c.inboundRows(true), nil
 	case strings.Contains(q, "SELECT inbound_id FROM node_inbounds"):
