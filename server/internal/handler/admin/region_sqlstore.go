@@ -30,7 +30,7 @@ type regionSQLStore struct {
 // 没有节点的地区统计全是 0（COALESCE），不会因为 INNER JOIN 丢行。
 func (s *regionSQLStore) RegionList(ctx context.Context) ([]RegionSummary, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT r.id, r.name, r.sort,
+		SELECT r.id, r.name, r.sort, r.strict,
 		       COALESCE(n.node_count, 0), COALESCE(n.capacity_total, 0),
 		       COALESCE(u.user_count, 0), COALESCE(u.bound_count, 0)
 		FROM regions r
@@ -55,7 +55,7 @@ func (s *regionSQLStore) RegionList(ctx context.Context) ([]RegionSummary, error
 			r                    RegionSummary
 			capacityTotal, bound sql.NullInt64
 		)
-		if err := rows.Scan(&r.ID, &r.Name, &r.Sort,
+		if err := rows.Scan(&r.ID, &r.Name, &r.Sort, &r.Strict,
 			&r.NodeCount, &capacityTotal, &r.UserCount, &bound); err != nil {
 			return nil, err
 		}
@@ -381,6 +381,40 @@ func (s *regionSQLStore) NodeSetRegion(ctx context.Context, nodeID uint64, regio
 // NodeSetCapacity 设置节点容量（nil = 不限）。
 func (s *regionSQLStore) NodeSetCapacity(ctx context.Context, nodeID uint64, capacity *int64) error {
 	return s.execNodeUpdate(ctx, "UPDATE nodes SET capacity = ? WHERE id = ?", nodeValue(capacity), nodeID)
+}
+
+// NodeSetDispatchMode 设置节点的分发模式（inherit / group / full）。
+//
+// 与 NodeSetRegion 分开：region 决定「归哪一组」，dispatch_mode 决定「发给谁」。
+// 两者分开的收益是「移出分组」不再是 region_id 置空的副作用，而是显式记录，
+// 老机器（region_id 全空）不会被误判成全量。
+func (s *regionSQLStore) NodeSetDispatchMode(ctx context.Context, nodeID uint64, mode string) error {
+	return s.execNodeUpdate(ctx, "UPDATE nodes SET dispatch_mode = ? WHERE id = ?", mode, nodeID)
+}
+
+// RegionSetStrict 设置分组严格模式（true = 只输出组内 + 全量机器）。
+//
+// 不能复用 execNodeUpdate：那个函数在 0 行时查的是 nodes 表，这里要查 regions。
+func (s *regionSQLStore) RegionSetStrict(ctx context.Context, id uint64, strict bool) error {
+	res, err := s.db.ExecContext(ctx, "UPDATE regions SET strict = ? WHERE id = ?", strict, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	var one int
+	switch err := s.db.QueryRowContext(ctx, "SELECT 1 FROM regions WHERE id = ?", id).Scan(&one); {
+	case err == sql.ErrNoRows:
+		return sql.ErrNoRows
+	case err != nil:
+		return err
+	}
+	return nil
 }
 
 // execNodeUpdate 执行单列更新并在 0 行时区分「改了但值相同」与「节点不存在」。

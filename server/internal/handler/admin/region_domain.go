@@ -86,6 +86,9 @@ func (d *RegionDomain) Register(r gin.IRouter) {
 	// 节点归属 / 容量：挂在现有 /nodes/:node 之下，只增两条子路径。
 	r.PUT("/nodes/:node/region", d.nodeRegion)
 	r.PUT("/nodes/:node/capacity", d.nodeCapacity)
+	// 分发模式（inherit / group / full）与分组严格模式，与 region/capacity 分开的显式开关。
+	r.POST("/nodes/:node/dispatch-mode", d.nodeDispatchMode)
+	r.POST("/regions/:region/strict", d.regionStrict)
 	// 容量建议：只读，与上面的 PUT 同前缀不同后缀（静态段在 gin 里不会和 :node 冲突）。
 	r.GET("/nodes/:node/capacity-recommend", d.nodeCapacityRecommend)
 }
@@ -450,6 +453,66 @@ func (d *RegionDomain) nodeCapacity(c *gin.Context) {
 	d.success(c, jo("id", nodeID, "capacity", nullableInt(capacity)), "保存成功")
 }
 
+// nodeDispatchMode 设置节点的分发模式（inherit / group / full）。
+// POST /admin-api/nodes/:node/dispatch-mode {dispatch_mode}
+//
+// 与 region / capacity 分开的显式开关：移出分组不再是「region_id 置空」的副作用，
+// 老机器（region_id 全空但 user_nodes 里有历史绑定）不会被误判成全量。
+func (d *RegionDomain) nodeDispatchMode(c *gin.Context) {
+	nodeID, ok := parseUint(c.Param("node"))
+	if !ok {
+		d.notFound(c)
+		return
+	}
+	input := jsonInput(c)
+	mode, _ := input["dispatch_mode"].(string)
+	switch mode {
+	case "inherit", "group", "full":
+	default:
+		d.fail(c, "dispatch_mode 只能是 inherit / group / full", 422)
+		return
+	}
+	if err := d.store.NodeSetDispatchMode(ctxOf(c), nodeID, mode); err != nil {
+		if d.noRowsToNotFound(c, err) {
+			return
+		}
+		d.failServer(c, "设置分发模式", err)
+		return
+	}
+	d.success(c, jo("id", nodeID, "dispatch_mode", mode), "保存成功")
+}
+
+// regionStrict 设置分组严格模式。
+// POST /admin-api/regions/:region/strict {strict}
+//
+// 开 = 只输出该组机器 + 全量机器，未归组的节点不再漏进绑了该组的套餐。
+func (d *RegionDomain) regionStrict(c *gin.Context) {
+	id, ok := parseUint(c.Param("region"))
+	if !ok {
+		d.notFound(c)
+		return
+	}
+	input := jsonInput(c)
+	raw, exists := input["strict"]
+	if !exists {
+		d.fail(c, "strict 不能为空", 422)
+		return
+	}
+	strict, okBool := raw.(bool)
+	if !okBool {
+		d.fail(c, "strict 必须是 true 或 false", 422)
+		return
+	}
+	if err := d.store.RegionSetStrict(ctxOf(c), id, strict); err != nil {
+		if d.noRowsToNotFound(c, err) {
+			return
+		}
+		d.failServer(c, "设置分组严格模式", err)
+		return
+	}
+	d.success(c, jo("id", id, "strict", strict), "保存成功")
+}
+
 // capacityRecommender 是容量建议需要的最小能力（*metrics.Store 直接满足）。
 //
 // 独立成接口：单测注入固定推荐结果，不必连库造 7 天样本。与 alertSource 一样
@@ -533,6 +596,7 @@ func presentRegionSummary(r *RegionSummary) *jsObj {
 		"user_count", r.UserCount,
 		"capacity_total", r.CapacityTotal,
 		"capacity_used", r.CapacityUsed,
+		"strict", r.Strict,
 	)
 }
 
