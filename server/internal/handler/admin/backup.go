@@ -88,7 +88,7 @@ func (d *BackupDomain) success(c *gin.Context, data any, msg ...string) {
 }
 
 func (d *BackupDomain) fail(c *gin.Context, msg string, code int) {
-	writeJSON(c, phpEncode(jo("code", code, "msg", msg, "data", nil)))
+	writeJSONStatus(c, phpEncode(jo("code", code, "msg", msg, "data", nil)), code)
 }
 
 func (d *BackupDomain) failValidation(c *gin.Context, summary string) { d.fail(c, summary, 500) }

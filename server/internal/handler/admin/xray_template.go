@@ -92,7 +92,7 @@ func (d *XrayTemplateDomain) success(c *gin.Context, data any, msg ...string) {
 }
 
 func (d *XrayTemplateDomain) fail(c *gin.Context, msg string, code int) {
-	writeJSON(c, phpEncode(jo("code", code, "msg", msg, "data", nil)))
+	writeJSONStatus(c, phpEncode(jo("code", code, "msg", msg, "data", nil)), code)
 }
 
 func (d *XrayTemplateDomain) failServer(c *gin.Context, what string, err error) {
