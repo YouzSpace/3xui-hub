@@ -7,11 +7,26 @@ import Button from '@/components/ui/Button.vue'
 import Icon from '@/components/ui/Icon.vue'
 import Input from '@/components/ui/Input.vue'
 import Select from '@/components/ui/Select.vue'
+import { watch } from 'vue'
 import { useInboundCtx, writable } from './formContext'
 
-const { form, isReality, nodeId, generating, generateReality, openScan, advOpen } = useInboundCtx()
+const { form, isReality, nodeId, generating, generateReality, openScan, advOpen, modalOpen } = useInboundCtx()
 
 const advOpenModel = writable(advOpen)
+
+// minClientVer 默认 1.0.0：留空会让内核按 26.3.27 卡客户端，mihomo / sing-box 握手失败。
+// 表单模型（inboundFormModel）是公用的、不在这里改，所以在弹窗打开时补齐空值；
+// 后端保存时同样会把空值落成 1.0.0，两边口径一致。
+// immediate：该组件挂在 Modal 的插槽里（弹窗关闭时不渲染），首次挂载时 modalOpen 已是 true。
+watch(
+  [modalOpen, isReality],
+  ([open, reality]) => {
+    if (open && reality && !String(form.value.min_client_ver || '').trim()) {
+      form.value.min_client_ver = '1.0.0'
+    }
+  },
+  { immediate: true },
+)
 
 // uTLS 指纹（3x-ui UTLS_FINGERPRINT 全集，前四个最常用）
 const fingerprintOptions = [
@@ -88,14 +103,15 @@ const fingerprintOptions = [
       </div>
       <div class="an-grid">
         <label class="an-field">
-          <span>minClientVer（如 1.8.0，可留空）</span>
-          <Input v-model="form.min_client_ver" placeholder="x.y.z" />
+          <span>minClientVer（客户端最低版本）</span>
+          <Input v-model="form.min_client_ver" placeholder="1.0.0" />
         </label>
         <label class="an-field">
           <span>maxClientVer（如 1.8.24，可留空）</span>
           <Input v-model="form.max_client_ver" placeholder="x.y.z" />
         </label>
       </div>
+      <p class="an-hint">建议 1.0.0；留空会按内核默认 26.3.27 卡客户端</p>
       <div class="an-grid">
         <label class="an-field">
           <span>uTLS 指纹 fp（订阅链接用）</span>

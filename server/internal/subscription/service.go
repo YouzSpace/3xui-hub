@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -66,9 +67,88 @@ func (s *siteConfigReader) get(key, def string) string {
 // partial=true 表示本次渲染里至少有一个节点取数失败（含请求取消/超时）：
 // 正文只是残缺快照，调用方**必须**据此跳过缓存 —— 否则用户在整个 TTL 内反复
 // 拿到少节点的订阅，重试也不会恢复（issue #141）。
+//
+// skipped 是本格式渲染时因客户端能力缺口被跳过的节点计数（issue #152）：
+// 正文里看不到这些节点，只能靠响应头与日志留痕。
 type generateOutcome struct {
 	body    string
 	partial bool
+	skipped *skipStats
+}
+
+// 被跳过节点的原因键。名字会出现在日志与 X-CH-Skipped 的明细里，改动等于改可观测契约。
+const (
+	skipSingboxXhttp       = "xhttp"                // sing-box 没有 xhttp 传输
+	skipSingboxTCPHTTP     = "singbox-tcphttp"      // sing-box 无法忠实表达 tcp + HTTP 伪装
+	skipSingboxTransport   = "singbox-transport"    // sing-box 不认识的其它传输
+	skipClashXhttp         = "clash-xhttp"          // mihomo 的 xhttp 仅 vless 支持
+	skipClashTrojanTCPHTTP = "clash-trojan-tcphttp" // mihomo 的 trojan 没有 HTTP 伪装
+)
+
+// skippedReasonOrder 是原因的输出顺序（固定，保证日志与统计稳定）。
+var skippedReasonOrder = []string{
+	skipSingboxXhttp,
+	skipSingboxTCPHTTP,
+	skipSingboxTransport,
+	skipClashXhttp,
+	skipClashTrojanTCPHTTP,
+}
+
+// skipStats 累积一次渲染中被跳过的节点数（按原因分组）。
+//
+// 零值可用；nil 上的 add/sum 是安全的 no-op，解析函数因此不必层层判空。
+type skipStats struct {
+	counts map[string]int
+	total  int
+}
+
+func newSkipStats() *skipStats { return &skipStats{counts: map[string]int{}} }
+
+// add 记一次跳过（reason 用上面的 skip* 常量）。
+func (s *skipStats) add(reason string) {
+	if s == nil {
+		return
+	}
+	if s.counts == nil {
+		s.counts = map[string]int{}
+	}
+	s.counts[reason]++
+	s.total++
+}
+
+// sum 返回被跳过的节点总数。
+func (s *skipStats) sum() int {
+	if s == nil {
+		return 0
+	}
+	return s.total
+}
+
+// String 输出 `xhttp=3 singbox-tcphttp=1`（固定顺序，只列非零项）。
+func (s *skipStats) String() string {
+	if s == nil || s.total == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(s.counts))
+	seen := map[string]bool{}
+	for _, reason := range skippedReasonOrder {
+		seen[reason] = true
+		if n := s.counts[reason]; n > 0 {
+			parts = append(parts, reason+"="+itoa(int64(n)))
+		}
+	}
+	// 兜底：不在固定表里的原因按字典序补在后面（防止新增原因被日志吞掉）。
+	extra := make([]string, 0, len(s.counts))
+	for reason, n := range s.counts {
+		if !seen[reason] && n > 0 {
+			extra = append(extra, reason)
+		}
+	}
+	sort.Strings(extra)
+	for _, reason := range extra {
+		parts = append(parts, reason+"="+itoa(int64(s.counts[reason])))
+	}
+	return strings.Join(parts, " ")
 }
 
 // renderStats 累积一次渲染中的节点取数失败次数。
@@ -149,12 +229,28 @@ func (s *Service) generate(ctx context.Context, user *User, format Format) (gene
 
 	switch format {
 	case FormatClash:
-		return generateOutcome{body: s.generateClash(user, plan, links, cfg), partial: partial}, nil
+		skipped := newSkipStats()
+		body := s.generateClash(user, plan, links, cfg, skipped)
+		s.logSkipped(format, skipped)
+		return generateOutcome{body: body, partial: partial, skipped: skipped}, nil
 	case FormatSingbox:
-		return generateOutcome{body: s.generateSingbox(user, plan, links, cfg), partial: partial}, nil
+		skipped := newSkipStats()
+		body := s.generateSingbox(user, plan, links, cfg, skipped)
+		s.logSkipped(format, skipped)
+		return generateOutcome{body: body, partial: partial, skipped: skipped}, nil
 	default:
 		return generateOutcome{body: s.generateBase64(user, plan, links, cfg), partial: partial}, nil
 	}
+}
+
+// logSkipped 给「节点被静默丢掉」留一条日志（issue #152）。
+//
+// 只在该格式真的跳过节点时输出：正常订阅不该刷日志。
+func (s *Service) logSkipped(format Format, skipped *skipStats) {
+	if skipped.sum() == 0 {
+		return
+	}
+	s.logf("[subscription] 跳过 %d 个节点: %s", skipped.sum(), skipped.String())
 }
 
 // EnsureUsable 单独暴露，供 handler 在生成前做一次快速校验（与 PHP 同一口径）。
