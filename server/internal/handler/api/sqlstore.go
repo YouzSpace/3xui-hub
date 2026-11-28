@@ -295,9 +295,11 @@ func scanNode(row interface{ Scan(...any) error }) (*Node, error) {
 // enabled=1 且 status='online'，且有可用入站（不按用户协议过滤：用户全协议通用，
 // 节点上只要配了任何入站就该出现在列表里）。
 //
-// userID 决定绑定口径（与 nodeapi / subscription 同语义）：
-//   - 该节点未归属地区（region_id IS NULL）→ 对所有用户全量下发（不看绑定）；
-//   - 该节点已归属地区 → 只对绑定到它的用户下发。
+// userID 决定绑定口径（与 nodeapi / subscription 同语义，按 nodes.dispatch_mode）：
+//   - full → 对所有用户全量下发（不看绑定）；
+//   - group → 只对绑定到它的用户下发；
+//   - inherit（默认，老数据）→ 该用户一条绑定都没有 → 全量；否则只对绑定用户下发
+//     （升级前的原逻辑，按用户判空，不是按节点）。
 //
 // 套餐地区（#地区功能-15，口径见 internal/planregion）：套餐绑了地区就只看得到这些地区，
 // 但 region_id 为 NULL 的老节点不受限 —— 套餐不限地区时不加任何条件。
@@ -317,10 +319,12 @@ func (s *sqlStore) OnlineNodesForProtocol(ctx context.Context, protocol string, 
 		                    WHERE xi.node_id = n.id AND xi.enabled = 1))
 		  )
 		  AND (
-		    n.region_id IS NULL
+		    n.dispatch_mode = 'full'
 		    OR EXISTS (SELECT 1 FROM user_nodes un WHERE un.user_id = ? AND un.node_id = n.id)
+		    OR (n.dispatch_mode = 'inherit'
+		        AND NOT EXISTS (SELECT 1 FROM user_nodes un0 WHERE un0.user_id = ?))
 		  )`
-	args := []any{userID}
+	args := []any{userID, userID}
 	if restricted {
 		clause, extra := planregion.NodeFilter(allowed)
 		query += clause

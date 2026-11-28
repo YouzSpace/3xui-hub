@@ -75,6 +75,48 @@ func TestEnsureSchemaXrayTemplatesIdempotent(t *testing.T) {
 	}
 }
 
+// TestEnsureSchemaDispatchModeColumns 幂等加列（分组分发）：连跑两次 ensureSchema，
+// nodes.dispatch_mode 必须 varchar(16) NOT NULL DEFAULT 'inherit'（老节点升级后走原逻辑），
+// regions.strict 必须 tinyint(1) NOT NULL DEFAULT 0。
+func TestEnsureSchemaDispatchModeColumns(t *testing.T) {
+	db := newRegionTestSchema(t, "ch_dispatch_schema")
+
+	for i := 1; i <= 2; i++ {
+		if err := ensureSchema(db); err != nil {
+			t.Fatalf("第 %d 次 ensureSchema 失败: %v", i, err)
+		}
+	}
+
+	type col struct{ columnType, nullable, def string }
+	read := func(table, column string) col {
+		var c col
+		if err := db.QueryRow(
+			"SELECT COLUMN_TYPE, IS_NULLABLE, IFNULL(COLUMN_DEFAULT, '') FROM information_schema.COLUMNS "+
+				"WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME=? AND COLUMN_NAME=?",
+			table, column).Scan(&c.columnType, &c.nullable, &c.def); err != nil {
+			t.Fatalf("ensureSchema 没给 %s 加 %s 列: %v", table, column, err)
+		}
+		return c
+	}
+
+	mode := read("nodes", "dispatch_mode")
+	if mode.columnType != "varchar(16)" || mode.nullable != "NO" || mode.def != "inherit" {
+		t.Fatalf("nodes.dispatch_mode = %+v，期望 varchar(16) NOT NULL DEFAULT 'inherit'", mode)
+	}
+	strict := read("regions", "strict")
+	if strict.columnType != "tinyint(1)" || strict.nullable != "NO" || strict.def != "0" {
+		t.Fatalf("regions.strict = %+v，期望 tinyint(1) NOT NULL DEFAULT 0", strict)
+	}
+
+	// 老节点升级后必须落成 inherit / 0，行为完全不变。
+	if _, err := db.Exec("INSERT INTO nodes (name, host) VALUES ('legacy', 'legacy.example.com')"); err != nil {
+		t.Fatalf("造升级后节点失败: %v", err)
+	}
+	if n := countOf(t, db, "SELECT COUNT(*) FROM nodes WHERE dispatch_mode <> 'inherit'"); n != 0 {
+		t.Fatalf("新插入节点的 dispatch_mode 应为 inherit，实际有 %d 行不是", n)
+	}
+}
+
 // tableColumns 取一张表的列名集合（表不存在时直接失败）。
 func tableColumns(t *testing.T, db *sql.DB, table string) map[string]bool {
 	t.Helper()

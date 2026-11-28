@@ -27,6 +27,9 @@ func newPlanRegionSubFixture(t *testing.T, caseName string) *region03Fixture {
 }
 
 // addNodeInRegion 插一个 xray 可订阅节点并把它划进 regionID（regionID=0 表示 region_id = NULL）。
+//
+// 分发模式按归属同步：归入地区 → group（只发组内绑定用户），未归属 → full（全量）。
+// 用例里所有用户都对相关节点有绑定，两种模式下可见性一致，套餐地区过滤才是唯一变量。
 func addNodeInRegion(t *testing.T, f *region03Fixture, id int64, regionID int64) {
 	t.Helper()
 	f.addNode(t, id, fmt.Sprintf("node-%d", id), "online")
@@ -37,7 +40,9 @@ func addNodeInRegion(t *testing.T, f *region03Fixture, id int64, regionID int64)
 		"INSERT INTO xray_inbounds (node_id, region_id, tag, protocol, enabled) VALUES (?, NULL, ?, 'vless', 1)",
 		id, fmt.Sprintf("inbound-%d", id))
 	if regionID > 0 {
-		mustExec(t, f.db, "UPDATE nodes SET region_id = ? WHERE id = ?", regionID, id)
+		mustExec(t, f.db, "UPDATE nodes SET region_id = ?, dispatch_mode = 'group' WHERE id = ?", regionID, id)
+	} else {
+		mustExec(t, f.db, "UPDATE nodes SET dispatch_mode = 'full' WHERE id = ?", id)
 	}
 }
 
