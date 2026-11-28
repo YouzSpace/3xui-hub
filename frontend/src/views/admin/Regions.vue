@@ -59,24 +59,32 @@ const driverLabel = (t) => (t === '3xui' ? '3x-ui' : (t || '—'))
 const regionName = (id) => regions.value.find((r) => r.id === id)?.name || ''
 const capText = (v) => (v == null || v === 0 ? '不限' : v)
 
+// 分发模式（nodes.dispatch_mode）：老数据没有这个字段 = 跟随，表格里显示「跟随」。
+const DISPATCH_LABEL = { inherit: '跟随', group: '组内', full: '全量' }
+const dispatchLabel = (n) => DISPATCH_LABEL[n?.dispatch_mode] || DISPATCH_LABEL.inherit
+
 // ===== 总览 =====
 const sumBy = (key) => regions.value.reduce((acc, r) => acc + (num(r[key]) ?? 0), 0)
 const totalNodes = computed(() => num(overview.value?.node_total) ?? nodesAll.value.length)
-// 席位合计（有上限节点的容量之和）：一个用户在每个地区各占 1 个席位，所以这不是「能装多少人」。
+// 剩余席位：只数当前在线、且设了容量上限的机器，逐台算「容量 - 已绑」，不足按 0。
+// 不下发就不除任何东西（不做「换算成人头」）：一台 2000 席位的在线机器绑了 600 人 = 1400 席位。
+const remainingSeats = computed(() =>
+  nodesAll.value
+    .filter((n) => n.capacity != null && n.capacity > 0 && n.status === 'online')
+    .reduce((a, n) => a + Math.max(0, n.capacity - (n.bound_users || 0)), 0),
+)
+// 席位合计（有上限节点的容量之和）：仍是使用率的分母。
 const seatCapacity = computed(() => num(overview.value?.capacity_total) ?? sumBy('capacity_total'))
-// 地区数：一个用户按地区分摊席位（1 人绑 N 地区 = N 个席位），故人头容量 = 席位合计 / 地区数。
-const regionCount = computed(() => regions.value.length)
-const totalCapacity = computed(() => {
-  if (!regionCount.value) return seatCapacity.value
-  return Math.round(seatCapacity.value / regionCount.value)
-})
-// 使用率的分子只数「有上限节点上的绑定席位」；分母是同一批节点的席位合计（与 personnel
-// 人头容量同源，比例一致）。不再用绑定行数（会把不限容量节点上的绑定算进去、比例虚高）。
+// 使用率的分子只数「有上限节点上的绑定席位」；分母是同一批节点的席位合计。
+// 不再用绑定行数（会把不限容量节点上的绑定算进去、比例虚高）。
 const totalUsed = computed(() => num(overview.value?.capacity_used) ?? sumBy('capacity_used'))
 // 已绑用户 = 去重人数（一人绑多个地区只算 1）；不再用绑定条数，否则按地区重复计人。
 const boundUsers = computed(() => num(overview.value?.bound_users) ?? sumBy('user_count'))
-const unlimitedNodes = computed(() => num(overview.value?.unlimited_nodes) ?? 0)
-// 使用率 = 人头 / 人头容量 = 席位 / 席位合计（两者等价，round 影响微乎其微）。
+// 不限容量机器数：优先用总览，总览没就绪时按已加载节点现算（容量为空的机器）。
+const unlimitedNodes = computed(
+  () => num(overview.value?.unlimited_nodes) ?? nodesAll.value.filter((n) => n.capacity == null).length,
+)
+// 使用率 = 席位 / 席位合计。
 const totalUsage = computed(() => pct(totalUsed.value, seatCapacity.value))
 
 /** 节点使用率：优先用后端算好的 agree_ratio（0~1），否则按 已绑/容量 现算 */
@@ -514,6 +522,9 @@ const runBackfill = async () => {
 const assignOpen = ref(false)
 const assignNode = ref(null)
 const assignRegionId = ref(null)
+// 打开弹窗时节点本来的归属：选「跟随」= 不动归属，恢复成这个值。
+const assignOriginalRegionId = ref(null)
+const assignMode = ref('inherit')
 const assignCapacity = ref('')
 const assignSaving = ref(false)
 
@@ -522,11 +533,30 @@ const regionOptions = computed(() => [
   ...regions.value.map((r) => ({ value: r.id, label: r.name })),
 ])
 
+// 分发模式三选：跟随 = 老机器行为（默认）；只发组内 = 归组后只发给绑定用户；全量 = 所有人都能看到。
+const dispatchOptions = [
+  { value: 'inherit', label: '跟随' },
+  { value: 'group', label: '只发组内' },
+  { value: 'full', label: '全量' },
+]
+
+// 地区下拉的禁用 / 必选跟着模式走：全量时没有地区可选（清空），跟随和全量都禁用。
+const regionSelectDisabled = computed(() => assignMode.value !== 'group')
+const regionRequired = computed(() => assignMode.value === 'group')
+
+/** 切模式时同步地区：全量清空；跟随回到节点原归属；只发组内让用户自己选。 */
+const onModeChange = () => {
+  if (assignMode.value === 'group') return
+  assignRegionId.value = assignMode.value === 'full' ? null : assignOriginalRegionId.value
+}
+
 const openAssign = (n) => {
   assignNode.value = n
-  // 地区内节点：接口没回 region_id（老后端）时按「当前所在地区」兜底，避免只改容量却把节点移出去。
-  // 保持数字 id：Select 用严格相等匹配选项（options 的 value 是数字）。
-  assignRegionId.value = n.region_id ?? (expandedId.value != null ? expandedId.value : null)
+  // 直接取节点自己的归属，不再拿「当前展开的地区」兜底 —— 在展开某地区时点未归属节点的
+  // 设置按钮，会被错误填成那个地区，一保存就把机器划进去了。
+  assignOriginalRegionId.value = n.region_id ?? null
+  assignRegionId.value = n.region_id ?? null
+  assignMode.value = n?.dispatch_mode === 'group' || n?.dispatch_mode === 'full' ? n.dispatch_mode : 'inherit'
   assignCapacity.value = n.capacity == null ? '' : String(n.capacity)
   assignOpen.value = true
 }
@@ -534,6 +564,10 @@ const openAssign = (n) => {
 const saveAssign = async () => {
   const id = assignNode.value?.id
   if (!id) return
+  if (assignMode.value === 'group' && assignRegionId.value == null) {
+    toast.error('「只发组内」需要选择地区')
+    return
+  }
   const raw = String(assignCapacity.value).trim()
   let capacity = null
   if (raw !== '') {
@@ -545,8 +579,13 @@ const saveAssign = async () => {
   }
   assignSaving.value = true
   try {
-    await adminApi.setNodeRegion(id, assignRegionId.value ?? null)
+    // 只有「只发组内」提交选中的地区；全量 = 移出地区；跟随 = 保持原归属不动。
+    let nextRegionId = assignOriginalRegionId.value
+    if (assignMode.value === 'group') nextRegionId = assignRegionId.value
+    else if (assignMode.value === 'full') nextRegionId = null
+    await adminApi.setNodeRegion(id, nextRegionId)
     await adminApi.setNodeCapacity(id, capacity)
+    await adminApi.setNodeDispatchMode(id, assignMode.value)
     toast.success('已保存')
     assignOpen.value = false
     await load()
@@ -554,6 +593,24 @@ const saveAssign = async () => {
     toast.error(e.message || '保存失败')
   } finally {
     assignSaving.value = false
+  }
+}
+
+// ===== 地区严格模式（regions.strict）=====
+const strictSaving = ref(null)
+// 有地区开了严格模式就在表格下方亮一行说明（开的时候才提示）
+const hasStrictRegion = computed(() => regions.value.some((r) => !!r.strict))
+const toggleStrict = async (r) => {
+  const next = !r.strict
+  strictSaving.value = r.id
+  try {
+    await adminApi.setRegionStrict(r.id, next)
+    // 不就地改行：save 后 load() 拉回后端权威值，避免前端状态与后端不一致
+    await load()
+  } catch (e) {
+    toast.error(e.message || '保存严格模式失败')
+  } finally {
+    strictSaving.value = null
   }
 }
 
@@ -609,8 +666,8 @@ onBeforeUnmount(stopPoll)
         <p class="rg-stat-value">{{ totalNodes }}</p>
       </Card>
       <Card class="rg-stat">
-        <p class="rg-stat-label">总容量</p>
-        <p class="rg-stat-value">{{ capText(totalCapacity) }}</p>
+        <p class="rg-stat-label">剩余席位</p>
+        <p class="rg-stat-value">{{ remainingSeats }}</p>
       </Card>
       <Card class="rg-stat">
         <p class="rg-stat-label">已绑用户</p>
@@ -624,8 +681,7 @@ onBeforeUnmount(stopPoll)
     </div>
     <!-- 口径说明：统一放四张卡下方一行，卡片内不再各自加小字（否则标题换行/数值上下不齐） -->
     <p class="rg-stats-caption">
-      总容量 = 席位合计 {{ capText(seatCapacity) }} ÷ {{ regionCount }} 个地区（一人每地区各占 1 席位）；
-      使用率不含 {{ unlimitedNodes }} 台不限容量节点。
+      剩余席位按在线机器计算；另有 {{ unlimitedNodes }} 台不限容量机器。
     </p>
 
     <Card :padding="false" class="rg-card">
@@ -634,6 +690,7 @@ onBeforeUnmount(stopPoll)
           <thead>
             <tr>
               <th>地区</th>
+              <th class="rg-col-strict">严格</th>
               <th>节点数</th>
               <th>已绑 / 容量</th>
               <th class="rg-col-usage">使用率</th>
@@ -648,6 +705,22 @@ onBeforeUnmount(stopPoll)
                     <Icon :name="expandedId === r.id ? 'chevron-down' : 'chevron-right'" :size="16" />
                     {{ r.name }}
                   </span>
+                </td>
+                <td class="rg-col-strict" @click.stop>
+                  <label
+                    class="ch-switch"
+                    :title="r.strict ? '严格：只输出该组机器 + 全量机器；未归组的机器不再漏入' : '开启严格模式'"
+                  >
+                    <input
+                      type="checkbox"
+                      class="ch-switch-input"
+                      :checked="!!r.strict"
+                      :disabled="strictSaving === r.id"
+                      :data-test="`strict-${r.id}`"
+                      @change="toggleStrict(r)"
+                    />
+                    <span class="ch-switch-slider"></span>
+                  </label>
                 </td>
                 <td class="mono">{{ r.node_count ?? 0 }}</td>
                 <td class="mono">{{ r.capacity_used ?? 0 }} / {{ capText(r.capacity_total) }}</td>
@@ -682,7 +755,7 @@ onBeforeUnmount(stopPoll)
               </tr>
 
               <tr v-if="expandedId === r.id" class="rg-expand">
-                <td colspan="5">
+                <td colspan="6">
                   <div v-if="regionNodesLoading" class="rg-muted rg-loading">加载中…</div>
                   <table v-else class="rg-table rg-table--inner">
                     <thead>
@@ -691,6 +764,7 @@ onBeforeUnmount(stopPoll)
                         <th>地址</th>
                         <th>驱动</th>
                         <th>状态</th>
+                        <th>分发</th>
                         <th>已绑 / 容量</th>
                         <th>建议容量</th>
                         <th class="rg-col-usage">使用率</th>
@@ -708,6 +782,7 @@ onBeforeUnmount(stopPoll)
                         <td>
                           <Badge :variant="statusVariant(n.status)" dot>{{ n.status || '未知' }}</Badge>
                         </td>
+                        <td>{{ dispatchLabel(n) }}</td>
                         <td class="mono">{{ n.bound_users ?? 0 }} / {{ capText(n.capacity) }}</td>
                         <td class="rg-rec" :title="recReason(n)">
                           <template v-if="suggestOf(n)">
@@ -741,7 +816,7 @@ onBeforeUnmount(stopPoll)
                       </tr>
                       <!-- 入站归属（#入站级分组）：只读文本，编辑仍在「xray 入站」页 -->
                       <tr v-if="(n.inbounds || []).length" class="rg-inbounds-row">
-                        <td colspan="9">
+                        <td colspan="10">
                           <div class="rg-inbounds">
                             <span class="rg-inbounds-label">入站归属</span>
                             <span v-for="ib in n.inbounds" :key="ib.id" class="rg-inbound-tag">
@@ -753,7 +828,7 @@ onBeforeUnmount(stopPoll)
                       </tr>
                       </template>
                       <tr v-if="!regionNodes.length">
-                        <td colspan="9" class="rg-empty">该地区暂无节点</td>
+                        <td colspan="10" class="rg-empty">该地区暂无节点</td>
                       </tr>
                     </tbody>
                   </table>
@@ -762,11 +837,14 @@ onBeforeUnmount(stopPoll)
             </template>
 
             <tr v-if="!regions.length">
-              <td colspan="5" class="rg-empty">还没有地区。节点不设地区时按全量下发，行为和升级前一致。</td>
+              <td colspan="6" class="rg-empty">还没有地区。节点不设地区时按全量下发，行为和升级前一致。</td>
             </tr>
           </tbody>
         </table>
       </div>
+      <p v-if="hasStrictRegion" class="rg-strict-hint" data-test="strict-hint">
+        <strong>严格</strong>：只输出该组机器 + 全量机器；未归组的机器不再漏入。
+      </p>
     </Card>
 
     <Card :padding="false" class="rg-card">
@@ -782,6 +860,7 @@ onBeforeUnmount(stopPoll)
               <th>地址</th>
               <th>驱动</th>
               <th>状态</th>
+              <th>分发</th>
               <th>已绑 / 容量</th>
               <th>建议容量</th>
               <th class="rg-col-usage">使用率</th>
@@ -795,6 +874,7 @@ onBeforeUnmount(stopPoll)
               <td class="mono">{{ n.host || '—' }}</td>
               <td>{{ driverLabel(n.driver_type) }}</td>
               <td><Badge :variant="statusVariant(n.status)" dot>{{ n.status || '未知' }}</Badge></td>
+              <td>{{ dispatchLabel(n) }}</td>
               <td class="mono">{{ n.bound_users ?? 0 }} / {{ capText(n.capacity) }}</td>
               <td class="rg-rec" :title="recReason(n)">
                 <template v-if="suggestOf(n)">
@@ -826,7 +906,7 @@ onBeforeUnmount(stopPoll)
               </td>
             </tr>
             <tr v-if="!unassignedNodes.length">
-              <td colspan="9" class="rg-empty">所有节点都已归属地区</td>
+              <td colspan="10" class="rg-empty">所有节点都已归属地区</td>
             </tr>
           </tbody>
         </table>
@@ -872,12 +952,27 @@ onBeforeUnmount(stopPoll)
       </template>
     </Modal>
 
-    <!-- 未归属节点：设置归属 / 容量 -->
+    <!-- 设置归属 / 容量 / 分发模式 -->
     <Modal v-model="assignOpen" :title="`设置归属 · ${assignNode?.name || ''}`" width="420px">
       <div class="rg-form">
         <label class="rg-field">
-          <span>所属地区</span>
-          <Select v-model="assignRegionId" :options="regionOptions" placeholder="不设置（全量下发）" />
+          <span>分发模式</span>
+          <Select
+            v-model="assignMode"
+            :options="dispatchOptions"
+            data-test="dispatch-select"
+            @change="onModeChange"
+          />
+        </label>
+        <label class="rg-field" :class="{ 'rg-field--required': regionRequired }">
+          <span>所属地区<template v-if="regionRequired">（必选）</template></span>
+          <Select
+            v-model="assignRegionId"
+            :options="regionOptions"
+            :disabled="regionSelectDisabled"
+            :placeholder="assignMode === 'full' ? '全量：不需要地区' : '不设置（全量下发）'"
+            data-test="region-select"
+          />
         </label>
         <label class="rg-field rg-field--sort">
           <span>容量上限（留空 = 不限）</span>
@@ -886,9 +981,11 @@ onBeforeUnmount(stopPoll)
         <p class="rg-muted" data-test="capacity-hint">
           容量是比例权重：按 已绑/容量 决定分配优先级，不是先填满小容量节点。
         </p>
-        <p class="rg-muted">
-          「不设置」= 移出地区、回到全量下发。改归属只影响这台节点以后接哪批新用户，
-          已绑定用户的现有访问不变（续费重购时按新归属重新分配）。
+        <p class="rg-muted" data-test="dispatch-hint">
+          <strong>跟随</strong>：老机器行为，沿用地区归属；
+          <strong>只发组内</strong>：归组后只发给绑定该组的用户（需选地区）；
+          <strong>全量</strong>：所有人可见。
+          改归属只影响这台节点以后接哪批新用户，已绑定用户的现有访问不变。
         </p>
       </div>
       <template #footer>
@@ -1118,6 +1215,18 @@ onBeforeUnmount(stopPoll)
 .rg-col-usage {
   width: 200px;
 }
+/* 严格模式开关列：只放一个 ch-switch，窄一点 */
+.rg-col-strict {
+  width: 72px;
+}
+/* 有地区开了严格模式时的说明行（贴在地区表下方） */
+.rg-strict-hint {
+  margin: 0;
+  padding: 0 var(--space-4) var(--space-4);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
 .rg-col-act {
   text-align: right;
 }
@@ -1171,6 +1280,10 @@ onBeforeUnmount(stopPoll)
 }
 .rg-field--sort {
   max-width: 220px;
+}
+/* 「只发组内」时地区必选：标签标红提示 */
+.rg-field--required > span {
+  color: var(--danger);
 }
 .rg-muted {
   color: var(--text-muted);
