@@ -1330,30 +1330,40 @@ func (c *Collector) pendingOrRecentDeliveryUsers(ctx context.Context) (map[int64
 
 // reconcileUsers 取「参与本节点比对」的面板用户（意图在 Go 侧算，不再用 SQL 排除带标记的人）。
 //
-// nodeID > 0 时按节点取，判据与 nodeapi.eligibleUsers / subscription / api 一致（看节点是否归属地区）：
-//   - 节点未归属地区（region_id IS NULL）→ 取全量（不看绑定；移出地区即全量注册）；
-//   - 节点已归属地区 → 只取绑到该节点的用户。
+// nodeID > 0 时按节点取，判据与 nodeapi.eligibleUsers / subscription / api 一致
+// （nodes.dispatch_mode）：
+//   - full → 取全量（不看绑定）；
+//   - group → 只取绑到该节点的用户；
+//   - inherit（默认，老数据）→ 本节点一条绑定都没有 → 取全量；否则只取绑定到本节点的用户
+//     （本函数的原判据，升级后行为逐字节一致）。
 //
 // nodeID <= 0 → 不过滤（全量）。
 //
-// 为什么已归属节点必须按绑定取：全量用户逐节点比对时，「绑到别的节点的用户」在每台
-// 已归属节点上都会被判成「节点上缺人」→ 每轮补挂 → bump config_version → 内核反复重启。
+// 为什么按绑定分片的节点必须只取绑定用户：全量用户逐节点比对时，「绑到别的节点的用户」
+// 在每台按绑定分片的节点上都会被判成「节点上缺人」→ 每轮补挂 → bump config_version → 内核反复重启。
 func (c *Collector) reconcileUsers(ctx context.Context, nodeID int64) ([]reconcileUser, error) {
 	query := "SELECT u.id, u.uuid, u.protocol, u.enabled, u.traffic_disabled_at, u.expired_at, u.traffic_limit, " +
 		"u.traffic_used, u.monthly_traffic_used, u.monthly_traffic_limit, u.plan_id, p.type, u.email " +
 		"FROM users u LEFT JOIN plans p ON p.id = u.plan_id "
 	var args []any
 	if nodeID > 0 {
-		var regionID sql.NullInt64
-		if err := c.db.QueryRowContext(ctx, "SELECT region_id FROM nodes WHERE id = ?", nodeID).Scan(&regionID); err != nil {
+		var dispatchMode sql.NullString
+		if err := c.db.QueryRowContext(ctx, "SELECT dispatch_mode FROM nodes WHERE id = ?", nodeID).Scan(&dispatchMode); err != nil {
 			if err == sql.ErrNoRows {
 				return nil, fmt.Errorf("节点 %d 不存在", nodeID)
 			}
-			return nil, fmt.Errorf("查询节点地区失败: %w", err)
+			return nil, fmt.Errorf("查询节点分发模式失败: %w", err)
 		}
-		if regionID.Valid {
+		switch dispatchMode.String {
+		case "full":
+			// 全量下发：不加过滤。
+		case "group":
 			query += "WHERE EXISTS (SELECT 1 FROM user_nodes un WHERE un.node_id = ? AND un.user_id = u.id) "
 			args = append(args, nodeID)
+		default: // inherit
+			query += "WHERE (NOT EXISTS (SELECT 1 FROM user_nodes un0 WHERE un0.node_id = ?) " +
+				"OR EXISTS (SELECT 1 FROM user_nodes un WHERE un.node_id = ? AND un.user_id = u.id)) "
+			args = append(args, nodeID, nodeID)
 		}
 	}
 	query += "ORDER BY u.id"

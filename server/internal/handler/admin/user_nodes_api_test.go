@@ -50,6 +50,7 @@ var region26DDL = []string{
 		enabled tinyint(1) NOT NULL DEFAULT 1,
 		capacity int DEFAULT NULL,
 		region_id bigint unsigned DEFAULT NULL,
+		dispatch_mode varchar(16) NOT NULL DEFAULT 'inherit',
 		created_at timestamp NULL DEFAULT NULL,
 		updated_at timestamp NULL DEFAULT NULL,
 		PRIMARY KEY (id),

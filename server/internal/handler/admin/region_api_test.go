@@ -65,6 +65,7 @@ var region09DDL = []string{
 		status varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'offline',
 		capacity int DEFAULT NULL,
 		region_id bigint unsigned DEFAULT NULL,
+		dispatch_mode varchar(16) NOT NULL DEFAULT 'inherit',
 		created_at timestamp NULL DEFAULT NULL,
 		updated_at timestamp NULL DEFAULT NULL,
 		PRIMARY KEY (id),
@@ -81,6 +82,7 @@ var region09DDL = []string{
 		id bigint unsigned NOT NULL AUTO_INCREMENT,
 		node_id bigint unsigned NOT NULL,
 		region_id bigint unsigned DEFAULT NULL,
+		dispatch_mode varchar(16) NOT NULL DEFAULT 'inherit',
 		tag varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
 		protocol varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'vless',
 		port int unsigned NOT NULL DEFAULT 443,
@@ -429,6 +431,14 @@ func TestRegion09NodeRegionAndCapacity(t *testing.T) {
 	if n.RegionID == nil || *n.RegionID != 1 {
 		t.Fatalf("地区内节点的 region_id 应为 1，实际 %v", n.RegionID)
 	}
+	// 归入地区 → dispatch_mode 必须是 group（只发组内）。
+	var modeAfterAssign string
+	if err := db.QueryRow("SELECT dispatch_mode FROM nodes WHERE id = 1").Scan(&modeAfterAssign); err != nil {
+		t.Fatalf("读分发模式失败: %v", err)
+	}
+	if modeAfterAssign != "group" {
+		t.Fatalf("归入地区后 dispatch_mode 应为 group，实际 %q", modeAfterAssign)
+	}
 
 	// 列表统计同步：1 节点、3 个去重用户、容量 6
 	list := region09DecodeRegions(t, region09Call(t, engine, http.MethodGet, "/admin-api/regions", "").Data)
@@ -456,13 +466,25 @@ func TestRegion09NodeRegionAndCapacity(t *testing.T) {
 	if list[0].NodeCount != 0 || list[0].CapacityUsed != 0 {
 		t.Fatalf("移出后地区统计应清零: %+v", list[0])
 	}
-	// 移出地区=全量：该节点上的 user_nodes 绑定必须被清掉（否则用户列表/节点列表会显示失效残留）。
+	// 移出不删绑定：改为 full 全量下发，user_nodes 里的旧绑定保留（以后重新归组还能接着用）。
 	var left int
 	if err := db.QueryRow("SELECT COUNT(*) FROM user_nodes WHERE node_id = 1").Scan(&left); err != nil {
 		t.Fatalf("统计移出后绑定失败: %v", err)
 	}
-	if left != 0 {
-		t.Fatalf("移出地区后节点绑定应清零（全量下发），实际仍剩 %d 条", left)
+	if left != 3 {
+		t.Fatalf("移出地区不应删除绑定，期望仍 3 条，实际 %d 条", left)
+	}
+	// region_id 置空、dispatch_mode 变 full。
+	var regionID sql.NullInt64
+	var mode string
+	if err := db.QueryRow("SELECT region_id, dispatch_mode FROM nodes WHERE id = 1").Scan(&regionID, &mode); err != nil {
+		t.Fatalf("读节点归属/分发模式失败: %v", err)
+	}
+	if regionID.Valid {
+		t.Fatalf("移出后 region_id 应为 NULL，实际 %v", regionID.Int64)
+	}
+	if mode != "full" {
+		t.Fatalf("移出后 dispatch_mode 应为 full，实际 %q", mode)
 	}
 
 	// 不存在的地区 / 节点 → 业务错误，不是 500
