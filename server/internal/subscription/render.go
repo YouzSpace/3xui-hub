@@ -161,7 +161,7 @@ const clashRules = "" +
 // clashInfoProxyKeys 是 generateClash 里输出单个 proxy 的固定字段顺序。
 //
 // 与 PHP 的 if 序列一一对应，不要按「更合理」的顺序重排：订阅正文是字节级契约。
-func (s *Service) generateClash(user *User, plan *Plan, links []string, cfg *siteConfigReader) string {
+func (s *Service) generateClash(user *User, plan *Plan, links []string, cfg *siteConfigReader, skipped *skipStats) string {
 	proxies := make([]phpMap, 0, len(links)+3)
 	proxyNames := make([]string, 0, len(links))
 	regionCounters := map[string]int{}
@@ -170,7 +170,7 @@ func (s *Service) generateClash(user *User, plan *Plan, links []string, cfg *sit
 	proxies = append(proxies, s.createInfoProxies(user, plan, cfg)...)
 
 	for _, link := range links {
-		if proxy := s.parseLinkToClashProxy(link, regionCounters, cfg); proxy != nil {
+		if proxy := s.parseLinkToClashProxy(link, regionCounters, cfg, skipped); proxy != nil {
 			proxies = append(proxies, proxy)
 			proxyNames = append(proxyNames, phpString(field(proxy, "name")))
 		}
@@ -231,6 +231,11 @@ func (s *Service) generateClash(user *User, plan *Plan, links []string, cfg *sit
 			}
 			if v, has := reality.get("short-id"); has {
 				b.WriteString("      short-id: \"" + phpString(v) + "\"\n")
+			}
+			// X25519MLKEM768（issue #152）：布尔值，不带引号（与 mihomo 文档一致）。
+			// 只有链接里带 support-x25519mlkem768 时 reality-opts 里才有这个键。
+			if v, has := reality.get("support-x25519mlkem768"); has && phpBool(v) {
+				b.WriteString("      support-x25519mlkem768: true\n")
 			}
 		}
 
@@ -350,14 +355,14 @@ func field(m phpMap, key string) any {
 
 // generateSingbox 对应 generateSingbox()：
 // direct 固定第一，其次（可选提示条目）→ 信息出站 → 真实出站。
-func (s *Service) generateSingbox(user *User, plan *Plan, links []string, cfg *siteConfigReader) string {
+func (s *Service) generateSingbox(user *User, plan *Plan, links []string, cfg *siteConfigReader, skipped *skipStats) string {
 	regionCounters := map[string]int{}
 
 	infoOutbounds := s.createInfoOutbounds(user, plan, cfg)
 
 	realOutbounds := make([]phpMap, 0, len(links))
 	for _, link := range links {
-		if outbound := s.parseLinkToSingboxOutbound(link, regionCounters, cfg); outbound != nil {
+		if outbound := s.parseLinkToSingboxOutbound(link, regionCounters, cfg, skipped); outbound != nil {
 			realOutbounds = append(realOutbounds, outbound)
 		}
 	}
