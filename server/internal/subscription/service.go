@@ -10,6 +10,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"controlhub-server/internal/clientmatrix"
 )
 
 // Service 是订阅生成器，逐条对齐 backend/app/Services/SubscriptionService.php。
@@ -77,12 +79,13 @@ type generateOutcome struct {
 }
 
 // 被跳过节点的原因键。名字会出现在日志与 X-CH-Skipped 的明细里，改动等于改可观测契约。
+// 值的真源在 clientmatrix（判定与计数键必须同一份，否则面板统计会对不上）。
 const (
-	skipSingboxXhttp       = "xhttp"                // sing-box 没有 xhttp 传输
-	skipSingboxTCPHTTP     = "singbox-tcphttp"      // sing-box 无法忠实表达 tcp + HTTP 伪装
-	skipSingboxTransport   = "singbox-transport"    // sing-box 不认识的其它传输
-	skipClashXhttp         = "clash-xhttp"          // mihomo 的 xhttp 仅 vless 支持
-	skipClashTrojanTCPHTTP = "clash-trojan-tcphttp" // mihomo 的 trojan 没有 HTTP 伪装
+	skipSingboxXhttp       = clientmatrix.ReasonSingboxXhttp       // sing-box 没有 xhttp 传输
+	skipSingboxTCPHTTP     = clientmatrix.ReasonSingboxTCPHTTP     // sing-box 无法忠实表达 tcp + HTTP 伪装
+	skipSingboxTransport   = clientmatrix.ReasonSingboxTransport   // sing-box 不认识的其它传输
+	skipClashXhttp         = clientmatrix.ReasonClashXhttp         // mihomo 的 xhttp 仅 vless 支持
+	skipClashTrojanTCPHTTP = clientmatrix.ReasonClashTrojanTCPHTTP // mihomo 的 trojan 没有 HTTP 伪装
 )
 
 // skippedReasonOrder 是原因的输出顺序（固定，保证日志与统计稳定）。
