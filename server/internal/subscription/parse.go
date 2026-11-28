@@ -4,6 +4,8 @@ import (
 	"encoding/base64"
 	"strings"
 	"unicode/utf8"
+
+	"controlhub-server/internal/clientmatrix"
 )
 
 // 逐条复刻 SubscriptionService.php 的解析段：
@@ -496,13 +498,14 @@ func (s *Service) parseLinkToClashProxy(link string, regionCounters map[string]i
 
 	// mihomo 的传输支持分协议：xhttp 只有 vless 支持，trojan 只有 tcp/ws/grpc（没有 HTTP 伪装）。
 	// 不支持的组合写进 YAML 会让 mihomo 整份配置加载失败（比丢一个节点严重），所以跳过该节点。
+	// 客户端兼容性统一走 clientmatrix：判断集中一处，跳过原因直接进统计。
 	network := mapOr(parsed.Params, "type", "tcp")
-	if network == "xhttp" && parsed.Protocol != "vless" {
-		skipped.add(skipClashXhttp)
-		return nil
-	}
-	if parsed.Protocol == "trojan" && network == "tcp" && strings.EqualFold(parsed.Params["headerType"], "http") {
-		skipped.add(skipClashTrojanTCPHTTP)
+	if v := clientmatrix.Supports(clientmatrix.Clash, clientmatrix.Node{
+		Protocol:   parsed.Protocol,
+		Transport:  network,
+		HeaderType: parsed.Params["headerType"],
+	}); !v.Supported {
+		skipped.add(v.Reason)
 		return nil
 	}
 
@@ -797,23 +800,17 @@ func (s *Service) parseLinkToSingboxOutbound(link string, regionCounters map[str
 	// 传输协议
 	// Xray 的「TCP + HTTP 伪装」在 sing-box 里没有忠实对应（它的 http transport 在 TLS 下是
 	// HTTP/2、且请求方法/头语义不同），映射过去只会得到一条连不上的节点 —— 直接跳过。
-	if mapOr(parsed.Params, "type", "tcp") == "tcp" && strings.EqualFold(parsed.Params["headerType"], "http") {
-		skipped.add(skipSingboxTCPHTTP)
+	// 客户端兼容性统一走 clientmatrix：判断集中一处，跳过原因直接进统计。
+	network := mapOr(parsed.Params, "type", "tcp")
+	if v := clientmatrix.Supports(clientmatrix.SingBox, clientmatrix.Node{
+		Protocol:   parsed.Protocol,
+		Transport:  network,
+		HeaderType: parsed.Params["headerType"],
+	}); !v.Supported {
+		skipped.add(v.Reason)
 		return nil
 	}
-	network := mapOr(parsed.Params, "type", "tcp")
 	if network != "" && network != "tcp" && network != "none" {
-		// sing-box 1.14.1 不支持 xhttp 等传输：跳过该节点
-		switch network {
-		case "ws", "grpc", "httpupgrade":
-		default:
-			if network == "xhttp" {
-				skipped.add(skipSingboxXhttp)
-			} else {
-				skipped.add(skipSingboxTransport)
-			}
-			return nil
-		}
 		transport := obj("type", network)
 		if network == "grpc" {
 			// sing-box 的 grpc transport 字段是 service_name（缺省空串会连到错误的 service）。
