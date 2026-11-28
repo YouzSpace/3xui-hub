@@ -104,7 +104,7 @@ func (d *RegionDomain) success(c *gin.Context, data any, msg ...string) {
 }
 
 func (d *RegionDomain) fail(c *gin.Context, msg string, code int) {
-	writeJSON(c, phpEncode(jo("code", code, "msg", msg, "data", nil)))
+	writeJSONStatus(c, phpEncode(jo("code", code, "msg", msg, "data", nil)), code)
 }
 
 func (d *RegionDomain) failServer(c *gin.Context, what string, err error) {

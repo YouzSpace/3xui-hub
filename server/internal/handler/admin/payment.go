@@ -44,7 +44,7 @@ func (d *PaymentDomain) success(c *gin.Context, data any, msg ...string) {
 }
 
 func (d *PaymentDomain) fail(c *gin.Context, msg string, code int) {
-	writeJSON(c, phpEncode(jo("code", code, "msg", msg, "data", nil)))
+	writeJSONStatus(c, phpEncode(jo("code", code, "msg", msg, "data", nil)), code)
 }
 
 // failValidation 渲染 Laravel 校验失败：HTTP 200 + code 500 + 合并文案。
