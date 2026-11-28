@@ -313,12 +313,17 @@ func callBalance(t *testing.T, r *gin.Engine, method, path, body string) map[str
 	}
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("%s %s → HTTP %d，期望 200（管理端统一 HTTP 200）", method, path, w.Code)
-	}
 	var out map[string]any
 	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
 		t.Fatalf("%s %s 响应不是 JSON: %v (%s)", method, path, err, w.Body.String())
+	}
+	// 安全审计 6.1：HTTP status 必须与 body.code 一致（401/404/429/500 都返真状态码），
+	// 否则 nginx 日志里「读到数据」和「未授权被拒」分不开。业务自定义码仍映射成 200。
+	if code, ok := out["code"].(float64); ok {
+		want := httpx.StatusForCode(int(code))
+		if w.Code != want {
+			t.Fatalf("%s %s → HTTP %d，期望 %d（body code=%d）", method, path, w.Code, want, int(code))
+		}
 	}
 	return out
 }

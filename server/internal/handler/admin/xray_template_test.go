@@ -720,7 +720,7 @@ func TestXrayTemplate19CRUDAndGuards(t *testing.T) {
 	nodeID := insertNode(t, db, "hk-xray-empty", "xray", 0)
 	code, resp := doJSON(t, engine, http.MethodPost, "/admin-api/xray-templates/apply",
 		fmt.Sprintf(`{"node_ids": [%d]}`, nodeID))
-	if code != http.StatusOK || resp["code"] != float64(422) {
+	if code != http.StatusUnprocessableEntity || resp["code"] != float64(422) {
 		t.Fatalf("空模板套用应被 422 拦住，实际 code=%d resp=%#v", code, resp)
 	}
 

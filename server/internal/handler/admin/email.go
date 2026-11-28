@@ -60,7 +60,7 @@ func (d *MailDomain) success(c *gin.Context, data any, msg ...string) {
 }
 
 func (d *MailDomain) fail(c *gin.Context, msg string, code int) {
-	writeJSON(c, phpEncode(jo("code", code, "msg", msg, "data", nil)))
+	writeJSONStatus(c, phpEncode(jo("code", code, "msg", msg, "data", nil)), code)
 }
 
 func (d *MailDomain) failValidation(c *gin.Context, summary string) { d.fail(c, summary, 500) }
