@@ -30,7 +30,7 @@ type regionSQLStore struct {
 // 没有节点的地区统计全是 0（COALESCE），不会因为 INNER JOIN 丢行。
 func (s *regionSQLStore) RegionList(ctx context.Context) ([]RegionSummary, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT r.id, r.name, r.sort,
+		SELECT r.id, r.name, r.sort, r.strict,
 		       COALESCE(n.node_count, 0), COALESCE(n.capacity_total, 0),
 		       COALESCE(u.user_count, 0), COALESCE(u.bound_count, 0)
 		FROM regions r
@@ -55,7 +55,7 @@ func (s *regionSQLStore) RegionList(ctx context.Context) ([]RegionSummary, error
 			r                    RegionSummary
 			capacityTotal, bound sql.NullInt64
 		)
-		if err := rows.Scan(&r.ID, &r.Name, &r.Sort,
+		if err := rows.Scan(&r.ID, &r.Name, &r.Sort, &r.Strict,
 			&r.NodeCount, &capacityTotal, &r.UserCount, &bound); err != nil {
 			return nil, err
 		}
@@ -201,7 +201,7 @@ func (s *regionSQLStore) RegionNodeCount(ctx context.Context, id uint64) (int64,
 
 // regionNodeQuery 是「地区节点 / 未归属节点」共用的列与统计口径。
 const regionNodeQuery = `
-	SELECT n.id, n.name, n.host, n.driver_type, n.status, n.capacity,
+	SELECT n.id, n.name, n.host, n.driver_type, n.status, n.capacity, n.region_id, n.dispatch_mode,
 	       (SELECT COUNT(*) FROM user_nodes un WHERE un.node_id = n.id) AS bound_users
 	FROM nodes n`
 
@@ -291,35 +291,45 @@ func (s *regionSQLStore) queryRegionNodes(ctx context.Context, query string, arg
 		var (
 			n        RegionNode
 			capacity sql.NullInt64
+			regionID sql.NullInt64
 		)
 		if err := rows.Scan(&n.ID, &n.Name, &n.Host, &n.DriverType, &n.Status,
-			&capacity, &n.BoundUsers); err != nil {
+			&capacity, &regionID, &n.DispatchMode, &n.BoundUsers); err != nil {
 			return nil, err
 		}
 		if capacity.Valid {
 			v := capacity.Int64
 			n.Capacity = &v
 		}
+		if regionID.Valid {
+			v := uint64(regionID.Int64)
+			n.RegionID = &v
+		}
 		out = append(out, n)
 	}
 	return out, rows.Err()
 }
 
-// NodeTotals 返回全局合计：节点数、容量合计（NULL 不计）、绑定合计。
+// NodeTotals 返回全局合计：节点数、有上限节点的容量合计、这些节点上的绑定席位、
+// 去重绑定用户数、以及无上限（capacity 为 NULL）的节点数。
 //
-// 绑定合计只算「节点还在」的绑定（INNER JOIN nodes）：
-// 节点删除后 user_nodes 的残留行不该进看板，否则总已绑永远降不下来。
-func (s *regionSQLStore) NodeTotals(ctx context.Context) (nodes, capacityTotal, capacityUsed int64, err error) {
+// 席位与去重用户分开：capacity_used 只数「有上限节点上的绑定行数」，分母是同一批节点的
+// 容量合计 —— 两者范围一致，使用率才有意义；不限容量节点上的绑定不计入使用率，
+// 否则分子大、分母小，比例虚高。bound_users 是去重人数（一个用户绑多个地区只算 1 人），
+// 别拿绑定行数当人数 —— 那会把同一个人按地区重复计。
+func (s *regionSQLStore) NodeTotals(ctx context.Context) (nodes, capacityTotal, capacityUsed, userCount, unlimitedNodes int64, err error) {
 	var capacity sql.NullInt64
 	err = s.db.QueryRowContext(ctx, `
 		SELECT (SELECT COUNT(*) FROM nodes),
 		       (SELECT SUM(capacity) FROM nodes),
-		       (SELECT COUNT(*) FROM user_nodes un INNER JOIN nodes n ON n.id = un.node_id)`).
-		Scan(&nodes, &capacity, &capacityUsed)
+		       (SELECT COUNT(*) FROM user_nodes un INNER JOIN nodes n ON n.id = un.node_id WHERE n.capacity IS NOT NULL),
+		       (SELECT COUNT(DISTINCT un.user_id) FROM user_nodes un INNER JOIN nodes n ON n.id = un.node_id),
+		       (SELECT COUNT(*) FROM nodes WHERE capacity IS NULL)`).
+		Scan(&nodes, &capacity, &capacityUsed, &userCount, &unlimitedNodes)
 	if err != nil {
-		return 0, 0, 0, err
+		return 0, 0, 0, 0, 0, err
 	}
-	return nodes, capacity.Int64, capacityUsed, nil
+	return nodes, capacity.Int64, capacityUsed, userCount, unlimitedNodes, nil
 }
 
 // Alerts 计算当前容量告警（节点级 + 地区级，实时算，不落库）。
@@ -352,14 +362,59 @@ func (s *regionSQLStore) NodeBinding(ctx context.Context, nodeID uint64) (region
 	return regionID, capacity, nil
 }
 
-// NodeSetRegion 设置节点归属（nil = 移出地区，回到全量下发）。
+// NodeSetRegion 设置节点归属（nil = 移出地区），并同步分发模式：
+//   - 归入地区 → dispatch_mode='group'（只发组内）；
+//   - 移出地区 → region_id=NULL 且 dispatch_mode='full'（全量下发）。
+//
+// 移出不删 user_nodes 绑定：绑定保留，以后重新归组（group 模式）还能接着用。
 func (s *regionSQLStore) NodeSetRegion(ctx context.Context, nodeID uint64, regionID *uint64) error {
-	return s.execNodeUpdate(ctx, "UPDATE nodes SET region_id = ? WHERE id = ?", nodeValue(regionID), nodeID)
+	if regionID != nil {
+		return s.execNodeUpdate(ctx,
+			"UPDATE nodes SET region_id = ?, dispatch_mode = 'group' WHERE id = ?",
+			nodeValue(regionID), nodeID)
+	}
+	return s.execNodeUpdate(ctx,
+		"UPDATE nodes SET region_id = NULL, dispatch_mode = 'full' WHERE id = ?",
+		nodeID)
 }
 
 // NodeSetCapacity 设置节点容量（nil = 不限）。
 func (s *regionSQLStore) NodeSetCapacity(ctx context.Context, nodeID uint64, capacity *int64) error {
 	return s.execNodeUpdate(ctx, "UPDATE nodes SET capacity = ? WHERE id = ?", nodeValue(capacity), nodeID)
+}
+
+// NodeSetDispatchMode 设置节点的分发模式（inherit / group / full）。
+//
+// 与 NodeSetRegion 分开：region 决定「归哪一组」，dispatch_mode 决定「发给谁」。
+// 两者分开的收益是「移出分组」不再是 region_id 置空的副作用，而是显式记录，
+// 老机器（region_id 全空）不会被误判成全量。
+func (s *regionSQLStore) NodeSetDispatchMode(ctx context.Context, nodeID uint64, mode string) error {
+	return s.execNodeUpdate(ctx, "UPDATE nodes SET dispatch_mode = ? WHERE id = ?", mode, nodeID)
+}
+
+// RegionSetStrict 设置分组严格模式（true = 只输出组内的机器）。
+//
+// 不能复用 execNodeUpdate：那个函数在 0 行时查的是 nodes 表，这里要查 regions。
+func (s *regionSQLStore) RegionSetStrict(ctx context.Context, id uint64, strict bool) error {
+	res, err := s.db.ExecContext(ctx, "UPDATE regions SET strict = ? WHERE id = ?", strict, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	var one int
+	switch err := s.db.QueryRowContext(ctx, "SELECT 1 FROM regions WHERE id = ?", id).Scan(&one); {
+	case err == sql.ErrNoRows:
+		return sql.ErrNoRows
+	case err != nil:
+		return err
+	}
+	return nil
 }
 
 // execNodeUpdate 执行单列更新并在 0 行时区分「改了但值相同」与「节点不存在」。

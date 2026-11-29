@@ -52,7 +52,7 @@ func (d *DomainsDomain) success(c *gin.Context, data any, msg ...string) {
 
 // fail 对齐 ApiResponse::error($msg, $code) —— 本域业务错误固定 code=1。
 func (d *DomainsDomain) fail(c *gin.Context, msg string, code int) {
-	writeJSON(c, phpEncode(jo("code", code, "msg", msg, "data", nil)))
+	writeJSONStatus(c, phpEncode(jo("code", code, "msg", msg, "data", nil)), code)
 }
 
 func (d *DomainsDomain) failServer(c *gin.Context, what string, err error) {

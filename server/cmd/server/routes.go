@@ -44,6 +44,12 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	// API JSON）都带上 HSTS / XFO / nosniff / Referrer-Policy 与 Report-Only CSP。
 	r.Use(httpx.SecurityHeaders())
 
+	// 全局限流（安全审计 6.2）：挂在审计之前 —— 被限流的请求不写 operation_logs，
+	// 否则单 IP 一分钟 762 次扫描能把审计表刷满。参数走 env，不依赖 nginx。
+	if limiter := httpx.NewGlobalRateLimiterFromEnv(logger.Printf); limiter != nil {
+		r.Use(limiter.Handler())
+	}
+
 	// 操作审计中间件（RecordOperationLog）：挂在全局，内部按路径过滤
 	opLog := httpx.NewOperationLogMiddleware(db, logger)
 	r.Use(opLog.Handler())
@@ -418,7 +424,10 @@ func queueJobTimeout() time.Duration {
 	return time.Duration(minutes) * time.Minute
 }
 
-// writeAPI404 输出 API 口径的 404（HTTP 200 + code 404）。
+// writeAPI404 输出 API 口径的 404。
+//
+// HTTP status 用真实的 404（不是 200 + body code 404）：扫描器打 /admin-api/xxx
+// 在日志里必须一眼能认出是「不存在」而不是「读到数据」（安全审计 6.1）。
 func writeAPI404(c *gin.Context) {
-	c.JSON(200, gin.H{"code": 404, "msg": "接口不存在", "data": nil})
+	c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "接口不存在", "data": nil})
 }

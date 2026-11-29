@@ -23,10 +23,29 @@ import (
 	"strings"
 )
 
-// Allowed 返回该用户当前套餐允许的地区 id 列表。
+// RegionStrict 判断这批分组里有没有开严格模式的（regions.strict=1）。
+//
+// 为什么是「任一开就整体收紧」：套餐可能同时绑多个组，只要其中有组要求隔离，
+// 就不能让未归组的机器漏进来 —— 宁可少发，也不违背管理员的隔离意图。
+func RegionStrict(ctx context.Context, db *sql.DB, ids []int64) (bool, error) {
+	if len(ids) == 0 {
+		return false, nil
+	}
+	list, args := In(ids)
+	var n int
+	if err := db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM regions WHERE strict = 1 AND id IN "+list, args...).Scan(&n); err != nil {
+		return false, fmt.Errorf("查询分组严格模式失败: %w", err)
+	}
+	return n > 0, nil
+}
+
+// Allowed 返回该用户当前套餐允许的地区 id 列表，以及这些地区里是否开了严格模式。
 //
 // restricted=false 表示不限地区，调用方应当原样使用升级前的查询 —— 一个条件都不加。
-func Allowed(ctx context.Context, db *sql.DB, userID uint64) (ids []int64, restricted bool, err error) {
+// strict=true 表示「套餐绑定的地区中至少有一个开了严格模式」：此时只发组内节点 ——
+// 未归组的（region_id IS NULL）不发，显式 full 的也不发。
+func Allowed(ctx context.Context, db *sql.DB, userID uint64) (ids []int64, restricted bool, strict bool, err error) {
 	var raw sql.NullString
 	err = db.QueryRowContext(ctx, `
 		SELECT p.region_ids
@@ -34,13 +53,21 @@ func Allowed(ctx context.Context, db *sql.DB, userID uint64) (ids []int64, restr
 		JOIN plans p ON p.id = u.plan_id
 		WHERE u.id = ?`, userID).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, false, nil
+		return nil, false, false, nil
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("查询套餐地区失败: %w", err)
+		return nil, false, false, fmt.Errorf("查询套餐地区失败: %w", err)
 	}
 	ids, restricted = Parse(raw)
-	return ids, restricted, nil
+	if !restricted || len(ids) == 0 {
+		return ids, restricted, false, nil
+	}
+	// 严格模式是「分组」自己的属性：套餐绑了多个组时，任一开了严格就整体收紧。
+	strict, err = RegionStrict(ctx, db, ids)
+	if err != nil {
+		return nil, false, false, err
+	}
+	return ids, restricted, strict, nil
 }
 
 // Parse 解析 plans.region_ids（JSON 数组文本）。
@@ -65,19 +92,28 @@ func Parse(raw sql.NullString) ([]int64, bool) {
 	return ids, true
 }
 
-// NodeFilter 给「节点查询」追加套餐地区过滤（nodes 的表别名必须叫 n）：
+// NodeFilter 给「节点查询」追加套餐分组过滤（nodes 的表别名必须叫 n）：
 //
-//	AND (n.region_id IS NULL OR n.region_id IN (?, ...))
+//	非严格：AND (n.region_id IS NULL OR n.region_id IN (?, ...))
+//	严格：  AND (n.region_id IN (?, ...))
 //
-// n.region_id IS NULL 这条兼容分支必须留：没归属地区的老节点不受套餐地区限制，
-// 否则一升级、老用户给老套餐一设地区，他们订阅里就突然少了节点。
+// 非严格时 n.region_id IS NULL 这条兼容分支必须留：没归组的老节点不受套餐分组限制，
+// 否则一升级、老用户给老套餐一设分组，他们订阅里就突然少了节点。
+//
+// 严格（regions.strict=1）时去掉这条放行：只发该组内的节点 —— 未归组的不发，
+// 显式设成 full 的也不发。管理员的意图是「开了严格就只看得到这个组」。
 //
 // ids 为空时返回空串（不影响老查询）。
-func NodeFilter(ids []int64) (string, []any) {
+func NodeFilter(ids []int64, strict bool) (string, []any) {
 	if len(ids) == 0 {
 		return "", nil
 	}
 	list, args := In(ids)
+	// 严格 = 只发这一组的机器（反选）：未归组的不发，显式 full 的也不发。
+	// 这是管理员明确的隔离意图 —— 「开了严格就只看得到这个组」。
+	if strict {
+		return " AND (n.region_id IN " + list + ")", args
+	}
 	return " AND (n.region_id IS NULL OR n.region_id IN " + list + ")", args
 }
 
@@ -103,7 +139,7 @@ func NodeFilter(ids []int64) (string, []any) {
 //   - 节点归属了地区、但所有启用入站都归到别的地区 → 整台不输出（#入站级分组的核心语义）。
 //
 // ids 为空时返回空串（不影响老查询）。
-func InboundNodeFilter(ids []int64) (string, []any) {
+func InboundNodeFilter(ids []int64, strict bool) (string, []any) {
 	if len(ids) == 0 {
 		return "", nil
 	}
@@ -113,6 +149,15 @@ func InboundNodeFilter(ids []int64) (string, []any) {
 	args := make([]any, 0, len(first)*2)
 	args = append(args, first...)
 	args = append(args, first...)
+	if strict {
+		// 严格 = 只发这一组的机器（反选）：未归组的不发，显式 full 的也不发。
+		// xray 节点按 COALESCE(入站地区, 节点地区) 判组，入站和节点都没归组的整台不输出。
+		return " AND ((n.driver_type <> 'xray'" +
+			" AND (n.region_id IN " + list + "))" +
+			" OR (n.driver_type = 'xray' AND EXISTS (SELECT 1 FROM xray_inbounds xi" +
+			" WHERE xi.node_id = n.id AND xi.enabled = 1" +
+			" AND COALESCE(xi.region_id, n.region_id) IN " + list + ")))", args
+	}
 	return " AND ((n.driver_type <> 'xray'" +
 		" AND (n.region_id IS NULL OR n.region_id IN " + list + "))" +
 		" OR (n.driver_type = 'xray' AND EXISTS (SELECT 1 FROM xray_inbounds xi" +

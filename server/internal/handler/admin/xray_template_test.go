@@ -80,6 +80,7 @@ var xrayTemplate19DDL = []string{
 		traffic_multiplier decimal(6,2) DEFAULT NULL,
 		latency int NOT NULL DEFAULT 0,
 		region_id bigint unsigned DEFAULT NULL,
+		dispatch_mode varchar(16) NOT NULL DEFAULT 'inherit',
 		capacity int DEFAULT NULL,
 		cpu decimal(5,2) DEFAULT NULL,
 		mem decimal(5,2) DEFAULT NULL,
@@ -93,6 +94,7 @@ var xrayTemplate19DDL = []string{
 		id bigint unsigned NOT NULL AUTO_INCREMENT,
 		node_id bigint unsigned NOT NULL,
 		region_id bigint unsigned DEFAULT NULL,
+		dispatch_mode varchar(16) NOT NULL DEFAULT 'inherit',
 		tag varchar(64) NOT NULL,
 		remark varchar(128) DEFAULT NULL,
 		protocol varchar(32) NOT NULL,
@@ -137,6 +139,7 @@ var xrayTemplate19DDL = []string{
 		sort int NOT NULL DEFAULT 0,
 		created_at timestamp NULL DEFAULT NULL,
 		updated_at timestamp NULL DEFAULT NULL,
+		strict tinyint(1) NOT NULL DEFAULT 0,
 		PRIMARY KEY (id),
 		UNIQUE KEY regions_name_unique (name)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
@@ -717,7 +720,7 @@ func TestXrayTemplate19CRUDAndGuards(t *testing.T) {
 	nodeID := insertNode(t, db, "hk-xray-empty", "xray", 0)
 	code, resp := doJSON(t, engine, http.MethodPost, "/admin-api/xray-templates/apply",
 		fmt.Sprintf(`{"node_ids": [%d]}`, nodeID))
-	if code != http.StatusOK || resp["code"] != float64(422) {
+	if code != http.StatusUnprocessableEntity || resp["code"] != float64(422) {
 		t.Fatalf("空模板套用应被 422 拦住，实际 code=%d resp=%#v", code, resp)
 	}
 

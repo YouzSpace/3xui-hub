@@ -30,6 +30,8 @@ import (
 	"testing"
 	"time"
 
+	"controlhub-server/internal/httpx"
+
 	"github.com/gin-gonic/gin"
 	_ "github.com/go-sql-driver/mysql"
 )
@@ -74,6 +76,7 @@ var region10DDL = []string{
 		sort int NOT NULL DEFAULT 0,
 		created_at timestamp NULL DEFAULT NULL,
 		updated_at timestamp NULL DEFAULT NULL,
+		strict tinyint(1) NOT NULL DEFAULT 0,
 		PRIMARY KEY (id),
 		UNIQUE KEY regions_name_unique (name)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
@@ -86,6 +89,7 @@ var region10DDL = []string{
 		enabled tinyint(1) NOT NULL DEFAULT 1,
 		capacity int DEFAULT NULL,
 		region_id bigint unsigned DEFAULT NULL,
+		dispatch_mode varchar(16) NOT NULL DEFAULT 'inherit',
 		created_at timestamp NULL DEFAULT NULL,
 		updated_at timestamp NULL DEFAULT NULL,
 		PRIMARY KEY (id),
@@ -203,8 +207,11 @@ func migrationCall(t *testing.T, r *gin.Engine, method, path, body string) migra
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("%s %s 响应不是合法 JSON: %v（body=%s）", method, path, err, rec.Body.String())
 	}
-	if rec.Code != http.StatusOK {
-		t.Fatalf("%s %s HTTP 状态 = %d，管理端口径恒为 200（body=%s）", method, path, rec.Code, rec.Body.String())
+	// 安全审计 6.1：HTTP status 必须与 body.code 一致（401/404/422/503 都返真状态码），
+	// 否则 nginx 日志里分不开「读到数据」和「被拒」。业务自定义码仍映射成 200。
+	if want := httpx.StatusForCode(resp.Code); rec.Code != want {
+		t.Fatalf("%s %s HTTP 状态 = %d，期望 %d（body code=%d，body=%s）",
+			method, path, rec.Code, want, resp.Code, rec.Body.String())
 	}
 	return resp
 }

@@ -126,7 +126,7 @@ func (d *MigrationDomain) success(c *gin.Context, data any, msg ...string) {
 }
 
 func (d *MigrationDomain) fail(c *gin.Context, msg string, code int) {
-	writeJSON(c, phpEncode(jo("code", code, "msg", msg, "data", nil)))
+	writeJSONStatus(c, phpEncode(jo("code", code, "msg", msg, "data", nil)), code)
 }
 
 // requireDB 在数据库未注入时统一回 500 并返回 false。

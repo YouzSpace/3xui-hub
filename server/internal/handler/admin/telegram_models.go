@@ -58,7 +58,7 @@ func (d *TelegramDomain) Register(r gin.IRouter) {
 
 // fail / failServer 复用 Handler 的（TelegramDomain 不重复实现，直接内嵌最小封装）。
 func (d *TelegramDomain) fail(c *gin.Context, msg string, code int) {
-	writeJSON(c, phpEncode(jo("code", code, "msg", msg, "data", nil)))
+	writeJSONStatus(c, phpEncode(jo("code", code, "msg", msg, "data", nil)), code)
 }
 
 func (d *TelegramDomain) failServer(c *gin.Context, what string, err error) {
