@@ -709,7 +709,7 @@ onBeforeUnmount(stopPoll)
                 <td class="rg-col-strict" @click.stop>
                   <label
                     class="ch-switch"
-                    :title="r.strict ? '严格：只输出该组机器 + 全量机器；未归组的机器不再漏入' : '开启严格模式'"
+                    :title="r.strict ? '严格：只输出该组的机器；未归组和全量的机器都不发' : '开启严格模式'"
                   >
                     <input
                       type="checkbox"
@@ -843,7 +843,7 @@ onBeforeUnmount(stopPoll)
         </table>
       </div>
       <p v-if="hasStrictRegion" class="rg-strict-hint" data-test="strict-hint">
-        <strong>严格</strong>：只输出该组机器 + 全量机器；未归组的机器不再漏入。
+        <strong>严格</strong>：只输出该组的机器；未归组和全量的机器都不发。
       </p>
     </Card>
 

@@ -390,7 +390,7 @@ describe('Regions.vue — 地区严格模式', () => {
 
     const hint = wrapper.find('[data-test="strict-hint"]')
     expect(hint.exists()).toBe(true)
-    expect(hint.text()).toContain('只输出该组机器 + 全量机器')
+    expect(hint.text()).toContain('只输出该组的机器')
   })
 })
 
