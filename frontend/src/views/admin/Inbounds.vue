@@ -34,6 +34,8 @@ import InboundListView from '@/components/admin/inbound/InboundListView.vue'
 import InboundFormModal from '@/components/admin/inbound/InboundFormModal.vue'
 import InboundScanModal from '@/components/admin/inbound/InboundScanModal.vue'
 import InboundHopModal from '@/components/admin/inbound/InboundHopModal.vue'
+import InboundRelayModal from '@/components/admin/inbound/InboundRelayModal.vue'
+import InboundShareModal from '@/components/admin/inbound/InboundShareModal.vue'
 
 const toast = useToast()
 
@@ -434,6 +436,32 @@ const openHopFor = (ib) => {
 /** 节点页的端口跳跃按钮是否可用：只看该行服务器是否够新。 */
 const hopSupportedFor = (ib) => hopSupportedByNode.value[ib.__nodeId] !== false
 
+/* ── 单条入站的中转 / 分享（对齐 FLYX 的 relay-modal / share.tsx） ──
+ *
+ * 两个弹窗都只拿「当前这条入站 + 它所在服务器」：中转弹窗据此预填落地地址
+ * （节点 host + 入站端口），分享弹窗据此渲染客户端连接参数。
+ *
+ * 作用范围：节点页（本页）的入站行；Xray 高级配置里的单节点页（XrayInbounds.vue）
+ * 本轮没有挂这两个入口 —— 任务范围内只改节点页，那边保持原样。 */
+const relayTarget = ref(null)
+const shareTarget = ref(null)
+const relayOpen = ref(false)
+const shareOpen = ref(false)
+
+const nodeOf = (ib) => nodes.value.find((n) => n.id === ib.__nodeId) || null
+
+const openRelayFor = (ib) => {
+  relayTarget.value = ib
+  relayOpen.value = true
+}
+const openShareFor = (ib) => {
+  shareTarget.value = ib
+  shareOpen.value = true
+}
+
+/** 中转规则增删后刷新列表：行上的「中转」标签来自出站聚合，规则变了要重新拉。 */
+const onRelayChanged = () => fetchAll()
+
 onMounted(() => {
   // 表单打开后回填节点 host（HY2 证书按它做域名匹配）
   formApi.loadNodeHost?.()
@@ -571,6 +599,8 @@ const selectedIdsForTable = computed({
     @edit="openEdit"
     @delete="remove"
     @hop="openHopFor"
+    @relay="openRelayFor"
+    @share="openShareFor"
   />
 
   <!-- ── 紧凑列表视图（按服务器分组） ── -->
@@ -581,6 +611,8 @@ const selectedIdsForTable = computed({
     @toggle-row="toggleRow"
     @edit="openEdit"
     @delete="remove"
+    @relay="openRelayFor"
+    @share="openShareFor"
   />
 
   <!-- ── 表格视图：直接复用 PR #159 的 InboundTable（分组 / 平铺两种模式都在） ── -->
@@ -597,6 +629,8 @@ const selectedIdsForTable = computed({
     @edit="openEdit"
     @delete="remove"
     @hop="openHopFor"
+    @relay="openRelayFor"
+    @share="openShareFor"
   />
 
   <div v-if="!loading && filtered.length === 0" class="ch-empty">
@@ -607,6 +641,17 @@ const selectedIdsForTable = computed({
   <InboundFormModal />
   <InboundScanModal />
   <InboundHopModal />
+  <InboundRelayModal
+    v-model="relayOpen"
+    :inbound="relayTarget"
+    :node="relayTarget ? nodeOf(relayTarget) : null"
+    @changed="onRelayChanged"
+  />
+  <InboundShareModal
+    v-model="shareOpen"
+    :inbound="shareTarget"
+    :node="shareTarget ? nodeOf(shareTarget) : null"
+  />
 </div>
 </template>
 

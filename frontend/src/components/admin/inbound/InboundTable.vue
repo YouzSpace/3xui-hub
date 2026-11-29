@@ -40,7 +40,7 @@ const props = defineProps({
   togglingId: { type: [Number, String], default: null },
 })
 
-const emit = defineEmits(['update:selectedIds', 'edit', 'delete', 'hop'])
+const emit = defineEmits(['update:selectedIds', 'edit', 'delete', 'hop', 'relay', 'share'])
 
 /** 勾选键：跨节点聚合时用「节点:入站」，单节点模式仍用原 id（旧测试与旧调用不变）。 */
 const keyOf = (ib) => (props.showServer ? `${ib.__nodeId ?? ib.node_id}:${ib.id}` : ib.id)
@@ -212,6 +212,8 @@ const serverName = (ib) => ib.__nodeName || ib.node_name || '—'
                   >
                     <Icon name="activity" :size="16" />
                   </Button>
+                  <Button size="sm" variant="ghost" title="配中转" @click="emit('relay', ib)"><Icon name="send" :size="16" /></Button>
+                  <Button size="sm" variant="ghost" title="分享" @click="emit('share', ib)"><Icon name="copy" :size="16" /></Button>
                   <Button size="sm" variant="ghost" @click="openEdit(ib)"><Icon name="edit" :size="16" /></Button>
                   <Button size="sm" variant="ghost" @click="remove(ib)"><Icon name="trash" :size="16" /></Button>
                 </div>
