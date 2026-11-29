@@ -71,7 +71,12 @@ const groups = [
     label: '节点管理',
     icon: 'server',
     items: [
-      { to: '/admin/nodes', name: 'admin-nodes', label: '节点列表', icon: 'server' },
+      // 服务器：物理机/面板机（对齐 FLYX 的「服务器」）
+      { to: '/admin/nodes', name: 'admin-nodes', label: '服务器', icon: 'server' },
+      // 节点：入站/协议（对齐 FLYX 的「节点」，从 Xray 高级配置里提出来）
+      { to: '/admin/inbounds', name: 'admin-inbounds', label: '节点', icon: 'activity' },
+      // 中转：链路编排（对齐 FLYX 的「中转」）
+      { to: '/admin/relay', name: 'admin-relay', label: '中转', icon: 'layers' },
       { to: '/admin/regions', name: 'admin-regions', label: '地区与调度', icon: 'server' },
       { to: '/admin/migrations', name: 'admin-migrations', label: '迁移历史', icon: 'refresh' },
       { to: '/admin/nodes/multiplier', name: 'admin-node-multipliers', label: '流量倍率', icon: 'traffic' },

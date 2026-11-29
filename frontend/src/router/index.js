@@ -102,6 +102,10 @@ const routes = [
       { path: 'monitor', redirect: '/admin' },
       { path: 'users', name: 'admin-users', component: () => import('@/views/admin/Users.vue') },
       { path: 'nodes', name: 'admin-nodes', component: () => import('@/views/admin/Nodes.vue') },
+      // 节点：入站/协议（对齐 FLYX 的「节点」，与服务器分开）
+      { path: 'inbounds', name: 'admin-inbounds', component: () => import('@/views/admin/Inbounds.vue') },
+      // 中转：链路编排（对齐 FLYX 的「中转」）
+      { path: 'relay', name: 'admin-relay', component: () => import('@/views/admin/Relay.vue') },
       // 地区与调度：地区列表 + 展开看节点 + 容量水位 + 迁移/均衡入口
       { path: 'regions', name: 'admin-regions', component: () => import('@/views/admin/Regions.vue') },
       // 迁移历史：节点搬迁记录 + 按批次撤销（24 小时内）
