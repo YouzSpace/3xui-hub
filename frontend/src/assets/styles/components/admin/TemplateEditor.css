@@ -1,0 +1,107 @@
+/* 订阅模板编辑器（Clash / sing-box）。颜色只走 token，等宽体用于模板正文。 */
+.tpl-editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.tpl-editor-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.tpl-editor-title {
+  font-size: var(--text-sm);
+  font-weight: var(--font-semibold);
+  color: var(--text-primary);
+  margin: 0;
+}
+.tpl-editor-state {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  padding: 1px 8px;
+  border-radius: var(--radius-full, 999px);
+  border: 1px solid var(--border-subtle);
+}
+.tpl-editor-state--custom {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.tpl-editor-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  color: var(--text-primary);
+  padding: 10px 14px;
+  outline: none;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  tab-size: 2;
+  white-space: pre;
+  transition: border-color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out);
+}
+.tpl-editor-textarea::placeholder {
+  color: var(--text-muted);
+}
+.tpl-editor-textarea:focus {
+  border-color: var(--border-focus);
+  box-shadow: var(--glow-accent);
+}
+.tpl-editor-textarea--invalid,
+.tpl-editor-textarea--invalid:focus {
+  border-color: var(--danger);
+  box-shadow: none;
+}
+.tpl-editor-status {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  border-radius: var(--radius-md);
+  padding: 8px 10px;
+}
+.tpl-editor-status > svg {
+  flex: none;
+  margin-top: 1px;
+}
+.tpl-editor-status--error {
+  color: var(--danger);
+  background: var(--danger-muted);
+  border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent);
+}
+.tpl-editor-status--ok {
+  color: var(--success);
+  background: var(--success-muted);
+  border: 1px solid color-mix(in srgb, var(--success) 30%, transparent);
+}
+.tpl-editor-status-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.tpl-editor-status-line {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  color: var(--text-secondary);
+  background: var(--bg-hover);
+  border-radius: var(--radius-sm, 4px);
+  padding: 2px 6px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.tpl-editor-status-extra {
+  color: var(--text-muted);
+}
+.tpl-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
