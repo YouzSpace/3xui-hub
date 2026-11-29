@@ -202,10 +202,24 @@ async function load() {
 
 function startTimers() {
   stopTimers()
-  pollTimer = setInterval(() => {
-    // 标签页不可见时不打接口（数据本来也没人看）
-    if (!document.hidden) load()
-  }, POLL_MS)
+  // 用 setTimeout 递归而不是 setInterval：
+  //   1. 上一轮没结束不会叠下一轮（接口慢的时候 setInterval 会把请求堆起来，
+  //      堆满之后必然超时，表现就是「数据中断」反复闪）
+  //   2. 失败后退避，从 5s 翻倍到最长 60s，避免后端恢复期被重新打满
+  //   3. 成功后立刻恢复到 5s
+  let backoff = POLL_MS
+  const schedule = () => {
+    if (pollTimer) clearTimeout(pollTimer)
+    pollTimer = setTimeout(async () => {
+      // 标签页不可见时不打接口（数据本来也没人看）
+      if (!document.hidden) {
+        if (!loading.value) await load()
+        backoff = failed.value ? Math.min(backoff * 2, 60000) : POLL_MS
+      }
+      schedule()
+    }, backoff)
+  }
+  schedule()
   // 这个 1 秒时钟只驱动 relativeTime 那一段文本（「更新于 N 秒前」）。
   // 它**不**参与任何图表计算 —— 图表窗口看的是 chartNow（见下）。
   clockTimer = setInterval(() => {
@@ -214,7 +228,7 @@ function startTimers() {
 }
 
 function stopTimers() {
-  if (pollTimer) clearInterval(pollTimer)
+  if (pollTimer) clearTimeout(pollTimer)
   if (clockTimer) clearInterval(clockTimer)
   pollTimer = null
   clockTimer = null
