@@ -70,7 +70,7 @@ const mountPage = async () => {
 }
 
 /** 按节点名找到那一行（表格里一行一个节点） */
-const rowOf = (wrapper, name) => wrapper.findAll('tbody tr').find((tr) => tr.text().includes(name))
+const rowOf = (wrapper, name) => wrapper.findAll("tbody tr[data-test=\"server-row\"]").find((tr) => tr.text().includes(name))
 
 describe('Nodes.vue — 行内 agent 版本判断函数', () => {
   it('rowAgentOutdated / rowAgentTitle 在组件上确实定义且可调用', async () => {
@@ -160,47 +160,70 @@ const REGION_NODES = [
   { ...nodeBase, id: 25, name: '无来源', host: 'x.example.com' },
 ]
 
+/** 打开某行详情弹窗：点行内「详情」按钮（title="详情"）。 */
+const openDetailOf = async (wrapper, name) => {
+  const row = rowOf(wrapper, name)
+  const detailBtn = row.findAll('button').find((b) => b.attributes('title') === '详情')
+  await detailBtn.trigger('click')
+  await flushPromises()
+}
+
 describe('Nodes.vue — 地区 / 绑定容量 / 配置来源', () => {
   beforeEach(() => {
     adminApi.listRegions = vi.fn(() => Promise.resolve([{ id: 7, name: '香港' }, { id: 8, name: '日本' }]))
     adminApi.listNodes = vi.fn(() => Promise.resolve(REGION_NODES))
+    adminApi.getNode = vi.fn((id) => Promise.resolve(REGION_NODES.find((n) => n.id === id)))
   })
 
-  it('表头多出「地区 / 绑定用户 / 容量 / 配置来源」三列', async () => {
+  it('列表列对齐 FLYX：状态 / 名称·地区 / IP / 版本 / 在线 / 流量 / 到期 / 操作', async () => {
     const wrapper = await mountPage()
     const heads = wrapper.findAll('thead th').map((th) => th.text())
-    expect(heads).toContain('地区')
-    expect(heads).toContain('绑定用户 / 容量')
-    expect(heads).toContain('配置来源')
+    expect(heads).toEqual(['状态', '名称 / 地区', 'IP', '版本', '在线', '流量', '到期', '操作'])
+    // 地区名仍在「名称 / 地区」列内展示
+    expect(rowOf(wrapper, '港A').find('.an-region').text()).toBe('香港')
   })
 
-  it('地区列：有归属显示地区名，null 显示「未归属（全量）」，字段缺失显示「—」', async () => {
+  it('地区：有归属显示地区名，null 显示「未归属（全量）」，字段缺失显示「—」', async () => {
     const wrapper = await mountPage()
     expect(rowOf(wrapper, '港A').find('.an-region').text()).toBe('香港')
     expect(rowOf(wrapper, '无地区').find('.an-region').text()).toBe('未归属（全量）')
     expect(rowOf(wrapper, '老字段').find('.an-region').text()).toBe('—')
   })
 
-  it('绑定用户/容量：capacity 为空显示「不限」，有值原样显示', async () => {
+  it('绑定用户/容量：capacity 为空显示「不限」，有值原样显示（详情弹窗）', async () => {
     const wrapper = await mountPage()
-    // 3 个绑定 + 不限容量
-    expect(rowOf(wrapper, '港A').find('.an-binding').text()).toBe('3 / 不限')
-    // 容量有上限就是数字，不能因为走了同一条格式化就变成「不限」
-    expect(rowOf(wrapper, '港B').find('.an-binding').text()).toBe('2 / 50')
+    await openDetailOf(wrapper, '港A')
+    expect(document.body.textContent).toContain('绑定用户 / 容量：3 / 不限')
+
+    await wrapper.vm.$nextTick()
+    // 关掉再开下一台
+    wrapper.vm.detailOpen = false
+    await flushPromises()
+    await openDetailOf(wrapper, '港B')
+    expect(document.body.textContent).toContain('绑定用户 / 容量：2 / 50')
   })
 
   it('绑定用户/容量：bound_users 字段缺失显示「—」，不显示 undefined', async () => {
     const wrapper = await mountPage()
-    const cell = rowOf(wrapper, '老字段').find('.an-binding').text()
-    expect(cell).toBe('—')
-    expect(cell).not.toContain('undefined')
+    await openDetailOf(wrapper, '老字段')
+    expect(document.body.textContent).toContain('绑定用户 / 容量：—')
+    expect(document.body.textContent).not.toContain('undefined')
   })
 
-  it('配置来源：3x-ui 与 xray 各自文案，字段缺失「—」', async () => {
+  it('配置来源：3x-ui 与 xray 各自文案，字段缺失「—」（详情弹窗）', async () => {
     const wrapper = await mountPage()
-    expect(rowOf(wrapper, '港A').find('.an-source').text()).toBe('3x-ui（手动配置）')
-    expect(rowOf(wrapper, '无地区').find('.an-source').text()).toBe('模板 / 自定义')
-    expect(rowOf(wrapper, '无来源').find('.an-source').text()).toBe('—')
+    await openDetailOf(wrapper, '港A')
+    expect(document.body.textContent).toContain('3x-ui（手动配置）')
+
+    wrapper.vm.detailOpen = false
+    await flushPromises()
+    await openDetailOf(wrapper, '无地区')
+    expect(document.body.textContent).toContain('模板 / 自定义')
+
+    wrapper.vm.detailOpen = false
+    await flushPromises()
+    await openDetailOf(wrapper, '无来源')
+    expect(document.body.textContent).toContain('配置来源—')
   })
 
   it('地区字典拉不到时（后端未合入）地区名退回 #id，页面照常渲染', async () => {
@@ -227,8 +250,10 @@ describe('Nodes.vue — 地区 / 绑定容量 / 配置来源', () => {
  */
 describe('Nodes.vue — 容量建议', () => {
   const openEditOf = async (wrapper, name) => {
-    // 行内三个按钮：测试 / 编辑 / 删除
-    await rowOf(wrapper, name).findAll('button')[1].trigger('click')
+    // 行内四个按钮：测试 / 详情 / 编辑 / 删除 —— 按 title 找「编辑」
+    const row = rowOf(wrapper, name)
+    const editBtn = row.findAll('button').find((b) => b.attributes('title') === '编辑')
+    await editBtn.trigger('click')
     await flushPromises()
   }
 
@@ -279,5 +304,148 @@ describe('Nodes.vue — 容量建议', () => {
 
     expect(document.body.querySelector('[data-test="capacity-rec"]')).toBeNull()
     expect(toast.error).not.toHaveBeenCalled()
+  })
+})
+
+/**
+ * 服务器页对齐 FLYX（2026-11）：详情弹窗的 10 个操作。
+ *
+ * 三项要守住：
+ *  1. 10 个按钮一个不少、顺序对齐 FLYX；
+ *  2. 后端没接口的（443 端口复用 / 回退）按钮显示为不可用，且 title 写明「后端待接入」；
+ *  3. 可用按钮点了要发对应请求：调优 → sysctl、升级 → upgrade-agent、测试点 → test。
+ */
+describe('Nodes.vue — 服务器详情弹窗 10 个操作', () => {
+  const XRAY = {
+    ...nodeBase, id: 31, name: '裸机A', driver_type: 'xray', host: '1.1.1.1',
+    status: 'online', agent_version: '1.0.9', agent_latest: '1.1.0',
+    agent: { cpu: 5, mem: 9, conns: 1, active_users: 2, up_speed: 1024, down_speed: 2048 },
+    inbounds: { vless: [3] },
+  }
+
+  beforeEach(() => {
+    adminApi.listRegions = vi.fn(() => Promise.resolve([]))
+    adminApi.listNodes = vi.fn(() => Promise.resolve([XRAY]))
+    adminApi.getNode = vi.fn(() => Promise.resolve({ ...XRAY, install_command: 'curl foo', node_secret: 'SECRET' }))
+    adminApi.monitorSummary = vi.fn(() => Promise.resolve({ nodes: [] }))
+    adminApi.sysctlApply = vi.fn(() => Promise.resolve({ result: { applied: { 'net.ipv4.tcp_congestion_control': 'bbr' } } }))
+    adminApi.upgradeNodeAgent = vi.fn(() => Promise.resolve({ message: '已下发' }))
+    adminApi.testNode = vi.fn(() => Promise.resolve({ latency_ms: 12 }))
+  })
+
+  const actionButtons = () => [...document.body.querySelectorAll('[data-test="server-actions"] .sv-action')]
+
+  it('10 个操作全部在位，顺序对齐 FLYX', async () => {
+    const wrapper = await mountPage()
+    await openDetailOf(wrapper, '裸机A')
+    expect(actionButtons().map((b) => b.textContent.trim())).toEqual([
+      '监控', '安装命令', '调优', '443 端口复用', '编辑', '价格与到期', '测试点', '升级', '回退', '删除',
+    ])
+  })
+
+  it('后端无接口的「443 端口复用 / 回退」标为不可用，title 写明后端待接入', async () => {
+    const wrapper = await mountPage()
+    await openDetailOf(wrapper, '裸机A')
+    for (const key of ['port-mux', 'rollback']) {
+      const btn = document.body.querySelector(`[data-action="${key}"]`)
+      expect(btn.getAttribute('aria-disabled')).toBe('true')
+      expect(btn.getAttribute('title')).toContain('后端待接入')
+    }
+  })
+
+  it('点「调优」弹调优框，下发走 sysctl 接口', async () => {
+    const wrapper = await mountPage()
+    await openDetailOf(wrapper, '裸机A')
+    document.body.querySelector('[data-action="tune"]').click()
+    await flushPromises()
+    expect(wrapper.vm.tuneOpen).toBe(true)
+    await wrapper.vm.applyTune()
+    expect(adminApi.sysctlApply).toHaveBeenCalledWith(31, { profile: 'bbr' })
+  })
+
+  it('点「升级」下发 upgrade-agent；点「测试点」走 test 接口', async () => {
+    const wrapper = await mountPage()
+    await openDetailOf(wrapper, '裸机A')
+    document.body.querySelector('[data-action="upgrade"]').click()
+    await flushPromises()
+    expect(adminApi.upgradeNodeAgent).toHaveBeenCalledWith(31)
+
+    document.body.querySelector('[data-action="test"]').click()
+    await flushPromises()
+    expect(adminApi.testNode).toHaveBeenCalledWith(31)
+  })
+
+  it('「监控」「安装命令」在弹窗内切换子视图，不再另发请求', async () => {
+    const wrapper = await mountPage()
+    await openDetailOf(wrapper, '裸机A')
+    const getCalls = adminApi.getNode.mock.calls.length
+
+    document.body.querySelector('[data-action="monitor"]').click()
+    await flushPromises()
+    expect(wrapper.vm.detailOpen).toBe(true)
+    expect(document.body.querySelector('[data-test="server-actions"]')).toBeTruthy()
+
+    document.body.querySelector('[data-action="install"]').click()
+    await flushPromises()
+    const cmd = document.body.querySelector('[data-test="install-command"]')
+    expect(cmd).toBeTruthy()
+    expect(cmd.value).toBe('curl foo')
+    expect(adminApi.getNode.mock.calls.length).toBe(getCalls)
+  })
+
+  it('「删除」先关详情再走现有删除确认', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    adminApi.deleteNode = vi.fn(() => Promise.resolve({ message: '已删除' }))
+    const wrapper = await mountPage()
+    await openDetailOf(wrapper, '裸机A')
+    document.body.querySelector('[data-action="delete"]').click()
+    await flushPromises()
+    expect(wrapper.vm.detailOpen).toBe(false)
+    expect(adminApi.deleteNode).toHaveBeenCalledWith(31)
+    confirmSpy.mockRestore()
+  })
+})
+
+describe('Nodes.vue — 列表搜索 / 状态筛选', () => {
+  const LIST = [
+    { ...nodeBase, id: 41, name: '香港一号', host: 'hk1.example.com', status: 'online', driver_type: '3x-ui' },
+    { ...nodeBase, id: 42, name: '日本二号', host: 'jp.example.com', status: 'offline', driver_type: '3x-ui' },
+  ]
+
+  beforeEach(() => {
+    adminApi.listRegions = vi.fn(() => Promise.resolve([]))
+    // 过滤态走 all=1 取全量；非过滤态分页接口返回同一份
+    adminApi.listNodes = vi.fn(() => Promise.resolve(LIST))
+    adminApi.monitorSummary = vi.fn(() => Promise.resolve({ nodes: [] }))
+  })
+
+  it('搜索框按名称 / IP 过滤（不区分大小写）', async () => {
+    const wrapper = await mountPage()
+    wrapper.vm.searchQuery = 'JP.EXAMPLE'
+    await flushPromises()
+    await new Promise((r) => setTimeout(r, 350)) // 搜索防抖
+    await flushPromises()
+    const names = wrapper.findAll('[data-test="server-row"]').map((tr) => tr.text())
+    expect(names.length).toBe(1)
+    expect(names[0]).toContain('日本二号')
+  })
+
+  it('状态筛选：只看离线', async () => {
+    const wrapper = await mountPage()
+    wrapper.vm.statusFilter = 'offline'
+    await flushPromises()
+    await new Promise((r) => setTimeout(r, 350))
+    await flushPromises()
+    const rows = wrapper.findAll('[data-test="server-row"]')
+    expect(rows.length).toBe(1)
+    expect(rows[0].text()).toContain('离线')
+  })
+
+  it('过滤态下隐藏分页条（结果已在前端全量过滤）', async () => {
+    const wrapper = await mountPage()
+    expect(wrapper.find('.ch-pagination').exists()).toBe(true)
+    wrapper.vm.statusFilter = 'online'
+    await flushPromises()
+    expect(wrapper.find('.ch-pagination').exists()).toBe(false)
   })
 })
