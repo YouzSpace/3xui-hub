@@ -97,47 +97,47 @@
 /* ── 视图切换（卡片 / 表格）──────────────────────────────────
    与 Inbounds 的 .ib-viewswitch 同一套观感：分段按钮、选中项用 accent-muted。
    放在工具栏最右，靠 margin-left:auto 把它推到行尾。 */
+/* 视图切换：分段控件（灰底槽 + 白色选中块），比「一排带竖线的按钮」更清楚 */
 .an-viewswitch {
   display: inline-flex;
   flex: none;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  overflow: hidden;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--bg-elevated);
   margin-left: auto;
 }
 .an-vbtn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
-  min-height: 36px; /* 触控最小高度，窄屏也不低于这个值 */
+  min-height: 30px;
   padding: 0 10px;
   border: none;
-  border-left: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
+  border-radius: 7px;
+  background: transparent;
   color: var(--text-secondary);
   font-family: inherit;
   font-size: var(--text-xs);
   cursor: pointer;
-  transition: background-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
-}
-.an-vbtn:first-child {
-  border-left: none;
-}
-.an-vbtn:hover {
-  color: var(--text-primary);
-  background: var(--bg-hover);
+  transition: background-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out), box-shadow var(--duration-fast) var(--ease-out);
 }
 .an-vbtn.active {
-  background: var(--accent-muted);
-  color: var(--accent);
+  background: var(--bg-surface);
+  color: var(--text-primary);
   font-weight: var(--font-medium);
+  box-shadow: 0 1px 2px hsl(240 5.9% 10% / 0.08);
+}
+.an-vbtn:not(.active):hover {
+  color: var(--text-primary);
 }
 .an-vbtn:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
 
-/* ── 卡片视图（对齐  的结构，字段只取接口真给的）────────── */
+/* ── 卡片视图（字段只取接口真给的，没有的不显示）────────── */
 
 /* 网格：桌面 3 列 / 中等屏 2 列 / 手机 1 列。
    1024-1279 之间仍给 2 列：卡片内部是「标签 + 数值 + 进度条」，3 列会被压得过窄。 */
@@ -604,4 +604,30 @@
   margin: calc(-1 * var(--space-1)) 0 0;
   color: var(--text-secondary);
   font-size: var(--text-xs);
+}
+
+/* ── 移动端打磨 ─────────────────────────────────────────────
+   手机屏幕上「白底 + 细边框 + 小阴影」的卡片会显得脏，改成：
+   更大圆角（16px）、去掉阴影、边框留一点点做分界。
+   另外搜索框字号必须 ≥16px，否则 iOS Safari 一聚焦就自动放大整个页面。 */
+@media (max-width: 767px) {
+  .an-card {
+    border-radius: 16px;
+    box-shadow: none;
+    padding: 12px;
+  }
+  .an-card:hover {
+    box-shadow: none;
+  }
+  .an-search input,
+  .an-search .ch-input {
+    font-size: 16px;
+    min-height: 40px;
+  }
+  .an-viewswitch {
+    padding: 3px;
+  }
+  .an-vbtn {
+    min-height: 32px;
+  }
 }
