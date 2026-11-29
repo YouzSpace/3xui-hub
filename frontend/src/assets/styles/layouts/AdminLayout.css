@@ -492,9 +492,18 @@ html.dark .al-sidebar {
     background: var(--overlay);
     z-index: 800;
   }
-  /* 窄屏贴边：内容区外层留白收到 0，卡片直接贴屏幕边框。
-     元素内部本来就有 padding，外面再留一圈纯属浪费手机屏幕宽度。 */
+  /* 移动端留白：之前收成 0，结果标题、搜索框、筛选全部贴着屏幕边缘，
+     看起来又糙又挤。12px 是手机上的常规边距，既省宽度又不贴边。 */
   .al-content {
-    padding: 0;
+    padding: 12px 12px 20px;
+  }
+  /* 页标题在手机上降到 18px：20px 的粗体在窄屏里压得太重 */
+  .al-content .ch-page-title,
+  .al-content .ch-page-title--mb {
+    font-size: 18px;
+  }
+  .al-content .ch-desc {
+    font-size: 12px;
+    line-height: 1.5;
   }
 }

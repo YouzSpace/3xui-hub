@@ -103,3 +103,28 @@ html.dark .ch-select-panel {
 .ch-select-pop-leave-active { transition: opacity 0.14s var(--ease-out), transform 0.14s var(--ease-out); }
 .ch-select-pop-enter-from,
 .ch-select-pop-leave-to { opacity: 0; transform: translateY(-4px); }
+
+/* ── 移动端：下拉触控区放大 ────────────────────────────────
+   32px 高、6px 圆角在手机上像一条贴片，手指点不准也点不美。
+   统一到 42px 高、10px 圆角，右侧留出箭头空间。 */
+@media (max-width: 767px) {
+  .ch-select-trigger,
+  .ch-select--sm .ch-select-trigger {
+    min-height: 42px;
+    padding: 0 12px;
+    border-radius: 10px;
+    font-size: 15px;
+  }
+  .ch-select-caret {
+    margin-left: 6px;
+    flex-shrink: 0;
+  }
+  .ch-select-panel {
+    border-radius: 12px;
+  }
+  .ch-select-option,
+  .ch-select--sm .ch-select-option {
+    padding: 11px 12px;
+    font-size: 15px;
+  }
+}
