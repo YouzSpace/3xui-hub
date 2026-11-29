@@ -350,10 +350,9 @@ html.dark .al-sidebar {
 }
 
 /* 移动端顶栏：桌面端不渲染 */
+/* 移动端顶栏：桌面端 display:none，移动端在下面的断点里改成 flex */
 .al-mobile-header {
   display: none;
-}
-.al-mobile-header {
   align-items: center;
   gap: var(--space-2);
   height: 48px;

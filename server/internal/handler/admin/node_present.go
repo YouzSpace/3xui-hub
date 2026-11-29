@@ -72,6 +72,9 @@ func (d *NodeDomain) present(c *gin.Context, env presentEnv, n *NodeRecord, full
 		"capacity", nullableInt(n.Capacity),
 		"metrics", d.presentMetrics(n),
 		"driver_type", nodeDriverTypeOfRecord(n),
+		// driver_version：SQL 里一直有取，但之前没往响应里放，
+		// 前端 n.driver_version 恒为 undefined，3x-ui 节点的版本永远显示「—」。
+		"driver_version", nullableStr(n.DriverVersion),
 		"inbounds", presentNodeInbounds(n),
 		// null = 该节点继承原始倍率（前端要靠这个区分「继承」和「手动设成 1.0」）
 		"traffic_multiplier", nodeFloatPtr(n.TrafficMultiplier),
