@@ -617,6 +617,7 @@ func presentRegionNode(n *RegionNode) *jsObj {
 		"status", n.Status,
 		"capacity", nullableInt(n.Capacity),
 		"region_id", nullableUint(n.RegionID),
+		"dispatch_mode", n.DispatchMode,
 		"bound_users", n.BoundUsers,
 		"agree_ratio", regionAgreeRatio(n.BoundUsers, n.Capacity),
 		"inbounds", inbounds,
