@@ -1,0 +1,310 @@
+/* 节点一级页面（三视图 + 五维筛选 + 排序）。
+   表格视图直接复用 InboundTable.vue 的 XrayInbounds.css，这里只放卡片/列表视图与工具栏。
+   颜色、间距一律走 token，与后台其它页面一致。 */
+
+.ib-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.ib-head-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* 单台服务器加载失败等「部分成功」提示：是提醒不是错误，用 warning 色 */
+.ib-warn {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--warning-muted);
+  color: var(--warning);
+  font-size: var(--text-xs);
+}
+
+/* ── 工具栏 ── */
+.ib-toolbar-card {
+  padding: var(--space-3);
+}
+.ib-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.ib-search {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 220px;
+  flex: 1 1 220px;
+  color: var(--text-muted);
+}
+.ib-search :deep(.ch-input) {
+  flex: 1;
+  min-width: 0;
+}
+.ib-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+/* 下拉统一一个宽度：六个筛选项排成一行时不至于长短参差 */
+.ib-filters :deep(.ib-filter) {
+  width: 150px;
+}
+.ib-viewswitch {
+  display: inline-flex;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  margin-left: auto;
+}
+.ib-vbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  border: none;
+  border-left: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
+}
+.ib-vbtn:first-child {
+  border-left: none;
+}
+.ib-vbtn:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+.ib-vbtn.active {
+  background: var(--accent-muted);
+  color: var(--accent);
+  font-weight: var(--font-medium);
+}
+
+.ib-statusbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* ── 批量操作条 ── */
+.ib-bulkbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 32px;
+}
+.ib-checkall {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.ib-checkall input {
+  width: 15px;
+  height: 15px;
+}
+.ib-bulk-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+
+/* ── 卡片视图：响应式网格（<768px 单列） ── */
+.ib-group {
+  margin-bottom: var(--space-3);
+}
+.ib-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: var(--space-3);
+}
+.ib-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xl);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-sm);
+  transition: border-color var(--duration-fast) var(--ease-out), box-shadow var(--duration-fast) var(--ease-out);
+}
+.ib-card:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-md);
+}
+.ib-card--selected {
+  border-color: var(--accent);
+  background: var(--accent-muted);
+}
+.ib-card-top {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.ib-card-check {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+.ib-card-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-sm);
+  font-weight: var(--font-medium);
+  color: var(--text-primary);
+}
+.ib-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+.ib-card-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.ib-tag {
+  padding: 1px 8px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-subtle);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.ib-tag--relay {
+  border-color: var(--proto-trojan-muted);
+  background: var(--proto-trojan-muted);
+  color: var(--proto-trojan);
+}
+.ib-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+}
+.ib-dim {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+/* ── 紧凑列表视图 ── */
+.ib-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+.ib-listrow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-size: var(--text-sm);
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+.ib-listrow:last-child {
+  border-bottom: none;
+}
+.ib-listrow:hover {
+  background: var(--bg-hover);
+}
+.ib-listname {
+  min-width: 0;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--font-medium);
+  color: var(--text-primary);
+}
+.ib-listaddr {
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.ib-listtarget {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.ib-listactions {
+  flex: none;
+}
+/* 状态圆点（FLYX 的运行中/异常/停用三态） */
+.ib-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--text-muted);
+}
+.ib-dot--running {
+  background: var(--success);
+}
+.ib-dot--issue {
+  background: var(--danger);
+}
+.ib-dot--disabled {
+  background: var(--border-strong);
+}
+
+/* 单条启停开关挤在操作列里，比标准 48px 收窄一点 */
+.an-toggle {
+  width: 34px;
+  height: 20px;
+}
+.an-toggle .ch-switch-slider::before {
+  height: 14px;
+  width: 14px;
+}
+.an-toggle .ch-switch-input:checked + .ch-switch-slider::before {
+  transform: translateX(14px);
+}
+
+/* 窄屏：工具栏与按钮换行；卡片单列；列表次要信息让位 */
+@media (max-width: 767px) {
+  .ib-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .ib-viewswitch {
+    margin-left: 0;
+    align-self: flex-start;
+  }
+  .ib-filters :deep(.ib-filter) {
+    width: 100%;
+  }
+  .ib-listtarget {
+    display: none;
+  }
+  .ib-listname {
+    max-width: none;
+    flex: 1;
+  }
+}
