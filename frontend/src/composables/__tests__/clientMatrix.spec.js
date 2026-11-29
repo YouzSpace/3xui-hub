@@ -280,25 +280,60 @@ describe('与后端 fixture 一致（防分叉）', () => {
   })
 
   it('REALITY 版本判定逐取样点一致', () => {
-    expect(fixture.realityVerdicts.length).toBeGreaterThan(0)
-    for (const c of fixture.realityVerdicts) {
-      const got = realityVerdict(c.client, c.version)
-      expect(got.ok, `realityVerdict(${c.client}, ${c.version || '空'}).ok`).toBe(c.ok)
-      expect(got.reason, `realityVerdict(${c.client}, ${c.version || '空'}).reason`).toBe(c.reason)
+    // fixture 只记「不支持的例外」（键 "client@version" → 原因），
+    // 不在清单里就是支持。两侧都按这个约定展开，所以文件能保持很小。
+    const exceptions = fixture.realityVerdicts
+    expect(Object.keys(exceptions).length).toBeGreaterThan(0)
+
+    // 1) 例外必须真的被判成不支持，且原因一致
+    for (const [key, reason] of Object.entries(exceptions)) {
+      const at = key.lastIndexOf('@')
+      const client = key.slice(0, at)
+      const version = key.slice(at + 1)
+      const got = realityVerdict(client, version)
+      expect(got.ok, `realityVerdict(${client}, ${version || '空'}).ok`).toBe(false)
+      expect(got.reason, `realityVerdict(${client}, ${version || '空'}).reason`).toBe(reason)
+    }
+
+    // 2) 除例外外都必须判成支持（抽样：老内核 + 坏输入 + 门槛前一位）
+    const supported = ['', 'bad', '26.7.28', '26.9.7']
+    for (const client of CLIENT_OPTIONS.map((o) => o.value)) {
+      for (const version of supported) {
+        if (`${client}@${version}` in exceptions) continue
+        expect(realityVerdict(client, version).ok, `${client}@${version || '空'} 应支持`).toBe(true)
+      }
     }
   })
 
   it('Supports 判定网格逐格一致（含例外规则）', () => {
-    expect(fixture.supportVerdicts.length).toBeGreaterThan(0)
-    for (const c of fixture.supportVerdicts) {
-      const got = supports(c.client, {
-        protocol: c.protocol,
-        transport: c.transport,
-        headerType: c.headerType,
-      })
-      const where = `${c.client} ${c.protocol}+${c.transport || '空'} header=${c.headerType || '空'}`
-      expect(got.ok, `${where} ok`).toBe(c.ok)
-      expect(got.reason, `${where} reason`).toBe(c.reason)
+    // fixture 给坐标轴 + 例外清单；不在例外里 = 支持。
+    const { protocols, transports, headers } = fixture.grid
+    const exceptions = fixture.supportExceptions
+    expect(Object.keys(exceptions).length).toBeGreaterThan(0)
+
+    let checked = 0
+    for (const client of CLIENT_OPTIONS.map((o) => o.value)) {
+      for (const protocol of protocols) {
+        for (const transport of transports) {
+          for (const headerType of headers) {
+            const key = `${client}|${protocol}|${transport}|${headerType}`
+            const wantReason = exceptions[key]
+            const got = supports(client, { protocol, transport, headerType })
+            const where = `${client} ${protocol}+${transport || '空'} header=${headerType || '空'}`
+
+            if (wantReason === undefined) {
+              // 不在例外清单里 → 必须支持；前端多拦了（把能用的藏掉）会在这里红
+              expect(got.ok, `${where}：后端支持，前端却拦了`).toBe(true)
+            } else {
+              expect(got.ok, `${where}：后端不支持，前端却放行`).toBe(false)
+              expect(got.reason, `${where} reason`).toBe(wantReason)
+            }
+            checked += 1
+          }
+        }
+      }
     }
+    // 网格必须真的展开到位（防止 fixture 坐标轴被写成空数组而「全过」）
+    expect(checked).toBe(protocols.length * transports.length * headers.length * 3)
   })
 })
