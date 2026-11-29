@@ -106,10 +106,10 @@ const routes = [
       { path: 'inbounds', name: 'admin-inbounds', component: () => import('@/views/admin/Inbounds.vue') },
       // 中转：链路编排（对齐 FLYX 的「中转」）
       { path: 'relay', name: 'admin-relay', component: () => import('@/views/admin/Relay.vue') },
-      // 转发：转发规则（对齐 FLYX 的「转发」）
-      { path: 'forward', name: 'admin-forward', component: () => import('@/views/admin/Forward.vue') },
-      // 隧道：线路管理（对齐 FLYX 的「隧道」）
-      { path: 'tunnel', name: 'admin-tunnel', component: () => import('@/views/admin/Tunnel.vue') },
+      // 转发 / 隧道已并进「中转」页的 tab（对齐 FLYX 的信息架构：一个页面四个 tab）。
+      // 旧路径保留重定向，收藏夹和外部链接不会 404。
+      { path: 'forward', redirect: { path: '/admin/relay', query: { tab: 'forward' } } },
+      { path: 'tunnel', redirect: { path: '/admin/relay', query: { tab: 'tunnel' } } },
       // 地区与调度：地区列表 + 展开看节点 + 容量水位 + 迁移/均衡入口
       { path: 'regions', name: 'admin-regions', component: () => import('@/views/admin/Regions.vue') },
       // 迁移历史：节点搬迁记录 + 按批次撤销（24 小时内）
