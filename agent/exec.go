@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -54,22 +55,136 @@ func runCommand(p Paths, cmd Command) AckResult {
 }
 
 // runAdu 新增/更新用户：载荷即完整入站片段 JSON，落盘后喂 `xray api adu`。
+//
+// hysteria 入站不支持 adu（内核回 "unsupported inbound type ... Added 0 user(s)"），
+// 此时退化为整条入站 rmi+adi 热替换（见 hotReloadInbound），不重启内核。
 func runAdu(p Paths, cmd Command) AckResult {
 	path := filepath.Join(p.Tmp, fmt.Sprintf("adu_%d.json", cmd.ID))
 	if err := os.WriteFile(path, cmd.Payload, 0o600); err != nil {
 		return AckResult{ID: cmd.ID, Success: false, Output: "写入载荷失败: " + err.Error()}
 	}
-	out, err := execXrayAPI(p, 30*time.Second, "adu", apiServerFlag(), path)
+	out, err := xrayAPI(p, 30*time.Second, "adu", apiServerFlag(), path)
 	if err != nil {
 		return AckResult{ID: cmd.ID, Success: false, Output: truncate(out, 1500)}
 	}
+	low := strings.ToLower(out)
 	// xray api adu 构建失败时退出码仍是 0，只把错误打在输出里（实测 v26.3.27：
 	// "processing inbound: ... failed to build config: ..."）。必须按输出判失败，
 	// 否则面板把「用户根本没加进内核」当成功，热应用静默失效、用户直接断连。
-	if strings.Contains(strings.ToLower(out), "failed") {
+	if strings.Contains(low, "failed") {
 		return AckResult{ID: cmd.ID, Success: false, Output: truncate(out, 1500)}
 	}
+	// hysteria 的 adu 是"不支持"而不是"失败"，同样不能当成功：改成整条入站热替换。
+	if strings.Contains(low, "unsupported inbound type") {
+		return hotReloadInbound(p, cmd)
+	}
 	return AckResult{ID: cmd.ID, Success: true, Output: truncate(out, 1500)}
+}
+
+// hotReloadMu 串行化 rmi+adi：并发两条会把同一入站互相删掉。
+var hotReloadMu sync.Mutex
+
+// hotReloadInbound 是 adu 对 hysteria 不可用时的兜底：把 config.json 里同 tag 的
+// **全量**入站取出来，合并本条 adu 载荷里的 client（按 email 替换/追加），再用
+// `rmi` + `adi` 在运行中的内核里整条替换。
+//
+// 为什么不能直接用 adu 载荷：那里只有当前这一个用户，拿去 adi 会把同入站的别人一起删掉。
+// 代价：该入站上的 hysteria 连接瞬断（vless 等其它入站不受影响、内核不重启）。
+func hotReloadInbound(p Paths, cmd Command) AckResult {
+	var frag struct {
+		Inbounds []json.RawMessage `json:"inbounds"`
+	}
+	if err := json.Unmarshal(cmd.Payload, &frag); err != nil || len(frag.Inbounds) == 0 {
+		return AckResult{ID: cmd.ID, Success: false, Output: "adu 不支持该入站，且载荷无法解析"}
+	}
+	var one struct {
+		Tag      string `json:"tag"`
+		Settings struct {
+			Clients []map[string]any `json:"clients"`
+		} `json:"settings"`
+	}
+	if err := json.Unmarshal(frag.Inbounds[0], &one); err != nil || one.Tag == "" {
+		return AckResult{ID: cmd.ID, Success: false, Output: "adu 不支持该入站，且载荷缺少 tag"}
+	}
+
+	hotReloadMu.Lock()
+	defer hotReloadMu.Unlock()
+
+	raw, err := os.ReadFile(p.Config)
+	if err != nil {
+		return AckResult{ID: cmd.ID, Success: false, Output: "读取 config.json 失败: " + err.Error()}
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return AckResult{ID: cmd.ID, Success: false, Output: "config.json 解析失败: " + err.Error()}
+	}
+	full := findInbound(cfg, one.Tag)
+	if full == nil {
+		return AckResult{ID: cmd.ID, Success: false, Output: "config.json 里没有入站 " + one.Tag + "，无法热替换"}
+	}
+	mergeInboundClients(full, one.Settings.Clients)
+
+	payload, err := json.Marshal(map[string]any{"inbounds": []any{full}})
+	if err != nil {
+		return AckResult{ID: cmd.ID, Success: false, Output: "构造热替换载荷失败: " + err.Error()}
+	}
+	tmp := filepath.Join(p.Tmp, fmt.Sprintf("hot_%d.json", cmd.ID))
+	if err := os.WriteFile(tmp, payload, 0o600); err != nil {
+		return AckResult{ID: cmd.ID, Success: false, Output: "写入热替换载荷失败: " + err.Error()}
+	}
+	defer os.Remove(tmp)
+
+	// 旧入站可能不存在（首次加人），rmi 失败不阻断。
+	_, _ = xrayAPI(p, 15*time.Second, "rmi", apiServerFlag(), one.Tag)
+	out, err := xrayAPI(p, 30*time.Second, "adi", apiServerFlag(), tmp)
+	low := strings.ToLower(out)
+	if err != nil || strings.Contains(low, "failed") || strings.Contains(low, "no valid inbound") {
+		// 热替换失败就重启内核兜底（config.json 是冷启动的权威副本，重启一定回到正确状态）。
+		restartKernel(p)
+		return AckResult{ID: cmd.ID, Success: false, Output: "热替换失败，已重启内核兜底: " + truncate(out, 1400)}
+	}
+	return AckResult{ID: cmd.ID, Success: true, Output: "adu unsupported → 入站 " + one.Tag + " 热替换成功"}
+}
+
+// findInbound 在 xray 配置里按 tag 找入站对象。
+func findInbound(cfg map[string]any, tag string) map[string]any {
+	list, _ := cfg["inbounds"].([]any)
+	for _, item := range list {
+		if m, ok := item.(map[string]any); ok && m["tag"] == tag {
+			return m
+		}
+	}
+	return nil
+}
+
+// mergeInboundClients 把新 client 合并进入站的 settings.clients：
+// 同 email 替换、否则追加（与面板"按 email 定位用户"的口径一致）。
+func mergeInboundClients(inbound map[string]any, add []map[string]any) {
+	settings, _ := inbound["settings"].(map[string]any)
+	if settings == nil {
+		settings = map[string]any{}
+		inbound["settings"] = settings
+	}
+	existing, _ := settings["clients"].([]any)
+	byEmail := make(map[string]int, len(existing))
+	for i, item := range existing {
+		if m, ok := item.(map[string]any); ok {
+			if e, ok := m["email"].(string); ok {
+				byEmail[e] = i
+			}
+		}
+	}
+	for _, c := range add {
+		email, _ := c["email"].(string)
+		if email != "" {
+			if i, ok := byEmail[email]; ok {
+				existing[i] = c
+				continue
+			}
+		}
+		existing = append(existing, c)
+	}
+	settings["clients"] = existing
 }
 
 // runRmu 移除用户：payload = {tag, emails[]}。
@@ -166,6 +281,9 @@ func runTestOutbound(p Paths, cmd Command) AckResult {
 	}
 	return AckResult{ID: cmd.ID, Success: true, Output: string(body)}
 }
+
+// xrayAPI 是可替换的 `xray api` 执行入口（测试注入桩，避免真起内核）。
+var xrayAPI = execXrayAPI
 
 // execXrayAPI 运行 xray api 子命令，返回合并输出。
 func execXrayAPI(p Paths, timeout time.Duration, args ...string) (string, error) {
