@@ -15,7 +15,7 @@ defineProps({
   selectedKeys: { type: Array, default: () => [] },
 })
 
-const emit = defineEmits(['toggle-row', 'edit', 'delete'])
+const emit = defineEmits(['toggle-row', 'edit', 'delete', 'relay', 'share'])
 
 const keyOf = (ib) => `${ib.__nodeId}:${ib.id}`
 const nameOf = (ib) => displayName(ib) || ib.tag
@@ -47,6 +47,12 @@ const nameOf = (ib) => displayName(ib) || ib.tag
         <span class="ib-dim ib-listtarget">{{ targetLabel(ib) }}</span>
         <span v-if="ib.__relayed" class="ib-tag ib-tag--relay">中转</span>
         <div class="ch-actions ib-listactions">
+          <Button size="sm" variant="ghost" title="配中转" @click="emit('relay', ib)">
+            <Icon name="send" :size="15" />
+          </Button>
+          <Button size="sm" variant="ghost" title="分享" @click="emit('share', ib)">
+            <Icon name="copy" :size="15" />
+          </Button>
           <Button size="sm" variant="ghost" title="编辑" @click="emit('edit', ib)">
             <Icon name="edit" :size="15" />
           </Button>

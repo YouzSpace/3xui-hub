@@ -28,7 +28,7 @@ defineProps({
   hopSupportedFor: { type: Function, default: () => true },
 })
 
-const emit = defineEmits(['toggle-row', 'toggle-enabled', 'edit', 'delete', 'hop'])
+const emit = defineEmits(['toggle-row', 'toggle-enabled', 'edit', 'delete', 'hop', 'relay', 'share'])
 
 const keyOf = (ib) => `${ib.__nodeId}:${ib.id}`
 const nameOf = (ib) => displayName(ib) || ib.tag
@@ -92,6 +92,17 @@ const nameOf = (ib) => displayName(ib) || ib.tag
               @click="emit('hop', ib)"
             >
               <Icon name="activity" :size="16" />
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              title="给这条入站配中转转发"
+              @click="emit('relay', ib)"
+            >
+              <Icon name="send" :size="16" />
+            </Button>
+            <Button size="sm" variant="ghost" title="分享连接参数" @click="emit('share', ib)">
+              <Icon name="copy" :size="16" />
             </Button>
             <Button size="sm" variant="ghost" title="编辑" @click="emit('edit', ib)">
               <Icon name="edit" :size="16" />
