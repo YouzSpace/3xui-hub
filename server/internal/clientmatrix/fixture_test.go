@@ -6,17 +6,18 @@ package clientmatrix
 // 浏览器跑不了 Go，只能抄一份。抄两份必然分叉：改了 Go 忘了改 JS，面板上就会出现
 // 「选得出来、保存被拒」的选项，或者反过来「本该能选却被藏掉」。
 //
-// 解法：把整张能力表 + 判定结果导出成 `testdata/clientmatrix.json`，两侧各自的测试
+// 解法：把能力表 + 判定结果导出成 `testdata/clientmatrix.json`，两侧各自的测试
 // 都对着这份 fixture 断言。任何一侧单独改动都会红：
-//   - 只改 Go、没重新生成 fixture → 本文件的 TestFixtureUpToDate 红；
-//   - 改了 fixture 但没改 JS      → 前端 clientMatrix.spec.js 的 fixture 用例红。
+//   - 只改 Go、没重新生成 fixture → TestFixtureUpToDate 红；
+//   - 改了 fixture 但没改 JS      → 前端 clientMatrix.spec.js 红（报错精确到某一项）。
 //
 // 重新生成（改完 Go 能力表后必做）：
 //   cd server && go test ./internal/clientmatrix/ -update-clientmatrix
 //
-// fixture 里除了「表」还固化了「判定结果」：把 Supports / RealityVerdict 在固定网格上
-// 的全部输出也存进去。这样连例外规则（mihomo 的 xhttp 只给 vless、tcp+http 伪装
-// sing-box 表达不了）都一起锁住 —— 光比表结构是锁不住这些 if 的。
+// **只存例外，不存正例**：判定网格里有 240+ 格，绝大多数是「支持」（默认值）。
+// 把它们全写进 fixture 会让文件涨到两千多行而没有任何信息量 —— 真正承载知识的是
+// 那 20 来条「不支持 + 原因」。所以 fixture 记「网格坐标」+「例外清单」，
+// 两侧测试都按「不在例外里 = 支持」推导出全网格，锁的强度不变。
 
 import (
 	"bytes"
@@ -34,7 +35,7 @@ const fixturePath = "testdata/clientmatrix.json"
 
 // fixtureDoc 是导出的完整口径快照。
 type fixtureDoc struct {
-	// Version 是 fixture 格式版本：结构变了就 +1，读的人能一眼看出是旧文件。
+	// Version 是 fixture 格式版本：结构变了就 +1。
 	Version int `json:"version"`
 	// MLKEMMinVersion 是 REALITY 强制 ML-KEM 的内核版本门槛。
 	MLKEMMinVersion string `json:"mlkemMinVersion"`
@@ -45,74 +46,90 @@ type fixtureDoc struct {
 	DispatchableSecurities []string `json:"dispatchableSecurities"`
 	// ProtocolSecurities 是协议级安全层约束（与客户端无关的那一半）。
 	ProtocolSecurities map[string][]string `json:"protocolSecurities"`
-	// RealityVerdicts / SupportVerdicts 是固定网格上的判定结果。
-	RealityVerdicts []realityVerdictCase  `json:"realityVerdicts"`
-	SupportVerdicts []supportVerdictCase  `json:"supportVerdicts"`
+	// Grid 是判定网格的坐标轴：两侧都按它展开全网格。
+	Grid fixtureGrid `json:"grid"`
+	// RealityVerdicts / SupportExceptions 用「键 → 原因」的映射（键格式见下），
+	// 一条一行。不用对象数组是因为 MarshalIndent 会把每个对象摊成 6 行 ——
+	// 20 条例外就变 120 行，纯噪声。
+	//
+	// 键格式：
+	//   SupportExceptions: "client|protocol|transport|headerType"
+	//   RealityVerdicts:   "client@version"（version 可以是空串）
+	// 值一律是跳过原因（与 X-CH-Skipped 统计同口径）。
+	RealityVerdicts   map[string]string `json:"realityVerdicts"`
+	SupportExceptions map[string]string `json:"supportExceptions"`
 }
 
-type realityVerdictCase struct {
-	Client  string `json:"client"`
-	Version string `json:"version"`
-	OK      bool   `json:"ok"`
-	Reason  string `json:"reason"`
-}
-
-type supportVerdictCase struct {
-	Client     string `json:"client"`
-	Protocol   string `json:"protocol"`
-	Transport  string `json:"transport"`
-	HeaderType string `json:"headerType"`
-	OK         bool   `json:"ok"`
-	Reason     string `json:"reason"`
-}
-
-// supportGrid 是判定网格：覆盖全部可下发协议 × 全部会出现的传输 × 两种伪装头。
+// fixtureGrid 是判定网格的坐标轴。
 //
-// 传输里刻意带上 ""（空 = tcp）、hysteria（HY2 的 QUIC）与 kcp（未知传输），
-// 这三类是历史踩坑点：空传输曾漏判成不支持、hysteria 曾被当成不兼容协议排除。
-var supportGrid = struct {
-	transports []string
-	headers    []string
-}{
-	transports: []string{"", "tcp", "ws", "grpc", "httpupgrade", "xhttp", "hysteria", "kcp"},
-	headers:    []string{"", "http"},
+// 传输里刻意带上 ""（空 = tcp）、hysteria（HY2 的 QUIC）与 kcp（未知传输）——
+// 这三类是历史踩坑点：空传输曾漏判、hysteria 曾被当成不兼容协议排除。
+type fixtureGrid struct {
+	Protocols  []string `json:"protocols"`
+	Transports []string `json:"transports"`
+	Headers    []string `json:"headers"`
+}
+
+var grid = fixtureGrid{
+	Protocols:  append([]string(nil), dispatchableProtocols...),
+	Transports: []string{"", "tcp", "ws", "grpc", "httpupgrade", "xhttp", "hysteria", "kcp"},
+	Headers:    []string{"", "http"},
 }
 
 // realityVersions 是版本闸门的取样点：老内核 / 门槛边界 / 新内核 / 坏输入。
 var realityVersions = []string{"", "bad", "26.7.28", "26.9.7", "26.9.8", "v26.10.1"}
 
+type supportCase struct {
+	Client     string `json:"client"`
+	Protocol   string `json:"protocol"`
+	Transport  string `json:"transport"`
+	HeaderType string `json:"headerType"`
+	Reason     string `json:"reason"`
+}
+
+// supportKey / realityKey 是 fixture 里的键格式。
+func supportKey(client, protocol, transport, header string) string {
+	return client + "|" + protocol + "|" + transport + "|" + header
+}
+
+func realityKey(client, version string) string {
+	return client + "@" + version
+}
+
 // buildFixture 从当前代码生成口径快照。
 func buildFixture() fixtureDoc {
 	doc := fixtureDoc{
-		Version:                1,
+		Version:                2,
 		MLKEMMinVersion:        MLKEMMinVersion,
 		Clients:                Matrix(),
 		DispatchableProtocols:  append([]string(nil), dispatchableProtocols...),
 		DispatchableSecurities: append([]string(nil), dispatchableSecurities...),
 		ProtocolSecurities:     map[string][]string{},
+		Grid:                   grid,
+		RealityVerdicts:        map[string]string{},
+		SupportExceptions:      map[string]string{},
 	}
 	for proto, list := range protocolSecurities {
 		doc.ProtocolSecurities[proto] = append([]string(nil), list...)
 	}
 
+	// 支持的组合不记：不在清单里 = 支持。
 	for _, c := range AllClients {
 		for _, v := range realityVersions {
-			verdict := RealityVerdict(c, v)
-			doc.RealityVerdicts = append(doc.RealityVerdicts, realityVerdictCase{
-				Client: string(c), Version: v, OK: verdict.Supported, Reason: verdict.Reason,
-			})
+			if verdict := RealityVerdict(c, v); !verdict.Supported {
+				doc.RealityVerdicts[realityKey(string(c), v)] = verdict.Reason
+			}
 		}
 	}
 
 	for _, c := range AllClients {
-		for _, proto := range dispatchableProtocols {
-			for _, transport := range supportGrid.transports {
-				for _, header := range supportGrid.headers {
+		for _, proto := range grid.Protocols {
+			for _, transport := range grid.Transports {
+				for _, header := range grid.Headers {
 					verdict := Supports(c, Node{Protocol: proto, Transport: transport, HeaderType: header})
-					doc.SupportVerdicts = append(doc.SupportVerdicts, supportVerdictCase{
-						Client: string(c), Protocol: proto, Transport: transport, HeaderType: header,
-						OK: verdict.Supported, Reason: verdict.Reason,
-					})
+					if !verdict.Supported {
+						doc.SupportExceptions[supportKey(string(c), proto, transport, header)] = verdict.Reason
+					}
 				}
 			}
 		}
@@ -131,7 +148,7 @@ func encodeFixture(doc fixtureDoc) ([]byte, error) {
 
 // TestFixtureUpToDate 断言 testdata/clientmatrix.json 与当前代码一致。
 //
-// 红了就说明「改了能力表但没重新生成 fixture」—— 按函数注释里的命令重新生成，
+// 红了就说明「改了能力表但没重新生成 fixture」—— 按包注释里的命令重新生成，
 // 然后**务必**同步检查前端的 clientMatrix.js，它的测试会接着告诉你哪一项对不上。
 func TestFixtureUpToDate(t *testing.T) {
 	want, err := encodeFixture(buildFixture())
@@ -162,67 +179,52 @@ func TestFixtureUpToDate(t *testing.T) {
 	}
 }
 
-// TestFixtureShape 是 fixture 自身的健全性检查：防止生成出一份「全空也算过」的文件。
+// TestFixtureShape 是 fixture 自身的健全性检查：防止生成出「例外为空也算过」的文件。
 //
 // 这条与上面那条互补：上面比的是「文件 == 代码输出」，如果生成逻辑本身坏了
-// （比如循环写错导致 supports 只有 3 条），上面照样会绿。这里钉住规模与关键结论。
+// （比如循环写错导致一条例外都不记），上面照样会绿。这里钉住关键结论。
 func TestFixtureShape(t *testing.T) {
 	doc := buildFixture()
 
 	if len(doc.Clients) != 3 {
 		t.Fatalf("能力表应有 3 行，实际 %d", len(doc.Clients))
 	}
-	wantSupports := len(AllClients) * len(dispatchableProtocols) * len(supportGrid.transports) * len(supportGrid.headers)
-	if len(doc.SupportVerdicts) != wantSupports {
-		t.Fatalf("判定网格应有 %d 条，实际 %d", wantSupports, len(doc.SupportVerdicts))
+
+	// 例外必须「真的存在」，否则这条锁形同虚设。
+	if len(doc.SupportExceptions) == 0 {
+		t.Fatal("一条 support 例外都没有：生成逻辑或判定规则坏了")
 	}
-	wantReality := len(AllClients) * len(realityVersions)
-	if len(doc.RealityVerdicts) != wantReality {
-		t.Fatalf("REALITY 取样点应有 %d 条，实际 %d", wantReality, len(doc.RealityVerdicts))
+	if len(doc.RealityVerdicts) == 0 {
+		t.Fatal("一条 REALITY 例外都没有：版本闸门没生效")
 	}
 
-	// 关键结论在 fixture 里必须成立，否则说明规则被改坏了：
+	// 关键结论必须成立，否则说明规则被改坏了：
 	// 1) sing-box 任何协议都没有 xhttp；
 	// 2) mihomo 的 xhttp 只给 vless；
 	// 3) HY2 用 hysteria 传输时三家都支持（绝不能被当成不兼容协议排除）；
-	// 4) Xray 裸内核没有任何已知的拦截项。
-	var (
-		singboxXhttp = 0
-		clashXhttpOK = map[string]bool{}
-		hy2OK        = map[string]bool{}
-		xrayBlocked  = 0
-	)
-	for _, c := range doc.SupportVerdicts {
-		if c.Client == string(SingBox) && c.Transport == "xhttp" && c.OK {
-			singboxXhttp++
+	// 4) Xray 裸内核没有任何拦截项。
+	for _, proto := range grid.Protocols {
+		if _, bad := doc.SupportExceptions[supportKey("singbox", proto, "xhttp", "")]; !bad {
+			t.Fatalf("sing-box 的 %s + xhttp 必须是不支持的例外", proto)
 		}
-		if c.Client == string(Clash) && c.Transport == "xhttp" {
-			clashXhttpOK[c.Protocol] = c.OK
+		if proto == "vless" {
+			continue
 		}
-		if c.Protocol == "hysteria" && c.Transport == "hysteria" {
-			hy2OK[c.Client] = c.OK
-		}
-		if c.Client == string(Xray) && !c.OK {
-			xrayBlocked++
-		}
-	}
-	if singboxXhttp != 0 {
-		t.Fatalf("sing-box 不该支持 xhttp，但 fixture 里有 %d 条判成支持", singboxXhttp)
-	}
-	if !clashXhttpOK["vless"] {
-		t.Fatal("mihomo 的 xhttp 必须支持 vless")
-	}
-	for _, proto := range dispatchableProtocols {
-		if proto != "vless" && clashXhttpOK[proto] {
+		if _, bad := doc.SupportExceptions[supportKey("clash", proto, "xhttp", "")]; !bad {
 			t.Fatalf("mihomo 的 xhttp 不该支持 %s", proto)
 		}
 	}
+	if _, bad := doc.SupportExceptions[supportKey("clash", "vless", "xhttp", "")]; bad {
+		t.Fatal("mihomo 的 xhttp 必须支持 vless")
+	}
 	for _, c := range AllClients {
-		if !hy2OK[string(c)] {
+		if _, bad := doc.SupportExceptions[supportKey(string(c), "hysteria", "hysteria", "")]; bad {
 			t.Fatalf("HY2 是三家内核全支持的协议，%s 不得被排除", c)
 		}
 	}
-	if xrayBlocked != 0 {
-		t.Fatalf("Xray 裸内核不该有任何拦截项，实际 %d 条", xrayBlocked)
+	for key := range doc.SupportExceptions {
+		if len(key) > 5 && key[:5] == "xray|" {
+			t.Fatalf("Xray 裸内核不该有任何拦截项，实际有: %s", key)
+		}
 	}
 }
