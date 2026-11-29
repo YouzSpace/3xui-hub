@@ -37,6 +37,11 @@ var emailConfigKeys = []string{
 	"rate_login_max_attempts",
 	"rate_login_lock_seconds",
 	"rate_register_ip_hourly",
+	// Cloudflare Turnstile 人机验证：三项一起配才生效（enabled + site + secret）。
+	// secret 只在服务端用，绝不进 /api/site-config 白名单。
+	"turnstile_enabled",
+	"turnstile_site_key",
+	"turnstile_secret_key",
 }
 
 // mailNotifyScenes 对齐 MailNotifyService::SCENES（保序）。

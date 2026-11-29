@@ -172,6 +172,8 @@ var siteConfigKeys = []string{
 	"sub_show_flag", "sub_rename_enabled", "sub_rename_regex", "sub_rename_replacement",
 	// 自定义公开首页：前端读到空值就走默认首页，老面板行为不变
 	"home_custom_html", "home_custom_css",
+	// 人机验证：前端要 site_key 才能渲染 widget；secret 绝不在这个白名单里
+	"turnstile_enabled", "turnstile_site_key",
 }
 
 // handleSiteConfig 对齐 SiteConfig::getMany：缺失键补空串，且只输出白名单内的键。

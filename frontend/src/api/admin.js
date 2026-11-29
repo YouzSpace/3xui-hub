@@ -4,7 +4,15 @@ import client from './client'
  * Admin API（/admin/*，session cookie 鉴权）。
  */
 export const adminApi = {
-  login: (username, password, otp) => client.post('/admin-api/login', { username, password, otp }),
+  login: (username, password, otp, turnstileToken) =>
+    client.post('/admin-api/login', {
+      username,
+      password,
+      otp,
+      turnstile_token: turnstileToken || '',
+    }),
+  // 登录页未鉴权时读：要不要渲染人机验证、site_key 是多少
+  loginConfig: () => client.get('/admin-api/login-config'),
   logout: () => client.post('/admin-api/logout'),
 
   // 用户

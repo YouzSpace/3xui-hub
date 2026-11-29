@@ -29,8 +29,9 @@ export const useAuthStore = defineStore('auth', () => {
     return data
   }
 
-  const register = async (email, password, captcha) => {
-    const data = await userApi.register(email, password, captcha || '')
+  // 图形码模式注册。turnstileToken 有值时后端会用它替代图形码。
+  const register = async (email, password, captcha, turnstileToken) => {
+    const data = await userApi.register(email, password, captcha || '', '', turnstileToken || '')
     setToken(data.access_token)
     return data
   }

@@ -24,6 +24,11 @@ export const useSiteConfigStore = defineStore('siteConfig', () => {
   const logo = computed(() => config.value.site_logo || '')
   const favicon = computed(() => config.value.site_favicon || '')
   const registerEmailVerify = computed(() => config.value.register_email_verify === true || config.value.register_email_verify === '1' || config.value.register_email_verify === 1)
+  // 人机验证：只有「开关打开 + 后端下发了 site_key」才渲染 widget。
+  // secret 只在服务端，前端永远拿不到。
+  const truthy = (v) => v === true || v === '1' || v === 1 || v === 'true' || v === 'on'
+  const turnstileEnabled = computed(() => truthy(config.value.turnstile_enabled))
+  const turnstileSiteKey = computed(() => (turnstileEnabled.value ? String(config.value.turnstile_site_key || '') : ''))
 
   async function fetch() {
     if (loaded.value) return
@@ -82,5 +87,5 @@ export const useSiteConfigStore = defineStore('siteConfig', () => {
 
   // loaded 要导出：公开首页（不走 UserLayout）需要在 onMounted 里判断
   // 「配置是否已就位」，否则会读到 store 的初始空值。
-  return { config, title, subtitle, description, keywords, logo, favicon, registerEmailVerify, loaded, fetch, updateConfig }
+  return { config, title, subtitle, description, keywords, logo, favicon, registerEmailVerify, turnstileEnabled, turnstileSiteKey, loaded, fetch, updateConfig }
 })
