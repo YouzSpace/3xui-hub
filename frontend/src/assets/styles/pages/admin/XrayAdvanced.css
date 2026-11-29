@@ -25,3 +25,40 @@
   border-bottom-color: var(--accent);
   font-weight: var(--font-medium);
 }
+
+/* 入站 tab 已迁到「节点」页：这里只给迁移说明，不再渲染第二份入站管理 */
+.xa-moved {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-6);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xl);
+  background: var(--bg-surface);
+}
+.xa-moved-title {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: var(--font-semibold);
+  color: var(--text-primary);
+}
+.xa-moved-desc {
+  margin: 0;
+  max-width: 640px;
+  font-size: var(--text-sm);
+  line-height: 1.7;
+  color: var(--text-muted);
+}
+.xa-moved-link {
+  margin-top: var(--space-1);
+  padding: 6px 14px;
+  border-radius: var(--radius-md);
+  background: var(--accent);
+  color: var(--text-inverse);
+  font-size: var(--text-sm);
+  text-decoration: none;
+}
+.xa-moved-link:hover {
+  background: var(--accent-hover);
+}
