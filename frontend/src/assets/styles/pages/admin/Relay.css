@@ -1,0 +1,166 @@
+/* 中转页（链路流 / 按入口 / 按落地）。链路行与分组卡片的样式在
+   components/admin/relay/ 各自组件里，这里只放页面骨架、工具栏与空状态。 */
+
+.rl-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.rl-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+.rl-head-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* 部分数据加载失败：是提醒不是错误，用 warning 色 */
+.rl-warn {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--warning-muted);
+  color: var(--warning);
+  font-size: var(--text-xs);
+}
+
+/* ── 工具栏 ── */
+.rl-toolbar-card {
+  padding: var(--space-3);
+}
+.rl-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.rl-search {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 220px;
+  flex: 1 1 260px;
+  color: var(--text-muted);
+}
+.rl-search :deep(.ch-input) {
+  flex: 1;
+  min-width: 0;
+}
+.rl-toolbar :deep(.rl-sort) {
+  width: 130px;
+  flex: none;
+}
+
+/* ── 链路流 / 分组 ── */
+.rl-flow {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.rl-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: var(--space-3);
+  align-items: start;
+}
+
+/* ── 未中转节点 ── */
+.rl-unrelayed-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: var(--space-2);
+}
+.rl-unrelayed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  width: 100%;
+  padding: var(--space-3);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-xl);
+  background: var(--bg-surface);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out);
+}
+.rl-unrelayed:hover {
+  border-color: var(--accent);
+  background: var(--bg-hover);
+}
+.rl-unrelayed-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.rl-unrelayed-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: var(--font-medium);
+}
+.rl-unrelayed-host {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+.rl-unrelayed-cta {
+  flex: none;
+  padding: 3px 8px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+/* ── 空状态 ── */
+.rl-empty {
+  padding: var(--space-8) var(--space-4);
+  border: 1px dashed var(--border-subtle);
+  border-radius: var(--radius-xl);
+  text-align: center;
+}
+.rl-empty-title {
+  margin: 0 0 var(--space-1);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: var(--font-medium);
+}
+.rl-empty-text {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+.rl-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+/* ── 窄屏：工具栏纵向、分组单列 ── */
+@media (max-width: 767px) {
+  .rl-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .rl-toolbar :deep(.rl-sort) {
+    width: 100%;
+  }
+  .rl-groups {
+    grid-template-columns: 1fr;
+  }
+}
