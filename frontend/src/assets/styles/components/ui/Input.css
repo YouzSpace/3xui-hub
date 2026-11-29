@@ -70,3 +70,14 @@
   60% { transform: translateX(-3px); }
   80% { transform: translateX(3px); }
 }
+
+/* ── 移动端：输入框放大 + 字号锁 16px ──────────────────────
+   16px 是 iOS Safari 的阈值，小于它一聚焦就会把整页放大。 */
+@media (max-width: 767px) {
+  .ch-input--md,
+  .ch-input--sm {
+    height: 42px;
+    border-radius: 10px;
+    font-size: 16px;
+  }
+}
