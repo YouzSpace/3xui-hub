@@ -12,7 +12,21 @@ import {
   REALITY_NETWORKS,
   emptyForm,
   formFromInbound,
+  protocolOptions,
 } from '@/composables/inboundFormModel'
+import {
+  CLIENT_OPTIONS,
+  DISPATCHABLE_PROTOCOLS,
+  MLKEM_MIN_VERSION,
+  isPublicGroup,
+  normalizeTargets,
+  protocolSecurities,
+  protocolsFor,
+  realityVerdict,
+  securitiesFor,
+  targetsLabel,
+  transportsFor,
+} from '@/composables/clientMatrix'
 import { buildInboundPayload, validateInboundForm } from '@/composables/inboundPayload'
 import { useInboundCerts } from '@/composables/useInboundCerts'
 
@@ -22,7 +36,7 @@ import { useInboundCerts } from '@/composables/useInboundCerts'
  *   onSaved: () => Promise<void>,
  * }} deps  onSaved 在提交成功后调用（页面据此刷新列表）
  */
-export function useInboundForm({ nodeId, onSaved }) {
+export function useInboundForm({ nodeId, onSaved, nodeVersion }) {
   const toast = useToast()
   const modalOpen = ref(false)
   const editing = ref(null)
@@ -51,6 +65,102 @@ export function useInboundForm({ nodeId, onSaved }) {
       regionOptions.value = []
     }
   }
+
+  // ── 下发客户端（issue #152）──────────────────────────────────────
+  //
+  // 顺序是刻意的：**先定客户端，再在交集里挑协议/传输**。管理员不再需要记住
+  // 「sing-box 没有 xhttp」这类知识 —— 选完客户端，非法选项根本不出现在下拉里。
+  //
+  // 空数组 = 公共组 = 三个客户端都发（新建默认、老数据回填都是这个值）。
+  const clientTargets = computed({
+    get: () => form.value.client_targets || [],
+    set: (v) => { form.value.client_targets = normalizeTargets(v) },
+  })
+
+  // 客户端选择变化时给出提示（只在实际收窄了可选项时提示，避免无谓打扰）。
+  const clientTargetsHint = ref('')
+
+  /** 该客户端集合下可选的协议（交集）。 */
+  const allowedProtocols = computed(() => protocolsFor(clientTargets.value))
+
+  /** 该协议下可选的传输（交集）；null = 该协议不受客户端约束（socks/http/tunnel/wireguard）。 */
+  const allowedTransports = computed(() =>
+    transportsFor(clientTargets.value, form.value.protocol),
+  )
+
+  /** 该客户端集合下可选的安全层（交集）。 */
+  const allowedSecurities = computed(() => securitiesFor(clientTargets.value))
+
+  /**
+   * REALITY 的版本警告（issue #152 闸门 B）。
+   *
+   * sing-box 在服务端内核 ≥26.9.8 的 REALITY 节点上连不上（发不出 ML-KEM key share）。
+   * 这里**不禁止**选 reality —— 老内核的节点 sing-box 是能连的，禁掉会误伤；
+   * 但必须让管理员看见，否则他配完以为三家都能用，实际 sing-box 用户全挂。
+   *
+   * nodeVersion 由页面容器传进来（节点当前内核版本）；拿不到时按老内核处理，不警告。
+   */
+  const realityWarning = computed(() => {
+    if (!isReality.value) return ''
+    const version = String(nodeVersion?.value || '')
+    const hits = clientTargets.value.filter((c) => !realityVerdict(c, version).ok)
+    if (hits.length === 0) return ''
+    const names = hits.map((c) => CLIENT_OPTIONS.find((o) => o.value === c)?.short || c).join(' / ')
+    return `${names} 在服务端内核 ≥ ${MLKEM_MIN_VERSION} 时连不上 REALITY（发不出 ML-X25519 密钥交换）；当前节点内核 ${version || '未知'}。`
+  })
+
+  /** 协议下拉：按交集收窄；非可下发协议（ss/socks/…）仍按原来的全量列表走。 */
+  const protocolOptionsFiltered = computed(() => {
+    const allowed = allowedProtocols.value
+    // 不在可下发集合里的协议（socks / http / tunnel / wireguard）不进订阅，
+    // 客户端维度对它们没有意义 —— 保持原样，不因为选了 sing-box 就把它们藏掉。
+    return protocolOptions.filter((o) => !DISPATCHABLE_PROTOCOLS.includes(o.value) || allowed.includes(o.value))
+  })
+
+  /**
+   * 归一化目标集合：空 = 公共组（三家都发）。
+   *
+   * 公共组在传输层必须取三家交集：一条「公共」入站如果用 xhttp，
+   * 到 sing-box 用户手里就是一条静默消失的节点 —— 那不叫公共。
+   */
+  const targetLabel = computed(() => targetsLabel(clientTargets.value))
+  const isPublicGroupMode = computed(() => isPublicGroup(clientTargets.value))
+
+  // 切换客户端后，若当前 协议/传输 已不在交集内 → 自动回落到交集内第一个合法组合，
+  // 并把「改成了什么」告诉管理员（否则值被悄悄改掉，人会以为是自己点错了）。
+  watch(
+    () => clientTargets.value.join(','),
+    () => {
+      const allowed = allowedProtocols.value
+      const changes = []
+      if (DISPATCHABLE_PROTOCOLS.includes(form.value.protocol) && !allowed.includes(form.value.protocol)) {
+        const fallback = allowed[0]
+        if (fallback) {
+          changes.push(`协议 ${form.value.protocol} → ${fallback}`)
+          form.value.protocol = fallback
+        }
+      }
+      const nets = allowedTransports.value
+      if (nets && nets.length > 0 && !nets.includes(form.value.network)) {
+        changes.push(`传输 ${form.value.network} → ${nets[0]}`)
+        form.value.network = nets[0]
+      }
+      clientTargetsHint.value = changes.length
+        ? `已按所选客户端调整：${changes.join('、')}`
+        : ''
+    },
+  )
+
+  // 换协议后传输也要重新收窄（例：trojan 下 mihomo 不支持 xhttp）。
+  watch(
+    () => form.value.protocol,
+    () => {
+      const nets = allowedTransports.value
+      if (nets && nets.length > 0 && !nets.includes(form.value.network)) {
+        form.value.network = nets[0]
+      }
+    },
+  )
 
   const isReality = computed(() => form.value.protocol === 'vless' && form.value.security === 'reality')
 
@@ -117,28 +227,65 @@ export function useInboundForm({ nodeId, onSaved }) {
     () => isHy.value && ['brutal', 'force-brutal'].includes(form.value.hy_congestion),
   )
 
-  // 传输选项：Reality 下仅保留受支持项（tcp/xhttp/grpc）；hy2 固定 hysteria（QUIC）
+  // 传输选项：Reality 下仅保留受支持项（tcp/xhttp/grpc）；hy2 固定 hysteria（QUIC）。
+  // 再按「下发客户端交集」收窄（issue #152）：只选 sing-box 时 xhttp 不出现在下拉里。
   const networkOptions = computed(() => {
     if (isHy.value) return [{ label: 'Hysteria（QUIC）', value: 'hysteria' }]
-    if (isReality.value) return NETWORK_ALL.filter((o) => REALITY_NETWORKS.includes(o.value))
-    return NETWORK_ALL
+    const base = isReality.value
+      ? NETWORK_ALL.filter((o) => REALITY_NETWORKS.includes(o.value))
+      : NETWORK_ALL
+    const allowed = allowedTransports.value
+    // allowed 为 null（非可下发协议）时不裁剪：这些协议不进订阅，客户端维度不适用。
+    if (!allowed) return base
+    return base.filter((o) => allowed.includes(o.value))
   })
 
-  // 安全层选项随协议变化（reality 仅 vless；ss 固定无；hy2 固定 tls）
+  // 安全层选项随协议变化（reality 仅 vless；ss 固定无；hy2 固定 tls），
+  // 再按「下发客户端交集」收窄（issue #152）。
   const securityOptions = computed(() => {
     if (isHy.value) return [{ label: 'TLS（HY2 强制）', value: 'tls' }]
     if (isSs.value) return [{ label: '无（SS 自带加密）', value: 'none' }]
-    if (form.value.protocol === 'vless') {
-      return [
-        { label: 'Reality（推荐）', value: 'reality' },
-        { label: 'TLS', value: 'tls' },
-        { label: '无', value: 'none' },
-      ]
-    }
-    return [
-      { label: 'TLS', value: 'tls' },
-      { label: '无', value: 'none' },
-    ]
+    const base = form.value.protocol === 'vless'
+      ? [
+          { label: 'Reality（推荐）', value: 'reality' },
+          { label: 'TLS', value: 'tls' },
+          { label: '无', value: 'none' },
+        ]
+      : [
+          { label: 'TLS', value: 'tls' },
+          { label: '无', value: 'none' },
+        ]
+    // 先按「协议本身允许哪些安全层」裁剪（真源是后端的协议注册表）：
+    // vmess / trojan 没有 reality，SS 只有 none，HY2 只有 tls。
+    const protoAllowed = protocolSecurities(form.value.protocol)
+    const byProtocol = protoAllowed ? base.filter((o) => protoAllowed.includes(o.value)) : base
+    // 再按「下发客户端交集」裁剪。
+    const byClient = allowedSecurities.value
+    if (!byClient || byClient.length === 0) return byProtocol
+    const out = byProtocol.filter((o) => byClient.includes(o.value))
+    // 交集为空（理论上不会发生）时退回协议层结果，绝不给出空下拉。
+    return out.length > 0 ? out : byProtocol
+  })
+
+  /** 该协议是否真的有可选安全层（SS / HY2 / WG 是固定的，不给下拉）。 */
+  const hasSecurityChoice = computed(() => securityOptions.value.length > 1)
+
+  /** 安全层下拉是否显示：协议有得选、且不是「无附加安全层」的协议。 */
+  const showSecuritySelect = computed(() => !hideSecurity.value && hasSecurityChoice.value)
+
+  /**
+   * 安全层固定时的说明文案（不给下拉，但要说清为什么）。
+   *
+   * 管理员看到「安全层这块没了」会以为功能丢了，必须给一句话解释。
+   */
+  const securityFixedNote = computed(() => {
+    if (hideSecurity.value) return ''
+    if (hasSecurityChoice.value) return ''
+    const p = form.value.protocol
+    if (p === 'hysteria') return 'HY2 是 QUIC 协议，强制 TLS（证书在下面「证书」区选择），没有其它安全层可选。'
+    if (p === 'shadowsocks') return 'Shadowsocks 自带加密，没有附加安全层（固定为「无」）。'
+    if (p === 'wireguard') return 'WireGuard 自带加密、固定 UDP 监听，没有安全层可选。'
+    return ''
   })
 
   // Reality 仅 tcp/xhttp/grpc；ss 固定 tcp+none；hy2 固定 hysteria+tls；
@@ -292,6 +439,19 @@ export function useInboundForm({ nodeId, onSaved }) {
     saving,
     saved,
     generating,
+    // 下发客户端（issue #152）：表单顶部「先选客户端」那一段
+    clientTargets,
+    clientTargetsHint,
+    targetLabel,
+    isPublicGroupMode,
+    allowedProtocols,
+    allowedTransports,
+    allowedSecurities,
+    hasSecurityChoice,
+    showSecuritySelect,
+    securityFixedNote,
+    realityWarning,
+    protocolOptionsFiltered,
     isReality,
     listenOptions,
     listenFamily,

@@ -156,7 +156,8 @@ func presentXrayInbound(ib *XrayInboundRecord, userCounts map[string]int64) *jsO
 }
 
 // presentXrayInboundWithRegion 在 presentXrayInbound 的基础上补 region_name
-// （#入站级分组：列表/详情要同时给出归属地区的 id 与名称）。
+// （#入站级分组：列表/详情要同时给出归属地区的 id 与名称），
+// 以及 client_targets（issue #152：下发客户端，列表页要按它分组展示）。
 func presentXrayInboundWithRegion(ib *XrayInboundRecord, userCounts map[string]int64, regionNames map[uint64]string) *jsObj {
 	out := presentXrayInbound(ib, userCounts)
 	var name any
@@ -166,6 +167,18 @@ func presentXrayInboundWithRegion(ib *XrayInboundRecord, userCounts map[string]i
 		}
 	}
 	out.put("region_name", name)
+	// 空数组 = 公共组（三家都发），前端据此显示「公共组」而不是「未设置」。
+	out.put("client_targets", clientTargetsArr(ib.ClientTargets))
+	return out
+}
+
+// clientTargetsArr 把下发客户端转成 JSON 数组（空 → 空数组，不输出 null：
+// 前端按 length 判断是否公共组，null 会多一次判空）。
+func clientTargetsArr(targets []string) jsArr {
+	out := jsArr{}
+	for _, t := range targets {
+		out = append(out, t)
+	}
 	return out
 }
 
