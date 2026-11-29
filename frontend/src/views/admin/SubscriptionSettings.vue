@@ -1,15 +1,34 @@
 <script setup>
 /**
- * 订阅格式配置：管理订阅链接支持的格式（Clash、Sing-box 等）。
+ * 订阅格式配置：管理订阅链接支持的格式（Clash、Sing-box 等）+ 两种模板。
+ *
+ * 模板能力只有两套（后端口径见 server/internal/subscription）：
+ *   - Clash：整段 YAML，服务端渲染时替换 {{proxies}} / {{app_name}}；
+ *   - sing-box：整段 JSON，服务端替换 "__ALL__" / "__TAGS__"。
+ * Xray（base64）是纯链接列表，没有模板概念，所以只给说明不给输入框。
+ *
+ * 空值语义：两个模板留空 = 服务端使用内置默认模板。编辑器里的「当前：内置默认」
+ * 与保存按钮旁的提示说的是同一件事。
  */
 import { ref, computed, onMounted, onActivated } from 'vue'
 import Card from '@/components/ui/Card.vue'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import Icon from '@/components/ui/Icon.vue'
+import Modal from '@/components/ui/Modal.vue'
+import CopyButton from '@/components/ui/CopyButton.vue'
+import TemplateEditor from '@/components/admin/subscription/TemplateEditor.vue'
+import ClientCompatMatrix from '@/components/admin/subscription/ClientCompatMatrix.vue'
 import { adminApi } from '@/api/admin'
 import { useToast } from '@/components/ui/Toast.vue'
-import { CLIENT_CAPABILITIES, CLIENT_OPTIONS, FORMAT_CLIENT, MLKEM_MIN_VERSION } from '@/composables/clientMatrix'
+import {
+  SINGBOX_ALL_SLOT,
+  SINGBOX_TAGS_SLOT,
+  renderClashPreview,
+  singboxSlotsIn,
+  validateClashTemplate,
+  validateSingboxTemplate,
+} from '@/composables/subscriptionTemplates'
 
 const toast = useToast()
 const loading = ref(false)
@@ -29,6 +48,7 @@ const form = ref({
   sub_custom_info_text: '',
   sub_title: '',
   sub_clash_template: '',
+  sub_singbox_template: '',
 })
 
 const load = async () => {
@@ -43,12 +63,25 @@ const load = async () => {
   }
 }
 
+// 编辑期校验（与后端同一套口径，见 composables/subscriptionTemplates.js）。
+// 模板留空合法（= 用内置默认），所以校验通过不代表「模板已经写了」。
+const clashValidation = computed(() => validateClashTemplate(form.value.sub_clash_template))
+const singboxValidation = computed(() => validateSingboxTemplate(form.value.sub_singbox_template))
+const hasTemplateError = computed(() => !clashValidation.value.ok || !singboxValidation.value.ok)
+
+// 保存前本地先拦一次（按钮已禁用，这里是最后一道保险）。
 const save = async () => {
+  if (hasTemplateError.value) {
+    const which = clashValidation.value.ok ? 'sing-box 模板' : 'Clash 模板'
+    toast.error(`${which}还有错误，按编辑器里的提示修正后再保存`)
+    return
+  }
   saving.value = true
   try {
     await adminApi.updateSubscriptionSettings(form.value)
     toast.success('保存成功')
   } catch (e) {
+    // 后端 400 的 msg 带具体错误（含 YAML 语法行号），原样展示
     toast.error(e.message || '保存失败')
   } finally {
     saving.value = false
@@ -59,44 +92,43 @@ const toggleFormat = (key) => {
   form.value[key] = form.value[key] === '1' ? '0' : '1'
 }
 
-/**
- * 客户端兼容矩阵的三行（issue #152）：三种客户端分组可视化。
- *
- * missing 是该客户端相对「三家并集」缺的传输 —— 现在只有 sing-box 的 xhttp，
- * 但按差集算而不是写死，将来任何一行变窄都会自动显示出来。
- */
-const compatRows = computed(() => {
-  const allTransports = ['tcp', 'ws', 'grpc', 'httpupgrade', 'xhttp']
-  return CLIENT_OPTIONS.map((opt) => {
-    const cap = CLIENT_CAPABILITIES[opt.value] || { protocols: [], transports: [], securities: [] }
-    const format = Object.entries(FORMAT_CLIENT).find(([, c]) => c === opt.value)?.[0] || '—'
-    return {
-      client: opt.value,
-      label: opt.label,
-      format: format === 'base64' ? 'base64（默认）' : format,
-      protocols: cap.protocols,
-      transports: cap.transports,
-      securities: cap.securities || [],
-      // 安全层的差异只有一条且与版本相关：sing-box 连不上 ≥26.9.8 的 REALITY。
-      securityNote: opt.value === 'singbox' ? `reality 需内核 < ${MLKEM_MIN_VERSION}` : '',
-      missing: allTransports.filter((t) => !cap.transports.includes(t)),
-    }
-  })
-})
-
-// 载入内置默认模板到编辑器（方便在默认基础上改），保存后即成为自定义模板。
-const loadingTemplate = ref(false)
-const loadDefaultTemplate = async () => {
-  loadingTemplate.value = true
+// ── Clash 模板：载入默认 / 预览 ──
+const loadingClashDefault = ref(false)
+const loadClashDefault = async () => {
+  loadingClashDefault.value = true
   try {
     const tmpl = await adminApi.getDefaultClashTemplate()
     form.value.sub_clash_template = typeof tmpl === 'string' ? tmpl : ''
   } catch (e) {
     toast.error('读取默认模板失败')
   } finally {
-    loadingTemplate.value = false
+    loadingClashDefault.value = false
   }
 }
+
+const clashPreviewOpen = ref(false)
+const clashPreviewText = computed(() => renderClashPreview(form.value.sub_clash_template, form.value.sub_title))
+const openClashPreview = () => {
+  clashPreviewOpen.value = true
+}
+
+// ── sing-box 模板：载入默认 / 占位符快捷插入 ──
+const loadingSingboxDefault = ref(false)
+const loadSingboxDefault = async () => {
+  loadingSingboxDefault.value = true
+  try {
+    const tmpl = await adminApi.getDefaultSingboxTemplate()
+    form.value.sub_singbox_template = typeof tmpl === 'string' ? tmpl : ''
+  } catch (e) {
+    toast.error('读取默认模板失败')
+  } finally {
+    loadingSingboxDefault.value = false
+  }
+}
+
+const singboxEditorRef = ref(null)
+const singboxSlots = computed(() => singboxSlotsIn(form.value.sub_singbox_template))
+const insertSingboxSlot = (slot) => singboxEditorRef.value?.insertSnippet(slot)
 
 onMounted(load)
 onActivated(load)
@@ -154,52 +186,7 @@ onActivated(load)
           </div>
         </div>
 
-        <!-- 客户端兼容矩阵（issue #152）：三种客户端分组可视化。
-             只读展示 —— 这张表是内核能力事实，不是「想改就能改」的策略开关；
-             改它等于骗管理员配出连不上的节点，所以不给编辑，只给看清。 -->
-        <div class="sub-settings-section">
-          <h3 class="sub-settings-section-title">客户端兼容</h3>
-          <p class="sub-settings-section-desc">
-            每种客户端能吃哪些协议与传输。入站表单里选了下发客户端后，协议/传输下拉只保留这里的交集。
-          </p>
-
-          <div class="sub-compat">
-            <div v-for="row in compatRows" :key="row.client" class="sub-compat-row">
-              <div class="sub-compat-head">
-                <span class="sub-compat-name">{{ row.label }}</span>
-                <span class="sub-compat-sub">订阅格式：{{ row.format }}</span>
-              </div>
-              <div class="sub-compat-line">
-                <span class="sub-compat-key">协议</span>
-                <span class="sub-compat-chips">
-                  <span v-for="p in row.protocols" :key="p" class="sub-compat-chip">{{ p }}</span>
-                </span>
-              </div>
-              <div class="sub-compat-line">
-                <span class="sub-compat-key">传输</span>
-                <span class="sub-compat-chips">
-                  <span v-for="t in row.transports" :key="t" class="sub-compat-chip">{{ t }}</span>
-                  <span v-if="row.missing.length" class="sub-compat-chip sub-compat-chip--off">
-                    {{ row.missing.join(' / ') }} 不支持
-                  </span>
-                </span>
-              </div>
-              <div class="sub-compat-line">
-                <span class="sub-compat-key">安全</span>
-                <span class="sub-compat-chips">
-                  <span v-for="s in row.securities" :key="s" class="sub-compat-chip">{{ s }}</span>
-                  <span v-if="row.securityNote" class="sub-compat-chip sub-compat-chip--warn">
-                    {{ row.securityNote }}
-                  </span>
-                </span>
-              </div>
-            </div>
-          </div>
-          <p class="sub-settings-field-hint">
-            注：sing-box 内核没有 xhttp 传输（升级也不会支持），这是内核能力边界而非配置问题。
-            公共组（不指定客户端）的入站只能用三家都支持的组合。
-          </p>
-        </div>
+        <ClientCompatMatrix />
 
         <!-- 订阅标题 -->
         <div class="sub-settings-section">
@@ -334,45 +321,120 @@ onActivated(load)
           </div>
         </div>
 
-        <!-- Clash 模板 -->
-        <div class="sub-settings-section">
-          <h3 class="sub-settings-section-title">Clash 模板</h3>
+        <!-- 订阅模板：Clash / sing-box 可编辑，Xray 只读说明 -->
+        <div class="sub-settings-section" data-test="sub-templates">
+          <h3 class="sub-settings-section-title">订阅模板</h3>
           <p class="sub-settings-section-desc">
-            自定义 Clash 订阅的结构（DNS、代理组、分流规则）。留空使用内置默认模板。
+            决定订阅里除了节点之外的结构（DNS、代理组、分流规则等）。
+            <strong>模板留空 = 使用内置默认模板</strong>，不会影响用户能不能导入。
           </p>
 
-          <div class="sub-settings-field">
-            <textarea
-              v-model="form.sub_clash_template"
-              class="sub-settings-textarea sub-settings-textarea--mono"
-              rows="14"
-              spellcheck="false"
-              placeholder="留空使用内置默认模板；点「载入默认模板」可以拿到当前默认内容再改"
-            ></textarea>
-            <p class="sub-settings-field-hint">
-              占位符：<code v-pre>{{proxies}}</code> 节点列表（必须保留）、<code v-pre>{{app_name}}</code> 站点标题；
-              代理组里写 <code v-pre>- "regex:香港|HK"</code> 会自动展开成匹配的节点名。
-              保存前会检查 YAML 语法，写坏了会拦下来。
-            </p>
-          </div>
+          <div class="sub-templates">
+            <!-- Clash：整段 YAML -->
+            <div class="sub-template-card" data-test="tpl-clash">
+              <TemplateEditor
+                v-model="form.sub_clash_template"
+                title="Clash / mihomo（YAML）"
+                language="clash"
+                :rows="16"
+                :loading-default="loadingClashDefault"
+                :validation="clashValidation"
+                placeholder="留空使用内置默认模板；点「载入默认」拿到默认内容再改"
+                @load-default="loadClashDefault"
+              >
+                <template #description>
+                  <p class="sub-settings-field-hint">
+                    占位符：<code v-pre>{{proxies}}</code> 节点列表（<strong>必须保留</strong>）、
+                    <code v-pre>{{app_name}}</code> 站点标题（可选）。代理组里写
+                    <code v-pre>- "regex:香港|HK"</code> 会自动展开成匹配的节点名。
+                  </p>
+                </template>
+                <template #actions>
+                  <Button variant="ghost" size="sm" data-test="clash-preview-btn" @click="openClashPreview">
+                    <Icon name="layers" :size="16" /> 预览
+                  </Button>
+                </template>
+              </TemplateEditor>
+              <p class="sub-settings-field-hint">
+                保存时服务端会按真实订阅再校验一次 YAML 语法；写坏了会拦下并告诉你错在哪。
+              </p>
+            </div>
 
-          <div class="sub-settings-inline-actions">
-            <Button variant="secondary" size="sm" :disabled="loadingTemplate" @click="loadDefaultTemplate">
-              <Icon name="refresh" :size="16" /> {{ loadingTemplate ? '读取中...' : '载入默认模板' }}
-            </Button>
-            <Button variant="ghost" size="sm" @click="form.sub_clash_template = ''">
-              清空（用默认）
-            </Button>
+            <!-- sing-box：整段 JSON，带占位符快捷插入 -->
+            <div class="sub-template-card" data-test="tpl-singbox">
+              <TemplateEditor
+                ref="singboxEditorRef"
+                v-model="form.sub_singbox_template"
+                title="sing-box / NekoBox（JSON）"
+                language="singbox"
+                :rows="16"
+                :loading-default="loadingSingboxDefault"
+                :validation="singboxValidation"
+                placeholder="留空使用内置默认模板；点「载入默认」拿到默认内容再改"
+                @load-default="loadSingboxDefault"
+              >
+                <template #description>
+                  <p class="sub-settings-field-hint">
+                    节点会替换到占位符位置：<code>"__ALL__"</code> 展开为节点出站对象、
+                    <code>"__TAGS__"</code> 展开为节点 tag（给 selector 用）。
+                    <strong>两个占位符都要带引号</strong>，且至少保留一个；写好后下方会实时检查 JSON。
+                  </p>
+                </template>
+                <template #status>
+                  占位符：__ALL__ {{ singboxSlots.all ? '✓' : '缺失' }} · __TAGS__ {{ singboxSlots.tags ? '✓' : '缺失' }}
+                </template>
+                <template #actions>
+                  <Button variant="ghost" size="sm" data-test="insert-all" @click="insertSingboxSlot(SINGBOX_ALL_SLOT)">
+                    <Icon name="plus" :size="16" /> 插入 __ALL__
+                  </Button>
+                  <Button variant="ghost" size="sm" data-test="insert-tags" @click="insertSingboxSlot(SINGBOX_TAGS_SLOT)">
+                    <Icon name="plus" :size="16" /> 插入 __TAGS__
+                  </Button>
+                </template>
+              </TemplateEditor>
+            </div>
+
+            <!-- Xray：纯链接列表，没有模板概念 -->
+            <div class="sub-template-card sub-template-card--readonly" data-test="tpl-xray">
+              <div class="sub-template-head">
+                <h4 class="sub-template-title">Xray（Base64）</h4>
+                <span class="sub-template-badge">只读</span>
+              </div>
+              <p class="sub-settings-field-hint">
+                这个格式是纯链接列表（每行一条节点链接，整体 Base64 编码），
+                <strong>没有模板概念</strong>，节点之外没有可自定义的结构，所以这里不需要、也不提供编辑框。
+              </p>
+            </div>
           </div>
         </div>
 
         <div class="sub-settings-actions">
-          <Button variant="primary" size="sm" :disabled="saving" @click="save">
+          <p v-if="hasTemplateError" class="sub-settings-save-hint sub-settings-save-hint--error">
+            <Icon name="warning" :size="16" /> 模板还没改好，先按上面的提示修正再保存。
+          </p>
+          <Button variant="primary" size="sm" :disabled="saving || hasTemplateError" @click="save">
             <Icon name="check" :size="16" /> {{ saving ? '保存中...' : '保存' }}
           </Button>
         </div>
       </div>
     </Card>
+
+    <!-- Clash 预览：模板 + 示例节点，看节点会落在哪一段 -->
+    <Modal v-model="clashPreviewOpen" title="Clash 模板预览" width="760px">
+      <p class="sub-settings-field-hint">
+        下面是用当前模板渲染出的效果：<code v-pre>{{proxies}}</code> 换成了两条示例节点，
+        <code v-pre>{{app_name}}</code> 换成了「{{ form.sub_title || 'ControlHub' }}」。
+        真实订阅里是用户的节点；代理组里的 <code>regex:</code> 行这里不展开（要真实节点名）。
+      </p>
+      <pre v-if="form.sub_clash_template.trim()" class="sub-template-preview">{{ clashPreviewText }}</pre>
+      <p v-else class="sub-settings-field-hint">
+        当前没有自定义 Clash 模板 —— 保存后会用内置默认模板渲染（点上面的「载入默认」可以把默认内容拉下来再改）。
+      </p>
+      <template #footer>
+        <CopyButton :text="clashPreviewText" label="复制" />
+        <Button variant="secondary" size="sm" @click="clashPreviewOpen = false">关闭</Button>
+      </template>
+    </Modal>
   </div>
 </template>
 
