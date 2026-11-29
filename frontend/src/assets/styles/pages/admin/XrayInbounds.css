@@ -125,6 +125,51 @@
 .an-hint--warn {
   color: var(--warning, #d97706);
 }
+/* ── 常用模板（对齐 FLYX 的「模板」区）──
+   两列小卡片：标题 + 一句话说明；当前命中的那张描边高亮。 */
+.an-presets {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+@media (max-width: 767px) {
+  .an-presets {
+    grid-template-columns: 1fr;
+  }
+}
+.an-preset {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.an-preset:hover {
+  border-color: var(--accent);
+  background: var(--bg-elevated);
+}
+.an-preset--on {
+  border-color: var(--accent);
+  background: var(--accent-muted);
+}
+.an-preset-label {
+  font-size: var(--text-sm);
+  font-weight: var(--font-medium);
+  color: var(--text-primary);
+}
+.an-preset-desc {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ── 下发客户端 chip（issue #152）── */
 .an-client-chips {
   display: flex;

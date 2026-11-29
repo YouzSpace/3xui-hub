@@ -6,9 +6,11 @@
  *
  * form 是上下文里的表单对象，直接写它的字段（与拆分前同一份响应式数据）。
  */
+import { computed } from 'vue'
 import Input from '@/components/ui/Input.vue'
 import Select from '@/components/ui/Select.vue'
 import { CLIENT_OPTIONS, isPublicGroup, normalizeTargets, targetsLabel } from '@/composables/clientMatrix'
+import { INBOUND_PRESETS, isPresetActive, applyInboundPreset } from '@/composables/inboundPresets'
 import { useInboundCtx, writable } from './formContext'
 import InboundRealityFields from './InboundRealityFields.vue'
 import InboundTlsFields from './InboundTlsFields.vue'
@@ -17,6 +19,7 @@ import InboundProtoFields from './InboundProtoFields.vue'
 
 const {
   form,
+  editing,
   customAddress,
   listenOptions,
   listenFamily,
@@ -52,6 +55,19 @@ const toggleClient = (value) => {
 
 // 一键「公共组」：清空目标 = 三个客户端都发。
 const selectPublicGroup = () => { clientTargets.value = [] }
+
+// 模板（对齐 FLYX 的「模板」区）：点了只改协议/传输/安全层 + 预设给的传输默认值，
+// 端口 / tag / 证书 / 密钥都保留 —— 表单本身不重写，仍走原有的联动与校验。
+const applyPreset = (preset) => {
+  applyInboundPreset(form.value, preset)
+}
+
+// 哪张模板是「当前状态」：只有唯一命中时才高亮；协议/传输组合落在两张模板之间
+// （例如手改过传输）或没有任何模板覆盖时整排都不亮 —— 不然高亮会说谎。
+const currentPresetKey = computed(() => {
+  const matched = INBOUND_PRESETS.filter((p) => isPresetActive(form.value, p))
+  return matched.length === 1 ? matched[0].key : ''
+})
 </script>
 
 <template>
@@ -87,6 +103,26 @@ const selectPublicGroup = () => { clientTargets.value = [] }
 <p class="an-hint">
   当前：<strong>{{ targetsLabel(clientTargets) }}</strong>
 </p>
+
+<!-- 常用模板（仅新建时）：点一下自动填协议/传输/安全层，剩下的照常手填。
+     编辑已有入站不给模板 —— 免得一次误点把线上配置的协议层换掉。 -->
+<template v-if="!editing">
+  <div class="an-section-title"><span>常用模板</span></div>
+  <div class="an-presets">
+    <button
+      v-for="preset in INBOUND_PRESETS"
+      :key="preset.key"
+      type="button"
+      class="an-preset"
+      :class="{ 'an-preset--on': currentPresetKey === preset.key }"
+      :title="preset.description"
+      @click="applyPreset(preset)"
+    >
+      <span class="an-preset-label">{{ preset.label }}</span>
+      <span class="an-preset-desc">{{ preset.description }}</span>
+    </button>
+  </div>
+</template>
 
 <div class="an-grid">
   <label class="an-field">
