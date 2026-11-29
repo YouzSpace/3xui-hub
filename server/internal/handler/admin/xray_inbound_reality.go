@@ -199,9 +199,13 @@ func (d *NodeDomain) realitySettings(input map[string]any, publicKey string) *js
 	if v, present := input["show"]; present && inputBool(v) {
 		settings.put("show", true)
 	}
-	if v := strings.TrimSpace(nodeStringField(input, "min_client_ver")); v != "" {
-		settings.put("minClientVer", v)
+	// minClientVer 留空时落 1.0.0（= 不限制）。留空会让内核按 26.3.27 卡客户端，
+	// mihomo / sing-box 握手失败（issue #152）。
+	minClientVer := strings.TrimSpace(nodeStringField(input, "min_client_ver"))
+	if minClientVer == "" {
+		minClientVer = "1.0.0"
 	}
+	settings.put("minClientVer", minClientVer)
 	if v := strings.TrimSpace(nodeStringField(input, "max_client_ver")); v != "" {
 		settings.put("maxClientVer", v)
 	}

@@ -250,6 +250,12 @@ func ensureSchema(db *sql.DB) error {
 		{"orders", "pay_expires_at", "datetime DEFAULT NULL COMMENT '支付链接失效时刻（下单时按全局支付有效期算出）'"},
 		// 地区（#地区功能）：NULL = 该节点不属于任何地区，不做地区过滤（升级默认状态）。
 		{"nodes", "region_id", "bigint unsigned DEFAULT NULL COMMENT '所属地区 id，NULL=不参与地区过滤'"},
+		// 分发模式（分组分发）：inherit=跟随绑定（老数据默认，行为与升级前一致）/
+		// group=只发给绑定到本节点的用户 / full=全量下发。显式字段取代「按 region_id 判空」，
+		// 没归地区的老机器升级后仍走原来的绑定判定。
+		{"nodes", "dispatch_mode", "varchar(16) NOT NULL DEFAULT 'inherit'"},
+		// 分组严格模式（分组分发）：1=只输出该组机器 + 全量机器，未归组的机器不再漏入。
+		{"regions", "strict", "tinyint(1) NOT NULL DEFAULT 0"},
 		// 容量（#地区功能）：该节点能承载的用户数上限，NULL = 不限。
 		{"nodes", "capacity", "int DEFAULT NULL COMMENT '承载用户数上限，NULL=不限'"},
 		// 批次号（#地区功能-10）：同一次故障迁移 / 批量均衡产生的记录共用一个 batch_id，

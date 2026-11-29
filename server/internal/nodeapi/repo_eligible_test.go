@@ -15,9 +15,11 @@ import (
 
 // ───────────────────── 地区分片：节点下发按绑定过滤（实连 MySQL） ─────────────────────
 //
-// 只验证 eligibleUsers 的过滤语义，不碰 render()/订阅/对账：
-//   - 本节点在 user_nodes 里没有任何记录 → 全量（老部署升级后行为不变）
-//   - 本节点有绑定记录 → 只返回绑到本节点、且仍满足渲染判据的用户
+// 只验证 eligibleUsers 的过滤语义，不碰 render()/订阅/对账（按 nodes.dispatch_mode）：
+//   - full → 全量（不看绑定）
+//   - group → 只返回绑到本节点的用户
+//   - inherit（默认）→ 本节点没有任何绑定记录 → 全量（老部署升级后行为不变）；
+//     本节点有绑定记录 → 只返回绑到本节点的用户
 //   - plan_id 为空 / enabled=0 / traffic_disabled_at 非空的用户，绑定了也不返回
 //
 // 刻意不用 controlhub_test 做主战场（那里有真实业务数据会被断言干扰）；
@@ -176,11 +178,11 @@ func bindRegion02(t *testing.T, r *Repo, nodeID int64, userIDs ...int64) {
 }
 
 // eligibleIDs 跑一次 eligibleUsers 并把结果压成排序后的 id 列表。
-func eligibleIDs(t *testing.T, r *Repo, nodeID int64) []int64 {
+func eligibleIDs(t *testing.T, r *Repo, node Node) []int64 {
 	t.Helper()
-	users, err := r.eligibleUsers(context.Background(), nodeID)
+	users, err := r.eligibleUsers(context.Background(), node)
 	if err != nil {
-		t.Fatalf("eligibleUsers(node=%d) 出错: %v", nodeID, err)
+		t.Fatalf("eligibleUsers(node=%d) 出错: %v", node.ID, err)
 	}
 	ids := make([]int64, 0, len(users))
 	for _, u := range users {
@@ -189,6 +191,14 @@ func eligibleIDs(t *testing.T, r *Repo, nodeID int64) []int64 {
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	return ids
 }
+
+// nodeIn 构造一个 inherit（默认）节点：下发是否按绑定切片由「本节点有没有绑定」决定。
+func nodeIn(id int64) Node { return Node{ID: id} }
+
+// nodeMode 构造一个指定分发模式的节点。
+func nodeMode(id int64, mode string) Node { return Node{ID: id, DispatchMode: mode} }
+
+func int64p(v int64) *int64 { return &v }
 
 func assertIDs(t *testing.T, label string, got, want []int64) {
 	t.Helper()
@@ -207,15 +217,18 @@ func TestEligibleUsersRegionBinding(t *testing.T) {
 	seedRegion02Users(t, r)
 
 	const (
-		nodeUnbound    = 101 // 一条绑定都没有
-		nodeBound2     = 102 // 绑 u1、u2
-		nodeBoundMixed = 103 // 绑 u1 + 三个不合格用户
-		nodeA          = 104 // 绑 u3
-		nodeB          = 105 // 无绑定
+		nodeUnbound    = 101 // inherit：从未绑定
+		nodeBound2     = 102 // inherit：绑 u1、u2
+		nodeBoundMixed = 103 // inherit：绑 u1 + 三个不合格用户
+		nodeA          = 104 // inherit：绑 u3
+		nodeB          = 105 // inherit：但无绑定
+		nodeMovedOut   = 106 // full：曾绑过 u1（移出地区后已改为 full），旧绑定仍在
+		nodeGroupEmpty = 107 // group：无任何绑定
 	)
 	bindRegion02(t, r, nodeBound2, 1, 2)
 	bindRegion02(t, r, nodeBoundMixed, 1, 4, 5, 6)
 	bindRegion02(t, r, nodeA, 3)
+	bindRegion02(t, r, nodeMovedOut, 1) // 移出地区后旧绑定保留在库里
 
 	// 兜底：种子没进去的话后面的断言会"整齐地"全红/全绿，先把行数钉死。
 	var userCount, bindCount int
@@ -226,19 +239,19 @@ func TestEligibleUsersRegionBinding(t *testing.T) {
 		t.Fatalf("统计 user_nodes 失败: %v", err)
 	}
 	t.Logf("种子: users=%d user_nodes=%d", userCount, bindCount)
-	if userCount != 6 || bindCount != 7 {
-		t.Fatalf("种子数据不对：users=%d（期望 6）user_nodes=%d（期望 7）", userCount, bindCount)
+	if userCount != 6 || bindCount != 8 {
+		t.Fatalf("种子数据不对：users=%d（期望 6）user_nodes=%d（期望 8）", userCount, bindCount)
 	}
 
-	t.Run("节点无任何绑定记录=全量下发（老行为）", func(t *testing.T) {
-		assertIDs(t, "无绑定节点", eligibleIDs(t, r, nodeUnbound), []int64{1, 2, 3})
+	t.Run("inherit+无绑定=全量下发（老部署升级后行为不变）", func(t *testing.T) {
+		assertIDs(t, "inherit、从未绑定的节点", eligibleIDs(t, r, nodeIn(nodeUnbound)), []int64{1, 2, 3})
 	})
 
-	t.Run("节点有2条绑定=只返回这2人", func(t *testing.T) {
-		assertIDs(t, "绑 u1/u2 的节点", eligibleIDs(t, r, nodeBound2), []int64{1, 2})
+	t.Run("inherit+有绑定=只返回这些绑定用户", func(t *testing.T) {
+		assertIDs(t, "inherit、绑 u1/u2 的节点", eligibleIDs(t, r, nodeIn(nodeBound2)), []int64{1, 2})
 
 		// 顺带确认 RenderUser 的其余字段没被这次改动影响（u2 带 expired_at）。
-		users, err := r.eligibleUsers(context.Background(), nodeBound2)
+		users, err := r.eligibleUsers(context.Background(), nodeIn(nodeBound2))
 		if err != nil {
 			t.Fatalf("eligibleUsers 出错: %v", err)
 		}
@@ -257,11 +270,38 @@ func TestEligibleUsersRegionBinding(t *testing.T) {
 	})
 
 	t.Run("无套餐/禁用/流量禁用即使绑定也不返回", func(t *testing.T) {
-		assertIDs(t, "绑了 u1+u4+u5+u6 的节点", eligibleIDs(t, r, nodeBoundMixed), []int64{1})
+		assertIDs(t, "inherit、绑 u1+u4+u5+u6 的节点", eligibleIDs(t, r, nodeIn(nodeBoundMixed)), []int64{1})
 	})
 
-	t.Run("A有绑定只返回自己的_B无绑定返回全部", func(t *testing.T) {
-		assertIDs(t, "节点A（绑 u3）", eligibleIDs(t, r, nodeA), []int64{3})
-		assertIDs(t, "节点B（无绑定）", eligibleIDs(t, r, nodeB), []int64{1, 2, 3})
+	t.Run("A只返回自己的_B无绑定则全量", func(t *testing.T) {
+		assertIDs(t, "节点A（inherit，绑 u3）", eligibleIDs(t, r, nodeIn(nodeA)), []int64{3})
+		// 本节点一条绑定都没有 → 全量（老部署升级后行为不变）。
+		assertIDs(t, "节点B（inherit，无绑定）", eligibleIDs(t, r, nodeIn(nodeB)), []int64{1, 2, 3})
+	})
+
+	t.Run("full 即使有旧绑定也全量下发（不因旧绑定被切片）", func(t *testing.T) {
+		// 关键回归：这台节点库里有旧绑定(u1)，但 dispatch_mode=full → 必须全量。
+		assertIDs(t, "full、仍留旧绑定的节点", eligibleIDs(t, r, nodeMode(nodeMovedOut, "full")), []int64{1, 2, 3})
+
+		// 同时确认：切到 full 不会删除旧绑定（保留原则，以后回到 group 还能用）。
+		var still int
+		if err := r.DB.QueryRow("SELECT COUNT(*) FROM user_nodes WHERE node_id = ?", nodeMovedOut).Scan(&still); err != nil {
+			t.Fatalf("统计移出节点绑定失败: %v", err)
+		}
+		if still != 1 {
+			t.Fatalf("切到 full 不应删除旧绑定，期望仍 1 条，实际 %d", still)
+		}
+	})
+
+	t.Run("group 无绑定返回空", func(t *testing.T) {
+		assertIDs(t, "group、无任何绑定的节点", eligibleIDs(t, r, nodeMode(nodeGroupEmpty, "group")), []int64{})
+	})
+
+	t.Run("group 有绑定只返回绑定用户", func(t *testing.T) {
+		assertIDs(t, "group、绑 u1/u2 的节点", eligibleIDs(t, r, nodeMode(nodeBound2, "group")), []int64{1, 2})
+	})
+
+	t.Run("full 无绑定也全量", func(t *testing.T) {
+		assertIDs(t, "full、无绑定的节点", eligibleIDs(t, r, nodeMode(nodeGroupEmpty, "full")), []int64{1, 2, 3})
 	})
 }

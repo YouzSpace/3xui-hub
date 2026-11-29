@@ -120,7 +120,7 @@ func (h *Handler) Show(c *gin.Context) {
 		return
 	}
 
-	body, genErr := h.renderCached(ctx, token, user, format)
+	body, skipped, genErr := h.renderCached(ctx, token, user, format)
 	if genErr != nil {
 		if bizErr, ok := genErr.(*Error); ok {
 			h.text(c, "["+strconv.Itoa(bizErr.Code)+"] "+bizErr.Message, bizErr.Code, bizErr.Message)
@@ -159,6 +159,11 @@ func (h *Handler) Show(c *gin.Context) {
 	c.Header("Subscription-Userinfo", userinfo)
 	c.Header("X-CH-Code", "0")
 	c.Header("X-CH-Msg", "ok")
+	// X-CH-Skipped：本次渲染因客户端能力缺口被跳过的节点数（issue #152）。
+	// 0 时不加这个头 —— 正常情况下响应头与改动前逐字节一致。
+	if skipped > 0 {
+		c.Header("X-CH-Skipped", strconv.Itoa(skipped))
+	}
 	if title != "" {
 		c.Header("Content-Disposition", "attachment; filename*=UTF-8''"+rawurlencode(title))
 	}
@@ -219,12 +224,18 @@ func isFormatEnabled(format Format, cfg *siteConfigReader) bool {
 // GenerateForToken 是 handler 之外（例如测试/内部调用）复用的一条便捷路径：
 // 按 token 取用户并生成指定格式。走同一条缓存路径，同一 token+format 不会重复打面板。
 func (h *Handler) GenerateForToken(ctx context.Context, token string, format Format) (string, error) {
+	body, _, err := h.GenerateForTokenWithSkipped(ctx, token, format)
+	return body, err
+}
+
+// GenerateForTokenWithSkipped 同 GenerateForToken，额外返回被跳过的节点数。
+func (h *Handler) GenerateForTokenWithSkipped(ctx context.Context, token string, format Format) (string, int, error) {
 	user, err := h.Repo.UserByToken(ctx, token)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if user == nil {
-		return "", &Error{Message: "用户不存在", Code: 404}
+		return "", 0, &Error{Message: "用户不存在", Code: 404}
 	}
 	return h.renderCached(ctx, token, user, format)
 }
@@ -243,15 +254,19 @@ func (h *Handler) generate(ctx context.Context, user *User, format Format) (gene
 // 否则一次瞬时故障会把用户钉在错误页面上整整一个 TTL；
 // 残缺正文（有节点取数失败，见 generateOutcome.partial）同样不缓存 ——
 // 否则用户在整个 TTL 内反复拿到少节点的订阅，重试也不会恢复（issue #141）。
-func (h *Handler) renderCached(ctx context.Context, token string, user *User, format Format) (string, error) {
+//
+// 第二个返回值是本次渲染被跳过的节点数（X-CH-Skipped），与正文一起缓存，
+// 命中缓存时也不会丢。
+func (h *Handler) renderCached(ctx context.Context, token string, user *User, format Format) (string, int, error) {
 	if h.cache == nil {
 		out, err := h.generate(ctx, user, format)
-		return out.body, err
+		return out.body, out.skipped.sum(), err
 	}
-	return h.cache.load(cacheKey(token, format), func() (string, bool, error) {
+	item, err := h.cache.load(cacheKey(token, format), func() (cacheResult, bool, error) {
 		out, err := h.generate(ctx, user, format)
-		return out.body, !out.partial, err
+		return cacheResult{body: out.body, skipped: out.skipped.sum()}, !out.partial, err
 	})
+	return item.body, item.skipped, err
 }
 
 // cacheKey 是渲染结果缓存的键：**必须**同时含 token 与 format。
@@ -390,17 +405,24 @@ type renderCache struct {
 	flight map[string]*cacheFlight
 }
 
+// cacheResult 是一次生成的正文 + 随正文一起缓存的元数据。
+type cacheResult struct {
+	body    string
+	skipped int
+}
+
 // cacheItem 是一条缓存记录。
 type cacheItem struct {
 	body      string
+	skipped   int
 	expiresAt time.Time
 }
 
-// cacheFlight 是一次在途生成：等待方在 done 关闭后读 body/err。
+// cacheFlight 是一次在途生成：等待方在 done 关闭后读 result/err。
 type cacheFlight struct {
-	done chan struct{}
-	body string
-	err  error
+	done   chan struct{}
+	result cacheResult
+	err    error
 }
 
 // cacheMaxEntries 是缓存条目上限（token × format 的组合远小于它）。
@@ -426,10 +448,10 @@ func newRenderCache(ttlSeconds int64, now func() time.Time) *renderCache {
 //
 // gen 的第二个返回值 cacheable=false 表示这次结果不能进缓存（例如正文残缺：
 // 有节点取数失败），此时照样返回正文给本次请求，但不落缓存 —— 下一次请求必须重新取。
-func (c *renderCache) load(key string, gen func() (string, bool, error)) (string, error) {
+func (c *renderCache) load(key string, gen func() (cacheResult, bool, error)) (cacheResult, error) {
 	if c == nil || c.ttl <= 0 {
-		body, _, err := gen()
-		return body, err
+		res, _, err := gen()
+		return res, err
 	}
 
 	now := c.now()
@@ -437,36 +459,36 @@ func (c *renderCache) load(key string, gen func() (string, bool, error)) (string
 	if item, ok := c.items[key]; ok {
 		if now.Before(item.expiresAt) {
 			c.mu.Unlock()
-			return item.body, nil
+			return cacheResult{body: item.body, skipped: item.skipped}, nil
 		}
 		delete(c.items, key)
 	}
 	if f, ok := c.flight[key]; ok {
 		c.mu.Unlock()
 		<-f.done
-		return f.body, f.err
+		return f.result, f.err
 	}
 	f := &cacheFlight{done: make(chan struct{})}
 	c.flight[key] = f
 	c.mu.Unlock()
 
-	body, cacheable, err := gen()
+	res, cacheable, err := gen()
 
 	c.mu.Lock()
-	f.body, f.err = body, err
+	f.result, f.err = res, err
 	delete(c.flight, key)
 	// 只有「成功且完整」的结果才落缓存：错误、残缺正文都不写。
 	if err == nil && cacheable {
-		c.storeLocked(key, body, c.now())
+		c.storeLocked(key, res, c.now())
 	}
 	c.mu.Unlock()
 	close(f.done)
 
-	return body, err
+	return res, err
 }
 
 // storeLocked 写入一条记录，条目过多时先清过期、再按最早到期淘汰。
-func (c *renderCache) storeLocked(key, body string, now time.Time) {
+func (c *renderCache) storeLocked(key string, res cacheResult, now time.Time) {
 	if len(c.items) >= cacheMaxEntries {
 		for k, item := range c.items {
 			if !now.Before(item.expiresAt) {
@@ -487,7 +509,7 @@ func (c *renderCache) storeLocked(key, body string, now time.Time) {
 			delete(c.items, oldestKey)
 		}
 	}
-	c.items[key] = cacheItem{body: body, expiresAt: now.Add(c.ttl)}
+	c.items[key] = cacheItem{body: res.body, skipped: res.skipped, expiresAt: now.Add(c.ttl)}
 }
 
 // envInt64 读非负整数环境变量；缺省/非法/负数一律回落默认值（0 是合法值，表示关闭）。

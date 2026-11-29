@@ -4,6 +4,8 @@ import (
 	"encoding/base64"
 	"strings"
 	"unicode/utf8"
+
+	"controlhub-server/internal/clientmatrix"
 )
 
 // 逐条复刻 SubscriptionService.php 的解析段：
@@ -451,6 +453,12 @@ func applyClashTlsAndNetwork(proxy *phpMap, params map[string]string, server str
 				if sid, hasSid := params["sid"]; hasSid {
 					reality.set("short-id", sid)
 				}
+				// X25519MLKEM768（issue #152）：mihomo 默认关，必须由订阅显式开启。
+				// 只在链接带这个参数时输出 —— 该参数由 XrayInboundURI 按服务端内核版本
+				// （≥ 26.9.8）决定是否生成，老内核的链接里没有它，这里也就不会写。
+				if mlkem, hasMlkem := params["support-x25519mlkem768"]; hasMlkem && phpTruthy(mlkem) {
+					reality.set("support-x25519mlkem768", true)
+				}
 				proxy.set("reality-opts", reality)
 			}
 		}
@@ -470,7 +478,9 @@ func mapOr(m map[string]string, key, def string) string {
 }
 
 // parseLinkToClashProxy 对应 parseLinkToClashProxy()：解析失败/不支持返回 nil（跳过该节点）。
-func (s *Service) parseLinkToClashProxy(link string, regionCounters map[string]int, cfg *siteConfigReader) phpMap {
+//
+// skipped（可空）记录「mihomo 能力缺口导致跳过」的节点，供响应头与日志留痕（issue #152）。
+func (s *Service) parseLinkToClashProxy(link string, regionCounters map[string]int, cfg *siteConfigReader, skipped *skipStats) phpMap {
 	parsed, ok := parseLink(link)
 	if !ok {
 		return nil
@@ -488,11 +498,14 @@ func (s *Service) parseLinkToClashProxy(link string, regionCounters map[string]i
 
 	// mihomo 的传输支持分协议：xhttp 只有 vless 支持，trojan 只有 tcp/ws/grpc（没有 HTTP 伪装）。
 	// 不支持的组合写进 YAML 会让 mihomo 整份配置加载失败（比丢一个节点严重），所以跳过该节点。
+	// 客户端兼容性统一走 clientmatrix：判断集中一处，跳过原因直接进统计。
 	network := mapOr(parsed.Params, "type", "tcp")
-	if network == "xhttp" && parsed.Protocol != "vless" {
-		return nil
-	}
-	if parsed.Protocol == "trojan" && network == "tcp" && strings.EqualFold(parsed.Params["headerType"], "http") {
+	if v := clientmatrix.Supports(clientmatrix.Clash, clientmatrix.Node{
+		Protocol:   parsed.Protocol,
+		Transport:  network,
+		HeaderType: parsed.Params["headerType"],
+	}); !v.Supported {
+		skipped.add(v.Reason)
 		return nil
 	}
 
@@ -621,6 +634,12 @@ func (s *Service) parseLinkToClashProxy(link string, regionCounters map[string]i
 				if sid, hasSid := parsed.Params["sid"]; hasSid {
 					reality.set("short-id", sid)
 				}
+				// X25519MLKEM768（issue #152）：mihomo 默认关，必须由订阅显式开启。
+				// 只在链接带这个参数时输出 —— 它由 XrayInboundURI 按服务端内核版本
+				// （≥ 26.9.8）决定是否生成；老内核的链接里没有，这里也就不写。
+				if mlkem, hasMlkem := parsed.Params["support-x25519mlkem768"]; hasMlkem && phpTruthy(mlkem) {
+					reality.set("support-x25519mlkem768", true)
+				}
 				proxy.set("reality-opts", reality)
 			}
 		}
@@ -641,7 +660,9 @@ func fallbackName(parsed *parsedLink) string {
 }
 
 // parseLinkToSingboxOutbound 对应 parseLinkToSingboxOutbound()。
-func (s *Service) parseLinkToSingboxOutbound(link string, regionCounters map[string]int, cfg *siteConfigReader) phpMap {
+//
+// skipped（可空）记录「sing-box 能力缺口导致跳过」的节点，供响应头与日志留痕（issue #152）。
+func (s *Service) parseLinkToSingboxOutbound(link string, regionCounters map[string]int, cfg *siteConfigReader, skipped *skipStats) phpMap {
 	parsed, ok := parseLink(link)
 	if !ok {
 		return nil
@@ -779,17 +800,17 @@ func (s *Service) parseLinkToSingboxOutbound(link string, regionCounters map[str
 	// 传输协议
 	// Xray 的「TCP + HTTP 伪装」在 sing-box 里没有忠实对应（它的 http transport 在 TLS 下是
 	// HTTP/2、且请求方法/头语义不同），映射过去只会得到一条连不上的节点 —— 直接跳过。
-	if mapOr(parsed.Params, "type", "tcp") == "tcp" && strings.EqualFold(parsed.Params["headerType"], "http") {
+	// 客户端兼容性统一走 clientmatrix：判断集中一处，跳过原因直接进统计。
+	network := mapOr(parsed.Params, "type", "tcp")
+	if v := clientmatrix.Supports(clientmatrix.SingBox, clientmatrix.Node{
+		Protocol:   parsed.Protocol,
+		Transport:  network,
+		HeaderType: parsed.Params["headerType"],
+	}); !v.Supported {
+		skipped.add(v.Reason)
 		return nil
 	}
-	network := mapOr(parsed.Params, "type", "tcp")
 	if network != "" && network != "tcp" && network != "none" {
-		// sing-box 1.14.1 不支持 xhttp 等传输：跳过该节点
-		switch network {
-		case "ws", "grpc", "httpupgrade":
-		default:
-			return nil
-		}
 		transport := obj("type", network)
 		if network == "grpc" {
 			// sing-box 的 grpc transport 字段是 service_name（缺省空串会连到错误的 service）。

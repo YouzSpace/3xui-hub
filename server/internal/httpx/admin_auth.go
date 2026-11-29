@@ -49,7 +49,16 @@ type AdminIdentity struct {
 // Set-Cookie: Max-Age=7200 对齐；HttpOnly + SameSite=Lax 与 PHP 的默认一致。
 func (a *App) SetAdminSession(c *gin.Context, adminID uint64) string {
 	id := NewSessionID()
-	a.session.Set(id, adminID)
+	now := time.Now()
+	// 记下首次登录的 IP/UA（安全审计 6.5）：后续请求用它判断「是不是同一台设备」。
+	// UA 完全变化 → 强制重新登录；IP 变化只记日志（手机漫游很常见）。
+	a.session.Set(id, SessionEntry{
+		AdminID:   adminID,
+		IP:        c.ClientIP(),
+		UA:        c.Request.UserAgent(),
+		CreatedAt: now,
+		LastSeen:  now,
+	})
 
 	maxAge := 120 * 60
 	if a.Cfg != nil && a.Cfg.Session.Lifetime > 0 {
@@ -101,12 +110,45 @@ func (a *App) AdminAuth(logf func(string, ...any)) gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		adminID, ok := a.session.Get(id)
+		entry, ok := a.session.Get(id)
 		if !ok {
 			adminFail(c, "未登录", 401)
 			c.Abort()
 			return
 		}
+		adminID := entry.AdminID
+		now := time.Now()
+
+		// 会话硬过期（安全审计 6.5）：内存 session 原先永不过期，只能等进程重启。
+		if a.Cfg != nil && a.Cfg.Session.Lifetime > 0 && now.Sub(entry.CreatedAt) > a.Cfg.Session.Lifetime {
+			a.session.Del(id)
+			logf("管理端会话已过期: admin=%d session=%s", adminID, shortSessionID(id))
+			adminFail(c, "登录状态已过期，请重新登录", 401)
+			c.Abort()
+			return
+		}
+
+		// UA 完全变化 = 换了客户端（安全审计 6.5）：拒绝并要求重新登录。
+		// 报告实测：token 被偷后可从任意设备无痕复用，服务端完全看不出来。
+		if entry.UA != "" {
+			if ua := c.Request.UserAgent(); ua != entry.UA {
+				a.session.Del(id)
+				logf("管理端会话 UA 变化，已强制下线: admin=%d session=%s ip=%s",
+					adminID, shortSessionID(id), c.ClientIP())
+				adminFail(c, "登录状态已失效，请重新登录", 401)
+				c.Abort()
+				return
+			}
+		}
+		// IP 变化只记日志，不拒 —— 手机漫游 / 多出口切换太常见，拒了会天天掉线。
+		// 要强制绑死 IP 的部署可以看这条日志或加 env 开关。
+		if entry.IP != "" {
+			if ip := c.ClientIP(); ip != entry.IP {
+				logf("管理端会话 IP 变化（放行）: admin=%d session=%s %s → %s",
+					adminID, shortSessionID(id), entry.IP, ip)
+			}
+		}
+		a.session.Touch(id, now)
 
 		var (
 			username string
@@ -142,13 +184,32 @@ func AdminFromContext(c *gin.Context) *AdminIdentity {
 	return nil
 }
 
+// StatusForCode 把业务 code 映射成真实 HTTP status（安全审计 6.1）。
+//
+// 为什么必须给真实状态码：nginx 日志里「读到数据」和「未登录被拒」原先都是 200，
+// 入侵检测、限流、WAF 的按状态码匹配全部失效。body 仍保留 code 供前端判断 ——
+// 前端拦截器把 HTTP status 与 body.code 归一成同一个 err.code 字段，前端零改动。
+//
+// 只映射 HTTP 语义的业务码；业务自定义码（如 1001）保持 200，那些是「提示」不是
+// 「协议层失败」，改成非 2xx 会让浏览器/代理/前端重试逻辑误判。
+func StatusForCode(code int) int {
+	switch code {
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
+		http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity,
+		http.StatusTooManyRequests, http.StatusInternalServerError,
+		http.StatusBadGateway, http.StatusServiceUnavailable:
+		return code
+	}
+	return http.StatusOK
+}
+
 // adminFail 输出 PHP json_encode 口径的失败体。
 //
 // 为什么不用本包的 Error()：httpx.Error 走 gin.H + encoding/json（中文原样输出、
 // 转义 <>&），而 PHP 输出 \uXXXX、不转义 <>&。管理端要能跟 PHP 逐字节对拍，
 // 所以这里复用最小编码器（只覆盖 status 里用到的类型）。
 func adminFail(c *gin.Context, msg string, code int) {
-	c.Data(http.StatusOK, "application/json; charset=utf-8",
+	c.Data(StatusForCode(code), "application/json; charset=utf-8",
 		adminPHPEncode(map[string]any{"code": code, "msg": msg, "data": nil},
 			[]string{"code", "msg", "data"}))
 }
@@ -237,4 +298,15 @@ func adminHex(b byte) byte {
 		return '0' + b
 	}
 	return 'a' + b - 10
+}
+
+// shortSessionID 截断 session id 用于日志。
+//
+// 完整 session id 本身就是会话凭据 —— 落进日志等于把凭据写进可被读走的文件，
+// 所以日志里只用前 8 位做关联。
+func shortSessionID(id string) string {
+	if len(id) <= 8 {
+		return id
+	}
+	return id[:8] + ".."
 }

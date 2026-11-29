@@ -1,6 +1,7 @@
 package main
 
-// 建号派发范围（#地区功能 05）：只在用户绑定的节点上建号，无绑定保持全量。
+// 建号派发范围（#地区功能 05，按 nodes.dispatch_mode）：
+// full 节点永远派；group 节点只在用户绑定时派；inherit 节点该用户无绑定→全量、有绑定→只派绑定节点。
 //
 // 三条用例实连本机 MySQL，各自在独立库 ch_region05_* 里造数据，跑完 DROP，互不影响。
 // 断言只看「派发了几个 job、派到哪个节点」—— handleProvisionClient 不在本任务范围内，
@@ -88,6 +89,7 @@ func newRegion05Schema(t *testing.T, schema string) *sql.DB {
 			id bigint unsigned NOT NULL AUTO_INCREMENT,
 			name varchar(255) NOT NULL DEFAULT '',
 			enabled tinyint(1) NOT NULL DEFAULT 1,
+			dispatch_mode varchar(16) NOT NULL DEFAULT 'inherit',
 			PRIMARY KEY (id)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 		`CREATE TABLE user_nodes (

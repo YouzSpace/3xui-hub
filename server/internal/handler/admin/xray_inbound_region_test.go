@@ -64,6 +64,7 @@ var region31DDL = []string{
 		status varchar(16) NOT NULL DEFAULT 'online',
 		latency int NOT NULL DEFAULT 0,
 		region_id bigint unsigned DEFAULT NULL,
+		dispatch_mode varchar(16) NOT NULL DEFAULT 'inherit',
 		capacity int DEFAULT NULL,
 		cpu decimal(5,2) DEFAULT NULL,
 		mem decimal(5,2) DEFAULT NULL,
@@ -83,6 +84,7 @@ var region31DDL = []string{
 		sort int NOT NULL DEFAULT 0,
 		created_at timestamp NULL DEFAULT NULL,
 		updated_at timestamp NULL DEFAULT NULL,
+		strict tinyint(1) NOT NULL DEFAULT 0,
 		PRIMARY KEY (id),
 		UNIQUE KEY regions_name_unique (name)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
@@ -90,6 +92,7 @@ var region31DDL = []string{
 		id bigint unsigned NOT NULL AUTO_INCREMENT,
 		node_id bigint unsigned NOT NULL,
 		region_id bigint unsigned DEFAULT NULL,
+		dispatch_mode varchar(16) NOT NULL DEFAULT 'inherit',
 		tag varchar(64) NOT NULL,
 		remark varchar(128) DEFAULT NULL,
 		protocol varchar(32) NOT NULL,
