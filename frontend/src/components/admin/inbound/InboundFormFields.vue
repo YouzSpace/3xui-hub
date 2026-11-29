@@ -8,7 +8,7 @@
  */
 import Input from '@/components/ui/Input.vue'
 import Select from '@/components/ui/Select.vue'
-import { protocolOptions } from '@/composables/inboundFormModel'
+import { CLIENT_OPTIONS, isPublicGroup, normalizeTargets, targetsLabel } from '@/composables/clientMatrix'
 import { useInboundCtx, writable } from './formContext'
 import InboundRealityFields from './InboundRealityFields.vue'
 import InboundTlsFields from './InboundTlsFields.vue'
@@ -28,6 +28,12 @@ const {
   isWs,
   isXhttp,
   isHttpupgrade,
+  clientTargets,
+  clientTargetsHint,
+  realityWarning,
+  showSecuritySelect,
+  securityFixedNote,
+  protocolOptionsFiltered,
 } = useInboundCtx()
 
 const listenFamilyModel = writable(listenFamily)
@@ -36,30 +42,76 @@ const tcpHeaderOptions = [
   { label: '无', value: 'none' },
   { label: 'HTTP 伪装', value: 'http' },
 ]
+
+// 客户端 chip：点一下加入 / 移出目标集合。全部取消 = 公共组（三家都发）。
+const toggleClient = (value) => {
+  const cur = normalizeTargets(clientTargets.value)
+  const next = cur.includes(value) ? cur.filter((v) => v !== value) : [...cur, value]
+  clientTargets.value = next
+}
+
+// 一键「公共组」：清空目标 = 三个客户端都发。
+const selectPublicGroup = () => { clientTargets.value = [] }
 </script>
 
 <template>
   <div class="ch-form">
+<!-- 下发客户端（issue #152）：表单第一段，必须先于协议。
+     选完之后协议/传输下拉按交集收窄，非法组合从源头选不出来。 -->
+<div class="an-section-title"><span>下发客户端</span></div>
+<p class="an-hint">
+  先选这条入站发给哪些客户端，再在下面挑协议 —— 协议与传输的可选项会自动收窄到所选客户端都支持的组合。
+  一个都不选 = <strong>公共组</strong>（三个客户端都发，与老数据行为一致）。
+</p>
+<div class="an-client-chips">
+  <button
+    type="button"
+    class="an-client-chip"
+    :class="{ 'an-client-chip--on': isPublicGroup(clientTargets) }"
+    @click="selectPublicGroup"
+  >
+    公共组（三家都发）
+  </button>
+  <button
+    v-for="opt in CLIENT_OPTIONS"
+    :key="opt.value"
+    type="button"
+    class="an-client-chip"
+    :class="{ 'an-client-chip--on': clientTargets.includes(opt.value) }"
+    @click="toggleClient(opt.value)"
+  >
+    {{ opt.label }}
+  </button>
+</div>
+<p v-if="clientTargetsHint" class="an-hint an-hint--warn">{{ clientTargetsHint }}</p>
+<p class="an-hint">
+  当前：<strong>{{ targetsLabel(clientTargets) }}</strong>
+</p>
+
 <div class="an-grid">
   <label class="an-field">
     <span>协议</span>
-    <Select v-model="form.protocol" :options="protocolOptions" />
+    <Select v-model="form.protocol" :options="protocolOptionsFiltered" />
   </label>
   <label class="an-field">
     <span>端口</span>
     <Input v-model.number="form.port" type="number" placeholder="443" />
   </label>
 </div>
-<div v-if="!hideTransport || !hideSecurity" class="an-grid">
+<div v-if="!hideTransport || showSecuritySelect" class="an-grid">
   <label v-if="!hideTransport" class="an-field">
     <span>传输</span>
     <Select v-model="form.network" :options="networkOptions" />
   </label>
-  <label v-if="!hideSecurity" class="an-field">
+  <!-- 安全层只在「真的有得选」时出现：SS / HY2 / WG 的安全层是固定的，
+       给一个只有一项的下拉是噪声，还容易让人以为可以改。 -->
+  <label v-if="showSecuritySelect" class="an-field">
     <span>安全层</span>
-    <Select v-model="form.security" :options="securityOptions" :disabled="isSs" />
+    <Select v-model="form.security" :options="securityOptions" />
   </label>
 </div>
+<p v-if="securityFixedNote" class="an-hint">{{ securityFixedNote }}</p>
+<p v-if="realityWarning" class="an-hint an-hint--warn">{{ realityWarning }}</p>
 <label class="an-field">
   <span>地址族（入站绑定的协议栈）</span>
   <Select v-model="listenFamily" :options="listenOptions" />

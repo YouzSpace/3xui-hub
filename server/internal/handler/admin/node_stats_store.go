@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"controlhub-server/internal/clientmatrix"
 	"controlhub-server/internal/crypto"
 )
 
@@ -121,16 +122,17 @@ func (s *nodeSQLStore) UserIDsWithPlanByProtocols(ctx context.Context, protocols
 
 // ---- xray 入站 ----
 
-const xrayInboundColumns = `id, node_id, region_id, tag, remark, protocol, port, listen, client_host, settings, stream_settings,
+const xrayInboundColumns = `id, node_id, region_id, client_targets, tag, remark, protocol, port, listen, client_host, settings, stream_settings,
 	sniffing, reality_private_key, salamander_password, enabled, sort, created_at, updated_at`
 
 func (s *nodeSQLStore) scanXrayInbound(row interface{ Scan(...any) error }) (*XrayInboundRecord, error) {
 	var ib XrayInboundRecord
 	var remark, clientHost, settings, stream, sniffing, privateKey, salamander sql.NullString
+	var clientTargets sql.NullString
 	var regionID sql.NullInt64
 	var enabled int
 	var createdAt, updatedAt sql.NullTime
-	if err := row.Scan(&ib.ID, &ib.NodeID, &regionID, &ib.Tag, &remark, &ib.Protocol, &ib.Port, &ib.Listen,
+	if err := row.Scan(&ib.ID, &ib.NodeID, &regionID, &clientTargets, &ib.Tag, &remark, &ib.Protocol, &ib.Port, &ib.Listen,
 		&clientHost, &settings, &stream, &sniffing, &privateKey, &salamander, &enabled, &ib.Sort, &createdAt, &updatedAt); err != nil {
 		return nil, err
 	}
@@ -138,6 +140,7 @@ func (s *nodeSQLStore) scanXrayInbound(row interface{ Scan(...any) error }) (*Xr
 		v := uint64(regionID.Int64)
 		ib.RegionID = &v
 	}
+	ib.ClientTargets = decodeClientTargets(clientTargets.String)
 	ib.Remark = nullStrPtr(remark)
 	ib.ClientHost = nullStrPtr(clientHost)
 	ib.Settings = rawBytesOf(settings)
@@ -459,10 +462,10 @@ func (s *nodeSQLStore) CreateXrayInbound(ctx context.Context, in XrayInboundInpu
 	}
 
 	res, err := s.db.ExecContext(ctx,
-		"INSERT INTO xray_inbounds (node_id, region_id, tag, remark, protocol, port, listen, client_host, settings, stream_settings, "+
+		"INSERT INTO xray_inbounds (node_id, region_id, client_targets, tag, remark, protocol, port, listen, client_host, settings, stream_settings, "+
 			"sniffing, reality_private_key, salamander_password, enabled, sort, created_at, updated_at) "+
-			"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		in.NodeID, nullableUint(in.RegionID), in.Tag, nullStrValue(in.Remark), in.Protocol, in.Port, in.Listen,
+			"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		in.NodeID, nullableUint(in.RegionID), encodeClientTargets(in.ClientTargets), in.Tag, nullStrValue(in.Remark), in.Protocol, in.Port, in.Listen,
 		nullStrValue(in.ClientHost),
 		jsonTextValue(in.Settings), jsonTextValue(in.StreamSettings), jsonTextValue(in.Sniffing),
 		nullStrValue(encryptedKey), nullStrValue(encryptedSalamander), enabled, sortVal, now, now)
@@ -504,6 +507,11 @@ func (s *nodeSQLStore) UpdateXrayInbound(ctx context.Context, id uint64, in Xray
 		sets = append(sets, "region_id = ?")
 		args = append(args, nullableUint(in.RegionID))
 	}
+	// 下发客户端（issue #152）：没带字段 = 保持原值；带了空数组 = 公共组（清空限制）。
+	if in.ClientTargetsSet {
+		sets = append(sets, "client_targets = ?")
+		args = append(args, encodeClientTargets(in.ClientTargets))
+	}
 	if in.Enabled != nil {
 		sets = append(sets, "enabled = ?")
 		args = append(args, boolToInt(*in.Enabled))
@@ -536,4 +544,34 @@ func jsonTextValue(raw []byte) any {
 		return nil
 	}
 	return string(raw)
+}
+
+// encodeClientTargets 把下发客户端列表转成列值（issue #152）。
+//
+// 归一化后为空 = 公共组 → 存 NULL（不存 '[]'）：库里只有一种「不限制」的写法，
+// 订阅侧只需判空，面板回显也不用处理两种空值。
+func encodeClientTargets(targets []string) any {
+	normalized := clientmatrix.Normalize(targets)
+	if len(normalized) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(normalized)
+	if err != nil {
+		return nil
+	}
+	return string(raw)
+}
+
+// decodeClientTargets 读列值 → 下发客户端列表（坏 JSON / 空 → nil = 公共组）。
+//
+// 解析失败按「不限制」处理而不是「一个都不发」：一条列值写坏不该让入站从所有订阅里消失。
+func decodeClientTargets(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var list []string
+	if err := json.Unmarshal([]byte(raw), &list); err != nil {
+		return nil
+	}
+	return clientmatrix.Normalize(list)
 }
