@@ -43,8 +43,8 @@ func RegionStrict(ctx context.Context, db *sql.DB, ids []int64) (bool, error) {
 // Allowed 返回该用户当前套餐允许的地区 id 列表，以及这些地区里是否开了严格模式。
 //
 // restricted=false 表示不限地区，调用方应当原样使用升级前的查询 —— 一个条件都不加。
-// strict=true 表示「套餐绑定的地区中至少有一个开了严格模式」：此时禁止未归组的节点
-// （region_id IS NULL 且 dispatch_mode=inherit）漏进订阅，只放行组内节点 + 显式全量节点。
+// strict=true 表示「套餐绑定的地区中至少有一个开了严格模式」：此时只发组内节点 ——
+// 未归组的（region_id IS NULL）不发，显式 full 的也不发。
 func Allowed(ctx context.Context, db *sql.DB, userID uint64) (ids []int64, restricted bool, strict bool, err error) {
 	var raw sql.NullString
 	err = db.QueryRowContext(ctx, `
@@ -95,7 +95,7 @@ func Parse(raw sql.NullString) ([]int64, bool) {
 // NodeFilter 给「节点查询」追加套餐分组过滤（nodes 的表别名必须叫 n）：
 //
 //	非严格：AND (n.region_id IS NULL OR n.region_id IN (?, ...))
-//	严格：  AND (n.dispatch_mode = 'full' OR n.region_id IN (?, ...))
+//	严格：  AND (n.region_id IN (?, ...))
 //
 // 非严格时 n.region_id IS NULL 这条兼容分支必须留：没归组的老节点不受套餐分组限制，
 // 否则一升级、老用户给老套餐一设分组，他们订阅里就突然少了节点。
