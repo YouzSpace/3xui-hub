@@ -55,8 +55,13 @@ type RegionNode struct {
 	Status     string
 	Capacity   *int64 // NULL = 不限
 	// RegionID 是节点当前归属；NULL = 未归属（全量下发）。前端「设置归属」弹窗回填当前地区用。
-	RegionID   *uint64
-	BoundUsers int64
+	RegionID *uint64
+	// DispatchMode 是节点分发模式（inherit / group / full）。
+	//
+	// 必须返回给前端：Regions.vue 的「设置」弹窗用它回填初值，缺了会永远显示「跟随」，
+	// 用户只改容量点保存就把节点的 group/full 重置成 inherit（前后端联动 bug）。
+	DispatchMode string
+	BoundUsers   int64
 	// Inbounds 是挂在节点上的入站及其归属（#入站级分组），只读展示。
 	// 节点列表页的表格不展开它，前端在「地区节点」接口的返回里按需展示。
 	Inbounds []RegionInbound

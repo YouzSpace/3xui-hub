@@ -214,8 +214,11 @@ type region09Node struct {
 	Status     string   `json:"status"`
 	Capacity   *int64   `json:"capacity"`
 	RegionID   *uint64  `json:"region_id"`
-	BoundUsers int64    `json:"bound_users"`
-	AgreeRatio *float64 `json:"agree_ratio"`
+	// DispatchMode 必须出现在接口返回里：前端「设置归属」弹窗靠它回填初值，
+	// 缺了会永远显示「跟随」，用户只改容量就把 group/full 重置成 inherit。
+	DispatchMode string   `json:"dispatch_mode"`
+	BoundUsers   int64    `json:"bound_users"`
+	AgreeRatio   *float64 `json:"agree_ratio"`
 }
 
 // region09DecodeNodes 解出 data.nodes。
@@ -457,6 +460,11 @@ func TestRegion09NodeRegionAndCapacity(t *testing.T) {
 	nodes = region09DecodeNodes(t, region09Call(t, engine, http.MethodGet, "/admin-api/regions/1/nodes", "").Data)
 	if nodes[0].Capacity != nil || nodes[0].AgreeRatio != nil {
 		t.Fatalf("容量置 null 后应输出 null，实际 capacity=%v ratio=%v", nodes[0].Capacity, nodes[0].AgreeRatio)
+	}
+	// 接口必须回 dispatch_mode：前端「设置」弹窗靠它回填初值。缺了这个字段，
+	// 弹窗永远显示「跟随」，用户只改容量就会把 group/full 重置成 inherit。
+	if nodes[0].DispatchMode != "group" {
+		t.Fatalf("归入地区后接口应回 dispatch_mode=group，实际 %q", nodes[0].DispatchMode)
 	}
 
 	// region_id=null → 移出地区，列表里该地区节点清零
