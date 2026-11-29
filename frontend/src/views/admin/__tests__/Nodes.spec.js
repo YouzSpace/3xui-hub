@@ -62,7 +62,9 @@ afterEach(() => {
   mounted.length = 0
 })
 
-const mountPage = async () => {
+// 这些用例守的是表格视图的列与行内角标，所以先把视图钉在 table。
+const mountPage = async (view = 'table') => {
+  localStorage.setItem('admin_servers_view', view)
   const wrapper = mount(Nodes, { attachTo: document.body })
   mounted.push(wrapper)
   await flushPromises()
