@@ -78,6 +78,8 @@ func (h *AdminAuthRoutes) queryAdminByUsername(ctx context.Context, username str
 // RegisterLogin 挂 POST /admin-api/login（无需 AdminAuth 中间件）。
 func (h *AdminAuthRoutes) RegisterLogin(r gin.IRouter) {
 	r.POST("/admin-api/login", h.Login)
+	// 登录页要知道要不要渲染人机验证，这个接口必须免鉴权
+	r.GET("/admin-api/login-config", h.LoginConfig)
 }
 
 // RegisterAuthed 挂需要 session 的认证路由（在 admin-api 分组内）。
@@ -97,6 +99,8 @@ func (h *AdminAuthRoutes) Login(c *gin.Context) {
 		Username string `json:"username"`
 		Password string `json:"password"`
 		OTP      string `json:"otp"`
+		// TurnstileToken 是人机验证 widget 给的 token；未启用该功能时前端不会传。
+		TurnstileToken string `json:"turnstile_token"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		h.fail(c, "参数错误", 400)
@@ -113,6 +117,13 @@ func (h *AdminAuthRoutes) Login(c *gin.Context) {
 	}
 	// 每次放行的登录尝试都计入 IP 的分钟窗口（成功失败都算，见 recordAttempt）。
 	h.auth.recordAttempt(ip)
+
+	// 人机验证：放在查库之前，没过就不碰凭据（省一次 bcrypt，也不给爆破方任何信号）。
+	// 未启用时 turnstileGate 直接返回 true，老部署行为不变。
+	if !h.turnstileGate(c, body.TurnstileToken) {
+		h.loginFailure(c, ip, body.Username, "请先完成人机验证")
+		return
+	}
 
 	creds, err := h.lookupAdmin(c.Request.Context(), body.Username)
 	if err != nil {
