@@ -17,7 +17,8 @@
   flex-direction: column;
   position: sticky;
   top: 0;
-  height: 100vh;
+  /* dvh 而不是 vh：手机地址栏伸缩时 100vh 会超出可视区，侧栏底部（主题/折叠）被裁掉 */
+  height: 100dvh;
   transition: width 300ms var(--ease-out);
   overflow: hidden;
 }
