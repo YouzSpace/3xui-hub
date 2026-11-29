@@ -80,6 +80,80 @@
   align-items: center;
   justify-content: space-between;
   margin-bottom: var(--space-4);
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+/* ===== 服务器页：搜索 / 筛选 / 排序 + 新列表列 ===== */
+
+.an-search {
+  width: 220px;
+}
+.an-filter {
+  width: 130px;
+}
+@media (max-width: 767px) {
+  .an-search,
+  .an-filter {
+    width: 100%;
+  }
+}
+
+/* 整行可点开详情 */
+.an-table-wrap :deep(tbody tr[data-test='server-row']) {
+  cursor: pointer;
+}
+.an-table-wrap :deep(tbody tr[data-test='server-row']):hover {
+  background: var(--bg-hover);
+}
+
+.an-status-cell {
+  white-space: nowrap;
+}
+.an-name-cell {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.an-name-cell .an-name {
+  font-weight: var(--font-medium, 500);
+  color: var(--text-primary);
+}
+.an-name-cell .an-region {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+.an-version {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+.an-version-kernel {
+  color: var(--text-secondary);
+}
+.an-online-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  white-space: nowrap;
+}
+.an-online {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+.an-traffic,
+.an-expiry {
+  white-space: nowrap;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+.an-line {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
 }
 
 .an-table-wrap {
