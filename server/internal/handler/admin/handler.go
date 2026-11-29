@@ -60,6 +60,7 @@ func (h *Handler) Register(r gin.IRouter) {
 	r.GET("/subscription-settings", h.showSubscriptionSettings)
 	r.PUT("/subscription-settings", h.updateSubscriptionSettings)
 	r.GET("/subscription-settings/clash-template", h.showDefaultClashTemplate)
+	r.GET("/subscription-settings/singbox-template", h.showDefaultSingboxTemplate)
 	r.GET("/app-version-settings", h.showAppVersionSettings)
 	r.PUT("/app-version-settings", h.updateAppVersionSettings)
 }
@@ -107,10 +108,10 @@ func DefaultDiscountRateDefaults() DiscountRateDefaults {
 
 // Deps 是 New 的依赖清单（显式传参，避免测试构造半吊子 Handler）。
 type Deps struct {
-	Store    *sqlStore
-	Config   Config
-	Now      func() time.Time
-	Logger   *log.Logger
+	Store  *sqlStore
+	Config Config
+	Now    func() time.Time
+	Logger *log.Logger
 }
 
 // New 组装 Handler。
@@ -131,13 +132,12 @@ func New(d Deps) *Handler {
 		cfg.DiscountRateDefaults = DefaultDiscountRateDefaults()
 	}
 	return &Handler{
-		store:    d.Store,
-		cfg:      cfg,
-		now:      now,
-		logger:   logger,
+		store:  d.Store,
+		cfg:    cfg,
+		now:    now,
+		logger: logger,
 	}
 }
-
 
 func (h *Handler) success(c *gin.Context, data any, msg ...string) {
 	m := "ok"
