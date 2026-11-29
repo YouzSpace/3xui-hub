@@ -449,3 +449,243 @@ describe('Nodes.vue — 列表搜索 / 状态筛选', () => {
     expect(wrapper.find('.ch-pagination').exists()).toBe(false)
   })
 })
+
+/**
+ * 服务器页补齐 FLYX 剩余能力（2026-11）：
+ * 地区 / 客户端类型筛选、流量排序、备注搜索、详情弹窗三个 tab 的内容。
+ *
+ * 守两件事：
+ *  1. 新筛选维度真的参与过滤（不是只摆个下拉），且和搜索 / 分页的关系不变；
+ *  2. 详情弹窗的「内核信息 / 监控卡片」只展示接口真给的字段 —— 缺数据必须写「未上报 / —」，
+ *     不能让 undefined 或伪造的 0 漏到页面上。
+ */
+describe('Nodes.vue — 地区 / 客户端类型筛选 + 流量排序', () => {
+  const LIST = [
+    { ...nodeBase, id: 51, name: '香港A', host: 'hk1.example.com', status: 'online', driver_type: 'xray', region_id: 7 },
+    { ...nodeBase, id: 52, name: '日本B', host: 'jp.example.com', status: 'offline', driver_type: '3x-ui', region_id: 8 },
+    { ...nodeBase, id: 53, name: '无归属C', host: 'nz.example.com', status: 'online', driver_type: 'xray', region_id: null },
+    { ...nodeBase, id: 54, name: '老字段D', host: 'old.example.com', status: 'online' },
+    { ...nodeBase, id: 55, name: '备注E', host: 'e.example.com', status: 'online', driver_type: '3x-ui', region_id: 7, remark: '备用线路' },
+  ]
+
+  beforeEach(() => {
+    adminApi.listRegions = vi.fn(() => Promise.resolve([{ id: 7, name: '香港' }, { id: 8, name: '日本' }]))
+    adminApi.listNodes = vi.fn(() => Promise.resolve(LIST))
+    adminApi.monitorSummary = vi.fn(() =>
+      Promise.resolve({
+        nodes: [
+          { id: 51, up: 100, down: 900, total: 1000 },
+          { id: 52, up: 5000, down: 7000, total: 12000 },
+          // 53 / 54 / 55 没有汇总数据
+        ],
+      }),
+    )
+  })
+
+  const rowNames = (wrapper) => wrapper.findAll('[data-test="server-row"]').map((tr) => tr.text())
+
+  const waitDebounce = async () => {
+    await flushPromises()
+    await new Promise((r) => setTimeout(r, 350))
+    await flushPromises()
+  }
+
+  it('按地区筛选：命中地区 / 未归属（含字段缺失）/ 全部', async () => {
+    const wrapper = await mountPage()
+
+    wrapper.vm.regionFilter = '7'
+    await waitDebounce()
+    expect(rowNames(wrapper).length).toBe(2)
+    expect(rowNames(wrapper).join()).toContain('香港A')
+    expect(rowNames(wrapper).join()).toContain('备注E')
+
+    wrapper.vm.regionFilter = 'none'
+    await waitDebounce()
+    const none = rowNames(wrapper)
+    expect(none.length).toBe(2)
+    expect(none.join()).toContain('无归属C')
+    // 字段整体缺失（后端老接口）同样算未归属
+    expect(none.join()).toContain('老字段D')
+
+    wrapper.vm.regionFilter = ''
+    await waitDebounce()
+    expect(rowNames(wrapper).length).toBe(5)
+  })
+
+  it('按客户端类型筛选：xray / 3x-ui（缺 driver_type 按 3x-ui 算）', async () => {
+    const wrapper = await mountPage()
+
+    wrapper.vm.clientFilter = 'xray'
+    await waitDebounce()
+    const xray = rowNames(wrapper)
+    expect(xray.length).toBe(2)
+    expect(xray.join()).toContain('香港A')
+    expect(xray.join()).toContain('无归属C')
+
+    wrapper.vm.clientFilter = '3x-ui'
+    await waitDebounce()
+    const panel = rowNames(wrapper)
+    expect(panel.length).toBe(3)
+    expect(panel.join()).toContain('日本B')
+    expect(panel.join()).toContain('备注E')
+    expect(panel.join()).toContain('老字段D')
+  })
+
+  it('地区下拉有「全部 / 各字典项 / 未归属」三个来源', async () => {
+    const wrapper = await mountPage()
+    expect(wrapper.vm.regionFilterOptions.map((o) => o.label)).toEqual(['全部地区', '香港', '日本', '未归属（全量）'])
+  })
+
+  it('按流量排序：有数据在前降序，没有汇总的排最后（不拿 0 冒充）', async () => {
+    const wrapper = await mountPage()
+    wrapper.vm.sortKey = 'traffic'
+    await flushPromises()
+    const names = rowNames(wrapper)
+    expect(names[0]).toContain('日本B') // 12000
+    expect(names[1]).toContain('香港A') // 1000
+    // 剩下三个没有本月汇总：留在末尾
+    expect(names.slice(2).join()).not.toContain('日本B')
+  })
+
+  it('搜索备注字段也能命中', async () => {
+    const wrapper = await mountPage()
+    wrapper.vm.searchQuery = '备用'
+    await waitDebounce()
+    const names = rowNames(wrapper)
+    expect(names.length).toBe(1)
+    expect(names[0]).toContain('备注E')
+  })
+
+  it('地区 / 客户端筛选生效时同样走全量（隐藏分页条）', async () => {
+    const wrapper = await mountPage()
+    expect(wrapper.find('.ch-pagination').exists()).toBe(true)
+    wrapper.vm.clientFilter = 'xray'
+    await waitDebounce()
+    expect(wrapper.find('.ch-pagination').exists()).toBe(false)
+    expect(adminApi.listNodes).toHaveBeenCalledWith({ all: 1 })
+  })
+})
+
+describe('Nodes.vue — 详情弹窗 概览 / 监控 / 安装命令 三个 tab', () => {
+  const XRAY = {
+    ...nodeBase, id: 61, name: '裸机B', driver_type: 'xray', host: '2.2.2.2',
+    status: 'online', xray_version: '25.1.1', agent_version: '1.0.9', agent_latest: '1.1.0',
+    config_version: 12, ws_connected: true,
+    inbounds: { vless: [1, 2], trojan: [3] },
+    agent: { cpu: 91.2, mem: 42.5, conns: 8, active_users: 3, up_speed: 2048, down_speed: 1048576, uptime: 90061, at: 1700000000 },
+  }
+  const DETAIL = {
+    ...XRAY,
+    install_command: 'curl install.sh',
+    bbr: { tcp_congestion_control: 'bbr', default_qdisc: 'fq', bbr_module: true, conntrack_max: 65535 },
+  }
+
+  beforeEach(() => {
+    adminApi.listRegions = vi.fn(() => Promise.resolve([]))
+    adminApi.listNodes = vi.fn(() => Promise.resolve([XRAY]))
+    adminApi.getNode = vi.fn(() => Promise.resolve(DETAIL))
+    adminApi.monitorSummary = vi.fn(() =>
+      Promise.resolve({
+        nodes: [
+          { id: 61, up: 10, down: 20, total: 30, cpu_avg: 21.5, cpu_max: 80, mem_avg: 30, mem_max: 50, peak_rate: 4096 },
+        ],
+      }),
+    )
+  })
+
+  const detailActions = () => [...document.body.querySelectorAll('[data-test="server-actions"] .sv-action')]
+  const selectTab = async (wrapper, key) => {
+    wrapper.vm.detailOpen = true
+    await flushPromises()
+    document.body.querySelector(`[data-tab="${key}"]`).click()
+    await flushPromises()
+  }
+
+  it('概览 tab 有内核信息：内核 / agent / 通道 / 配置版本 + 已启用协议', async () => {
+    const wrapper = await mountPage()
+    await openDetailOf(wrapper, '裸机B')
+    await selectTab(wrapper, 'overview')
+
+    const box = document.body.querySelector('[data-test="kernel-info"]')
+    expect(box).toBeTruthy()
+    const text = box.textContent
+    expect(text).toContain('25.1.1')
+    expect(text).toContain('面板最新 1.1.0（可升级）')
+    expect(text).toContain('WS 长连接')
+    expect(text).toContain('v12')
+    // 已启用协议只列启用中且有入站的协议
+    expect(text).toContain('vless ×2')
+    expect(text).toContain('trojan ×1')
+  })
+
+  it('监控 tab 把心跳做成数字卡片，并附本月均值/峰值', async () => {
+    const wrapper = await mountPage()
+    await openDetailOf(wrapper, '裸机B')
+    await selectTab(wrapper, 'monitor')
+
+    const kpi = (key) => document.body.querySelector(`[data-kpi="${key}"]`)
+    expect(kpi('cpu').textContent).toContain('91.2%')
+    // CPU 高占用走 danger 级
+    expect(kpi('cpu').classList.contains('is-danger')).toBe(true)
+    expect(kpi('mem').textContent).toContain('42.5%')
+    expect(kpi('conns').textContent).toContain('8')
+    expect(kpi('users').textContent).toContain('3')
+    expect(kpi('up').textContent).toContain('2.0 KB/s')
+    expect(kpi('down').textContent).toContain('1.0 MB/s')
+    expect(kpi('uptime').textContent).toContain('1 天')
+
+    const month = document.body.querySelector('[data-test="month-summary"]')
+    expect(month).toBeTruthy()
+    expect(month.textContent).toContain('21.5%')
+    expect(month.textContent).toContain('80.0%')
+  })
+
+  it('监控 tab 没有汇总数据时整块不渲染，实时卡片照常', async () => {
+    adminApi.monitorSummary = vi.fn(() => Promise.resolve({ nodes: [] }))
+    const wrapper = await mountPage()
+    await openDetailOf(wrapper, '裸机B')
+    await selectTab(wrapper, 'monitor')
+
+    expect(document.body.querySelector('[data-test="month-summary"]')).toBeNull()
+    expect(document.body.querySelector('[data-kpi="cpu"]').textContent).toContain('91.2%')
+  })
+
+  it('监控 tab 刷新按钮同时重拉详情与本月汇总', async () => {
+    const wrapper = await mountPage()
+    await openDetailOf(wrapper, '裸机B')
+    await selectTab(wrapper, 'monitor')
+    const beforeDetail = adminApi.getNode.mock.calls.length
+    const beforeMonth = adminApi.monitorSummary.mock.calls.length
+
+    await wrapper.vm.refreshDetail()
+    await flushPromises()
+    expect(adminApi.getNode.mock.calls.length).toBe(beforeDetail + 1)
+    expect(adminApi.monitorSummary.mock.calls.length).toBe(beforeMonth + 1)
+  })
+
+  it('点顶部「监控」按钮切到监控 tab；「安装命令」切到安装 tab', async () => {
+    const wrapper = await mountPage()
+    await openDetailOf(wrapper, '裸机B')
+
+    document.body.querySelector('[data-action="monitor"]').click()
+    await flushPromises()
+    expect(document.body.querySelector('[data-test="detail-monitor"]')).toBeTruthy()
+
+    document.body.querySelector('[data-action="install"]').click()
+    await flushPromises()
+    expect(document.body.querySelector('[data-test="install-command"]').value).toBe('curl install.sh')
+    expect(detailActions().length).toBe(10)
+  })
+
+  it('3x-ui 面板节点：内核信息只有面板版本，协议未配置不编造', async () => {
+    const PANEL = { ...nodeBase, id: 62, name: '面板C', driver_type: '3x-ui', host: 'p.example.com', driver_version: '2.6.7', inbounds: {} }
+    adminApi.listNodes = vi.fn(() => Promise.resolve([PANEL]))
+    adminApi.getNode = vi.fn(() => Promise.resolve(PANEL))
+    const wrapper = await mountPage()
+    await openDetailOf(wrapper, '面板C')
+
+    const box = document.body.querySelector('[data-test="kernel-info"]')
+    expect(box.textContent).toContain('2.6.7')
+    expect(box.textContent).toContain('未配置')
+  })
+})
