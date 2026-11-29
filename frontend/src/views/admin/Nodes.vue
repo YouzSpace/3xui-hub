@@ -35,6 +35,10 @@ const { page, loading, loadError, pagination, hasPrev, hasNext, prev, next, fetc
 // 在前端过滤 —— 只在当前页过滤会把「第 2 页的命中」藏起来。
 const searchQuery = ref(String(route.query.q ?? ''))
 const statusFilter = ref('all')
+// 地区筛选：'' = 全部；'none' = 未归属；其余是 region_id（字符串，避免 number/string 比较坑）
+const regionFilter = ref('')
+// 客户端类型：xray 裸内核 / 3x-ui 面板
+const clientFilter = ref('all')
 const sortKey = ref('default')
 const allNodes = ref([])
 
@@ -43,19 +47,50 @@ const statusFilterOptions = [
   { label: '在线', value: 'online' },
   { label: '离线', value: 'offline' },
 ]
+const clientFilterOptions = [
+  { label: '全部客户端', value: 'all' },
+  { label: 'xray 裸内核', value: 'xray' },
+  { label: '3x-ui 面板', value: '3x-ui' },
+]
 const sortOptions = [
   { label: '默认顺序', value: 'default' },
   { label: '按名称', value: 'name' },
   { label: '按在线状态', value: 'online' },
+  { label: '按流量', value: 'traffic' },
   { label: '按到期时间（后端待接入）', value: 'expiry' },
 ]
 
-const isFiltering = computed(() => Boolean(searchQuery.value.trim()) || statusFilter.value !== 'all')
+const isFiltering = computed(
+  () =>
+    Boolean(searchQuery.value.trim()) ||
+    statusFilter.value !== 'all' ||
+    regionFilter.value !== '' ||
+    clientFilter.value !== 'all',
+)
 
-/** 名称 / 主机（含 IPv6）是否命中搜索词（不区分大小写）。 */
+/** 名称 / 主机（含 IPv6）/ 备注是否命中搜索词（不区分大小写）。 */
 const matchesSearch = (n, q) => {
   const needle = q.toLowerCase()
-  return [n.name, n.host, n.host_v6].some((v) => String(v ?? '').toLowerCase().includes(needle))
+  return [n.name, n.host, n.host_v6, n.remark, n.note].some((v) =>
+    String(v ?? '').toLowerCase().includes(needle),
+  )
+}
+
+/** 地区匹配：'none' 既认 region_id = null，也认后端还没给的字段缺失。 */
+const matchesRegion = (n) => {
+  const want = regionFilter.value
+  if (want === '') return true
+  const id = n?.region_id
+  if (want === 'none') return id == null || id === ''
+  return String(id) === want
+}
+
+/** 客户端类型匹配：缺 driver_type 的按后端默认口径算 3x-ui。 */
+const matchesClient = (n) => {
+  const want = clientFilter.value
+  if (want === 'all') return true
+  const type = n?.driver_type || '3x-ui'
+  return want === 'xray' ? type === 'xray' : type !== 'xray'
 }
 
 /** 当前要渲染的行：筛选（仅在过滤模式）+ 排序。默认顺序沿用后端（id 倒序）。 */
@@ -65,6 +100,7 @@ const displayNodes = computed(() => {
     const q = searchQuery.value.trim()
     list = list.filter((n) => {
       if (statusFilter.value !== 'all' && n.status !== statusFilter.value) return false
+      if (!matchesRegion(n) || !matchesClient(n)) return false
       return !q || matchesSearch(n, q)
     })
   }
@@ -74,6 +110,17 @@ const displayNodes = computed(() => {
   if (sortKey.value === 'online') {
     // 在线优先；同状态保持原顺序（Array.prototype.sort 稳定）
     return [...list].sort((a, b) => (b.status === 'online' ? 1 : 0) - (a.status === 'online' ? 1 : 0))
+  }
+  if (sortKey.value === 'traffic') {
+    // 本月流量降序；没有汇总数据的行排最后（不拿 0 冒充「没流量」）
+    return [...list].sort((a, b) => {
+      const va = monthOf(a)
+      const vb = monthOf(b)
+      if (va == null && vb == null) return 0
+      if (va == null) return 1
+      if (vb == null) return -1
+      return vb - va
+    })
   }
   if (sortKey.value === 'expiry') {
     // 后端还没有到期时间字段：所有行并列，保持原顺序（不编日期）
@@ -123,6 +170,11 @@ const openDetail = async (n) => {
   await loadDetail(n)
 }
 
+/** 详情弹窗「监控」tab 的刷新：详情快照 + 本月汇总一起重拉（两个数据源互不影响）。 */
+const refreshDetail = async () => {
+  await Promise.all([loadDetail(detailNode.value), loadMonthTraffic()])
+}
+
 const loadDetail = async (n) => {
   if (!n?.id) return
   detailLoading.value = true
@@ -137,13 +189,14 @@ const loadDetail = async (n) => {
   }
 }
 
-/** 详情弹窗的「本月流量」：优先用列表接口的汇总，没有就退到详情 metrics 快照。 */
+/**
+ * 详情弹窗的本月汇总：monitor/summary 的整行（含 cpu_avg / cpu_max / peak_rate 等）。
+ * 没取到就是 null —— 弹窗里那一块不渲染，不编 0。
+ */
 const detailMonth = computed(() => {
   const id = detailNode.value?.id
   if (id == null) return null
-  const m = monthByNode.value[id]
-  if (!m) return null
-  return { up: m.up, down: m.down, total: m.total }
+  return monthByNode.value[id] || null
 })
 
 /** 详情弹窗里的操作分发：真正落库的动作都在页面这一层做。 */
@@ -235,6 +288,13 @@ const loadRegions = async () => {
 const regionOptions = computed(() => [
   { label: '不设置（该节点不参与地区过滤）', value: '' },
   ...regions.value.map((r) => ({ label: r.name || `#${r.id}`, value: r.id })),
+])
+
+// 列表筛选用的地区下拉：全部 / 各字典项 / 未归属（region_id = null 或字段缺失）
+const regionFilterOptions = computed(() => [
+  { label: '全部地区', value: '' },
+  ...regions.value.map((r) => ({ label: r.name || `#${r.id}`, value: String(r.id) })),
+  { label: '未归属（全量）', value: 'none' },
 ])
 
 const regionNameById = (id) => {
@@ -425,9 +485,9 @@ const load = async () => {
   if (res) nodes.value = res
 }
 
-// 搜索词 / 状态筛选变化：过滤态下重拉全量，页码拨回第 1 页（过滤结果不翻页）
+// 搜索词 / 任一筛选变化：过滤态下重拉全量，页码拨回第 1 页（过滤结果不翻页）
 let searchTimer = null
-watch([searchQuery, statusFilter], () => {
+watch([searchQuery, statusFilter, regionFilter, clientFilter], () => {
   clearTimeout(searchTimer)
   searchTimer = setTimeout(() => {
     const q = searchQuery.value.trim()
@@ -920,9 +980,11 @@ onActivated(() => { load(); loadRegions(); loadMonthTraffic() })
     <div class="an-head">
       <h1 class="ch-page-title">服务器</h1>
       <div class="an-head-actions">
-        <Input v-model="searchQuery" placeholder="搜索名称 / IP..." class="an-search" data-test="server-search" />
-        <Select v-model="statusFilter" :options="statusFilterOptions" size="sm" wrapper-class="an-filter" />
-        <Select v-model="sortKey" :options="sortOptions" size="sm" wrapper-class="an-filter" />
+        <Input v-model="searchQuery" placeholder="搜索名称 / IP / 备注..." class="an-search" data-test="server-search" />
+        <Select v-model="statusFilter" :options="statusFilterOptions" size="sm" wrapper-class="an-filter" data-test="status-filter" />
+        <Select v-model="regionFilter" :options="regionFilterOptions" size="sm" wrapper-class="an-filter" data-test="region-filter" />
+        <Select v-model="clientFilter" :options="clientFilterOptions" size="sm" wrapper-class="an-filter" data-test="client-filter" />
+        <Select v-model="sortKey" :options="sortOptions" size="sm" wrapper-class="an-filter" data-test="sort-select" />
         <Button variant="secondary" size="sm" @click="openCerts">
           <Icon name="key" :size="16" /> 证书
         </Button>
@@ -1278,7 +1340,7 @@ onActivated(() => { load(); loadRegions(); loadMonthTraffic() })
       :binding-text="bindingText(detailData || detailNode)"
       :source-text="sourceText(detailData || detailNode)"
       @action="onDetailAction"
-      @refresh="loadDetail(detailNode)"
+      @refresh="refreshDetail"
     />
 
     <!-- ── 调优（POST /nodes/:node/sysctl）：只下发白名单 profile，回执里是实际生效值 ── -->
