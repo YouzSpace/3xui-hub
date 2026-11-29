@@ -458,6 +458,11 @@ html.dark .al-sidebar {
 }
 
 @media (max-width: 767px) {
+  /* 移动端主题切换已经在顶栏，侧栏底部这一排（主题 + 折叠）全部收掉，
+     只留「退出登录」一个入口，底部不再重复。 */
+  .al-foot-tools {
+    display: none;
+  }
   .al-sidebar {
     position: fixed;
     left: 0;
