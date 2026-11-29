@@ -156,6 +156,20 @@ export const adminApi = {
   // 订单
   listOrders: (params, config) => client.get('/admin-api/orders', { params, ...config }),
 
+  // 中转（线路 → 转发规则 → 入口端口；后端 handler/admin/relay_domain.go）
+  // 列表无分页参数（线路通常几条、规则几十条），一次返回数组。
+  // 规则字段见 RelayForward：remote_addr 必须是单个 host:port；ports 在 PUT 时整体替换。
+  listRelayTunnels: () => client.get('/admin-api/relay/tunnels'),
+  createRelayTunnel: (data) => client.post('/admin-api/relay/tunnels', data),
+  getRelayTunnel: (id) => client.get(`/admin-api/relay/tunnels/${id}`),
+  updateRelayTunnel: (id, data) => client.put(`/admin-api/relay/tunnels/${id}`, data),
+  deleteRelayTunnel: (id) => client.delete(`/admin-api/relay/tunnels/${id}`),
+  listRelayForwards: (params) => client.get('/admin-api/relay/forwards', { params }),
+  createRelayForward: (data) => client.post('/admin-api/relay/forwards', data),
+  getRelayForward: (id) => client.get(`/admin-api/relay/forwards/${id}`),
+  updateRelayForward: (id, data) => client.put(`/admin-api/relay/forwards/${id}`, data),
+  deleteRelayForward: (id) => client.delete(`/admin-api/relay/forwards/${id}`),
+
   // 流量同步
   syncTraffic: () => client.post('/admin-api/sync-traffic'),
 
