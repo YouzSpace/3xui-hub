@@ -41,7 +41,7 @@ type RegionSummary struct {
 	UserCount     int64
 	CapacityTotal int64
 	CapacityUsed  int64
-	// Strict 是分组严格模式（regions.strict）：1=只输出该组机器 + 全量机器，
+	// Strict 是分组严格模式（regions.strict）：1=只输出该组的机器，
 	// 未归组的节点不再漏进绑了该组的套餐。
 	Strict bool
 }
@@ -131,6 +131,6 @@ type RegionStore interface {
 	NodeSetCapacity(ctx context.Context, nodeID uint64, capacity *int64) error
 	// NodeSetDispatchMode 设置节点的分发模式（inherit / group / full）。
 	NodeSetDispatchMode(ctx context.Context, nodeID uint64, mode string) error
-	// RegionSetStrict 设置分组严格模式（true = 只输出组内 + 全量机器）。
+	// RegionSetStrict 设置分组严格模式（true = 只输出组内的机器）。
 	RegionSetStrict(ctx context.Context, id uint64, strict bool) error
 }

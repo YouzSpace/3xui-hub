@@ -85,8 +85,8 @@ func Parse(raw sql.NullString) ([]int64, bool) {
 // 非严格时 n.region_id IS NULL 这条兼容分支必须留：没归组的老节点不受套餐分组限制，
 // 否则一升级、老用户给老套餐一设分组，他们订阅里就突然少了节点。
 //
-// 严格（regions.strict=1）时去掉这条放行：只输出该组内的节点 + 显式设成 full 的节点，
-// 未归组的机器不再漏进来。full 是「所有人都能看到」，所以严格模式也必须放行它。
+// 严格（regions.strict=1）时去掉这条放行：只发该组内的节点 —— 未归组的不发，
+// 显式设成 full 的也不发。管理员的意图是「开了严格就只看得到这个组」。
 //
 // ids 为空时返回空串（不影响老查询）。
 func NodeFilter(ids []int64, strict bool) (string, []any) {
@@ -94,8 +94,10 @@ func NodeFilter(ids []int64, strict bool) (string, []any) {
 		return "", nil
 	}
 	list, args := In(ids)
+	// 严格 = 只发这一组的机器（反选）：未归组的不发，显式 full 的也不发。
+	// 这是管理员明确的隔离意图 —— 「开了严格就只看得到这个组」。
 	if strict {
-		return " AND (n.dispatch_mode = 'full' OR n.region_id IN " + list + ")", args
+		return " AND (n.region_id IN " + list + ")", args
 	}
 	return " AND (n.region_id IS NULL OR n.region_id IN " + list + ")", args
 }
@@ -133,13 +135,13 @@ func InboundNodeFilter(ids []int64, strict bool) (string, []any) {
 	args = append(args, first...)
 	args = append(args, first...)
 	if strict {
-		// 严格：去掉「没有地区就放行」的兼容分支，只放行组内节点 + 显式全量节点；
+		// 严格 = 只发这一组的机器（反选）：未归组的不发，显式 full 的也不发。
 		// xray 节点按 COALESCE(入站地区, 节点地区) 判组，入站和节点都没归组的整台不输出。
 		return " AND ((n.driver_type <> 'xray'" +
-			" AND (n.dispatch_mode = 'full' OR n.region_id IN " + list + "))" +
-			" OR (n.driver_type = 'xray' AND (n.dispatch_mode = 'full' OR EXISTS (SELECT 1 FROM xray_inbounds xi" +
+			" AND (n.region_id IN " + list + "))" +
+			" OR (n.driver_type = 'xray' AND EXISTS (SELECT 1 FROM xray_inbounds xi" +
 			" WHERE xi.node_id = n.id AND xi.enabled = 1" +
-			" AND COALESCE(xi.region_id, n.region_id) IN " + list + "))))", args
+			" AND COALESCE(xi.region_id, n.region_id) IN " + list + ")))", args
 	}
 	return " AND ((n.driver_type <> 'xray'" +
 		" AND (n.region_id IS NULL OR n.region_id IN " + list + "))" +
