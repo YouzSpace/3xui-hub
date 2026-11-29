@@ -4,6 +4,7 @@
  *
  * 这里是「后端口径」的常量与纯函数；纯 UI 文案（tcpHeaderOptions 等）留在用它的组件里。
  */
+import { normalizeTargets } from '@/composables/clientMatrix'
 
 export const protocolOptions = [
   { label: 'VLESS（支持 Reality）', value: 'vless' },
@@ -38,6 +39,10 @@ export const emptyForm = () => ({
   client_host: '',
   // 入站归属地区（#入站级分组）：null = 跟随节点地区（老数据行为）
   region_id: null,
+  // 下发客户端（issue #152）：**先选客户端，再在交集里挑协议**。
+  // 新建默认空数组 = 公共组 = 三个客户端都发（与老数据同行为）。
+  // 想只发某几个客户端时勾上即可，协议/传输下拉会立刻按交集收窄。
+  client_targets: [],
   network: 'tcp',
   security: 'reality',
   dest: 'www.cloudflare.com:443',
@@ -196,6 +201,8 @@ export const formFromInbound = (ib) => ({
   client_host: ib.client_host || '',
   // 入站归属地区：null/缺省都当「跟随节点地区」
   region_id: ib.region_id ?? null,
+  // 下发客户端（issue #152）：空数组 = 公共组（老数据回填成空数组，行为不变）
+  client_targets: normalizeTargets(ib.client_targets),
   network: ib.network || 'tcp',
   security: ib.security || 'none',
   dest: ib.dest || 'www.cloudflare.com:443',

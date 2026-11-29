@@ -121,6 +121,117 @@
   font-size: var(--text-xs);
   color: var(--text-muted);
 }
+/* 联动提示（如「已按所选客户端调整：传输 xhttp → ws」）：要让人看见，不能是灰色 */
+.an-hint--warn {
+  color: var(--warning, #d97706);
+}
+/* ── 下发客户端 chip（issue #152）── */
+.an-client-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.an-client-chip {
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full, 999px);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+.an-client-chip:hover {
+  border-color: var(--primary);
+  color: var(--text-primary);
+}
+.an-client-chip--on {
+  border-color: var(--primary);
+  background: var(--primary-soft, rgba(59, 130, 246, 0.12));
+  color: var(--primary);
+  font-weight: var(--font-medium);
+}
+/* 列表页「下发客户端」列：公共组弱化显示，指定的用一行紧凑文字（多 chip 会把表格撑宽） */
+.an-targets--public {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+.an-targets-mono {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+/* ── 列表视图切换 + 按客户端分组（issue #152）── */
+.an-viewbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
+}
+.an-viewbar-tabs {
+  display: flex;
+  gap: var(--space-1);
+}
+/* 顶部总览：每个客户端几条，一眼可见 */
+.an-viewbar-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.an-summary-chip {
+  padding: 3px 10px;
+  border-radius: var(--radius-full, 999px);
+  border: 1px solid var(--border-subtle);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.an-summary-chip strong {
+  color: var(--text-primary);
+  font-weight: var(--font-medium);
+}
+/* 0 条的客户端要能立刻看出来（说明它拉订阅会是空的） */
+.an-summary-chip--zero {
+  opacity: 0.5;
+}
+.an-groups {
+  display: flex;
+  flex-direction: column;
+}
+.an-group {
+  border-bottom: 1px solid var(--border-subtle);
+}
+.an-group:last-child {
+  border-bottom: none;
+}
+.an-group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--bg-subtle, rgba(0, 0, 0, 0.02));
+}
+.an-group-name {
+  font-size: var(--text-sm);
+  font-weight: var(--font-medium);
+  color: var(--text-primary);
+}
+.an-group-count {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+.an-group-sub {
+  color: var(--text-muted);
+}
+.an-group-remark {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
 /* 表格里的次要信息（如 HY2 的跳跃区间） */
 .an-hop {
   color: var(--text-muted);

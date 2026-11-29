@@ -179,6 +179,9 @@ type XrayInboundRecord struct {
 	NodeID uint64
 	// RegionID 是入站自己的地区归属（#入站级分组）；nil = 跟随节点地区（老数据行为）。
 	RegionID *uint64
+	// ClientTargets 是下发客户端（issue #152）：["xray","clash","singbox"] 的子集；
+	// 空 = 公共组 = 三个客户端都发（老数据行为完全不变）。
+	ClientTargets []string
 	Tag      string
 	Remark   *string
 	Protocol string
@@ -239,6 +242,10 @@ type XrayInboundInput struct {
 	// （编辑时保持原值）；true 时 RegionID=nil 表示清空 → 跟随节点地区。
 	RegionID    *uint64
 	RegionIDSet bool
+	// ClientTargets 是下发客户端（issue #152）：空切片 = 公共组（三家都发）。
+	// ClientTargetsSet=false 表示本次请求没带该字段（编辑时保持原值）。
+	ClientTargets    []string
+	ClientTargetsSet bool
 	Tag         string
 	Remark      *string
 	Protocol    string

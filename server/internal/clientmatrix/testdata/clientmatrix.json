@@ -1,0 +1,176 @@
+{
+  "version": 2,
+  "mlkemMinVersion": "26.9.8",
+  "clients": [
+    {
+      "client": "xray",
+      "label": "Xray / v2rayN",
+      "protocols": [
+        "vless",
+        "vmess",
+        "trojan",
+        "shadowsocks",
+        "hysteria"
+      ],
+      "transports": [
+        "tcp",
+        "ws",
+        "grpc",
+        "httpupgrade",
+        "xhttp"
+      ],
+      "securities": [
+        "none",
+        "tls",
+        "reality"
+      ]
+    },
+    {
+      "client": "clash",
+      "label": "Clash / mihomo",
+      "protocols": [
+        "vless",
+        "vmess",
+        "trojan",
+        "shadowsocks",
+        "hysteria"
+      ],
+      "transports": [
+        "tcp",
+        "ws",
+        "grpc",
+        "httpupgrade",
+        "xhttp"
+      ],
+      "securities": [
+        "none",
+        "tls",
+        "reality"
+      ]
+    },
+    {
+      "client": "singbox",
+      "label": "sing-box",
+      "protocols": [
+        "vless",
+        "vmess",
+        "trojan",
+        "shadowsocks",
+        "hysteria"
+      ],
+      "transports": [
+        "tcp",
+        "ws",
+        "grpc",
+        "httpupgrade"
+      ],
+      "securities": [
+        "none",
+        "tls",
+        "reality"
+      ]
+    }
+  ],
+  "dispatchableProtocols": [
+    "vless",
+    "vmess",
+    "trojan",
+    "shadowsocks",
+    "hysteria"
+  ],
+  "dispatchableSecurities": [
+    "none",
+    "tls",
+    "reality"
+  ],
+  "protocolSecurities": {
+    "hysteria": [
+      "tls"
+    ],
+    "shadowsocks": [
+      "none"
+    ],
+    "trojan": [
+      "none",
+      "tls"
+    ],
+    "vless": [
+      "none",
+      "tls",
+      "reality"
+    ],
+    "vmess": [
+      "none",
+      "tls"
+    ]
+  },
+  "grid": {
+    "protocols": [
+      "vless",
+      "vmess",
+      "trojan",
+      "shadowsocks",
+      "hysteria"
+    ],
+    "transports": [
+      "",
+      "tcp",
+      "ws",
+      "grpc",
+      "httpupgrade",
+      "xhttp",
+      "hysteria",
+      "kcp"
+    ],
+    "headers": [
+      "",
+      "http"
+    ]
+  },
+  "realityVerdicts": {
+    "singbox@26.9.8": "singbox-reality-mlkem",
+    "singbox@v26.10.1": "singbox-reality-mlkem"
+  },
+  "supportExceptions": {
+    "clash|hysteria|xhttp|": "clash-xhttp",
+    "clash|hysteria|xhttp|http": "clash-xhttp",
+    "clash|shadowsocks|xhttp|": "clash-xhttp",
+    "clash|shadowsocks|xhttp|http": "clash-xhttp",
+    "clash|trojan|tcp|http": "clash-trojan-tcphttp",
+    "clash|trojan|xhttp|": "clash-xhttp",
+    "clash|trojan|xhttp|http": "clash-xhttp",
+    "clash|trojan||http": "clash-trojan-tcphttp",
+    "clash|vmess|xhttp|": "clash-xhttp",
+    "clash|vmess|xhttp|http": "clash-xhttp",
+    "singbox|hysteria|kcp|": "singbox-transport",
+    "singbox|hysteria|kcp|http": "singbox-transport",
+    "singbox|hysteria|tcp|http": "singbox-tcphttp",
+    "singbox|hysteria|xhttp|": "xhttp",
+    "singbox|hysteria|xhttp|http": "xhttp",
+    "singbox|hysteria||http": "singbox-tcphttp",
+    "singbox|shadowsocks|kcp|": "singbox-transport",
+    "singbox|shadowsocks|kcp|http": "singbox-transport",
+    "singbox|shadowsocks|tcp|http": "singbox-tcphttp",
+    "singbox|shadowsocks|xhttp|": "xhttp",
+    "singbox|shadowsocks|xhttp|http": "xhttp",
+    "singbox|shadowsocks||http": "singbox-tcphttp",
+    "singbox|trojan|kcp|": "singbox-transport",
+    "singbox|trojan|kcp|http": "singbox-transport",
+    "singbox|trojan|tcp|http": "singbox-tcphttp",
+    "singbox|trojan|xhttp|": "xhttp",
+    "singbox|trojan|xhttp|http": "xhttp",
+    "singbox|trojan||http": "singbox-tcphttp",
+    "singbox|vless|kcp|": "singbox-transport",
+    "singbox|vless|kcp|http": "singbox-transport",
+    "singbox|vless|tcp|http": "singbox-tcphttp",
+    "singbox|vless|xhttp|": "xhttp",
+    "singbox|vless|xhttp|http": "xhttp",
+    "singbox|vless||http": "singbox-tcphttp",
+    "singbox|vmess|kcp|": "singbox-transport",
+    "singbox|vmess|kcp|http": "singbox-transport",
+    "singbox|vmess|tcp|http": "singbox-tcphttp",
+    "singbox|vmess|xhttp|": "xhttp",
+    "singbox|vmess|xhttp|http": "xhttp",
+    "singbox|vmess||http": "singbox-tcphttp"
+  }
+}
