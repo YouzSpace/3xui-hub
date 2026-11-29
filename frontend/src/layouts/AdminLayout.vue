@@ -300,15 +300,18 @@ const onLogout = async () => {
     </aside>
 
     <div class="al-main">
-      <!-- 没有全局 header 之后，移动端的抽屉入口改成浮在左上角的圆钮 -->
-      <button
-        class="al-icon-btn al-menu-btn al-float-menu"
-        type="button"
-        aria-label="菜单"
-        @click="open = !open"
-      >
-        <Icon name="menu" :size="20" />
-      </button>
+      <!--
+        移动端顶栏：桌面端不渲染（侧栏常驻，不需要顶栏）。
+        手机上没有侧栏，需要一个常驻入口，所以给一条 48px 的顶栏，
+        放菜单按钮 + 站名 + 主题切换；退出登录在侧栏底部，这里不重复放。
+      -->
+      <header class="al-mobile-header">
+        <button class="al-mobile-menu" type="button" aria-label="菜单" @click="open = !open">
+          <Icon name="menu" :size="20" />
+        </button>
+        <span class="al-mobile-title">{{ siteConfig.title }}</span>
+        <ThemeToggle />
+      </header>
       <main class="al-content">
         <!--
           刻意不用 keep-alive：管理端页面里有轮询（监控/审计/余额）、canvas 动画
