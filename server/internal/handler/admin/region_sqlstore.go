@@ -392,7 +392,7 @@ func (s *regionSQLStore) NodeSetDispatchMode(ctx context.Context, nodeID uint64,
 	return s.execNodeUpdate(ctx, "UPDATE nodes SET dispatch_mode = ? WHERE id = ?", mode, nodeID)
 }
 
-// RegionSetStrict 设置分组严格模式（true = 只输出组内 + 全量机器）。
+// RegionSetStrict 设置分组严格模式（true = 只输出组内的机器）。
 //
 // 不能复用 execNodeUpdate：那个函数在 0 行时查的是 nodes 表，这里要查 regions。
 func (s *regionSQLStore) RegionSetStrict(ctx context.Context, id uint64, strict bool) error {

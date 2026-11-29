@@ -485,7 +485,7 @@ func (d *RegionDomain) nodeDispatchMode(c *gin.Context) {
 // regionStrict 设置分组严格模式。
 // POST /admin-api/regions/:region/strict {strict}
 //
-// 开 = 只输出该组机器 + 全量机器，未归组的节点不再漏进绑了该组的套餐。
+// 开 = 只输出该组的机器；未归组和显式全量的节点都不再下发。
 func (d *RegionDomain) regionStrict(c *gin.Context) {
 	id, ok := parseUint(c.Param("region"))
 	if !ok {
