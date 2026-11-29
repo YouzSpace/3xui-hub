@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 
 /**
- * 节点一级页面（对齐 FLYX）：三视图 / 五维筛选 / 排序 / 搜索 / 批量。
+ * 节点一级页面：三视图 / 五维筛选 / 排序 / 搜索 / 批量。
  *
  * 同时守住 PR #159 的客户端下发矩阵：表格视图仍按「下发目标组合」分桶，
  * 每条入站只出现一次，公共组 / Xray+Clash / 仅 sing-box 三桶齐全。
@@ -218,7 +218,7 @@ describe('Inbounds.vue — 五维筛选 + 搜索 + 排序', () => {
   it('排序按名称升序 + 清除筛选能恢复', async () => {
     const wrapper = await mountPage()
     await chooseOption('默认排序', '名称升序')
-    // 卡片按服务器分组：排序作用在组内（与 FLYX 一致，分组优先于全局次序）。
+    // 卡片按服务器分组：排序作用在组内（分组优先于全局次序）。
     // 第一组是香港-01 的四条，检查组内按显示名升序。
     const group = wrapper.findAll('.ib-group')[0]
     const names = group.findAll('.ib-card-name').map((n) => n.text())

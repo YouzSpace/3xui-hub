@@ -180,7 +180,7 @@ onActivated(load)
       </div>
     </Card>
 
-    <Card :padding="false" class="an-table-card">
+    <Card ::padding="false" class="an-table-card">
       <div class="an-table-wrap">
         <table class="an-table">
           <thead>

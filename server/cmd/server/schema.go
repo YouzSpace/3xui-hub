@@ -131,73 +131,7 @@ func ensureSchema(db *sql.DB) error {
 			PRIMARY KEY (user_id, node_id),
 			KEY idx_node (node_id)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
-		// ── 中转（对齐 FLYX 的三层模型）──────────────────────────────
-		// 为什么要单独三张表而不是复用 nodes/regions：中转是「入口节点 → 线路 →
-		// 落地地址」的网络转发关系，和「用户属于哪个地区」的分发概念无关。
-		// 三张表初始为空 = 没有配置任何中转，老用户升级行为完全不变。
-		//
-		// 线路（Tunnel）：一条可复用的加密通道，多个转发规则挂同一条线路上。
-		`CREATE TABLE IF NOT EXISTS relay_tunnels (
-			id bigint unsigned NOT NULL AUTO_INCREMENT,
-			name varchar(100) COLLATE utf8mb4_unicode_ci NOT NULL,
-			-- tls / ws / mtls：入口与落地之间的加密方式
-			protocol varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'tls',
-			-- '' = agent 内置转发器；realm = 入口节点上的 realm 二进制
-			engine varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
-			-- '' = 跟随节点默认；v4 / v6 = 强制用哪一族 IP 做入口
-			ip_preference varchar(8) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
-			-- 线路质量探测目标（空 = 用落地地址）
-			probe_target_host varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
-			probe_target_port int NOT NULL DEFAULT 0,
-			traffic_ratio decimal(6,2) NOT NULL DEFAULT 1.00,
-			in_flow bigint NOT NULL DEFAULT 0,
-			out_flow bigint NOT NULL DEFAULT 0,
-			status tinyint NOT NULL DEFAULT 1,
-			sort int NOT NULL DEFAULT 0,
-			created_at timestamp NULL DEFAULT NULL,
-			updated_at timestamp NULL DEFAULT NULL,
-			PRIMARY KEY (id),
-			KEY relay_tunnels_status (status)
-		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
-		// 转发规则（Forward）：一条规则 = 一个落地目标，挂在线路上。
-		`CREATE TABLE IF NOT EXISTS relay_forwards (
-			id bigint unsigned NOT NULL AUTO_INCREMENT,
-			tunnel_id bigint unsigned NOT NULL,
-			name varchar(100) COLLATE utf8mb4_unicode_ci NOT NULL,
-			-- 落地地址 host:port
-			remote_addr varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
-			-- 多出口时的取值策略：fifo = 顺序 / round = 轮询
-			strategy varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'fifo',
-			in_flow bigint NOT NULL DEFAULT 0,
-			out_flow bigint NOT NULL DEFAULT 0,
-			speed_id bigint unsigned DEFAULT NULL,
-			ip_speed_id bigint unsigned DEFAULT NULL,
-			-- 0 = 不限
-			max_conn int NOT NULL DEFAULT 0,
-			ip_max_conn int NOT NULL DEFAULT 0,
-			-- PROXY protocol：收发分开控制（多跳时只有一边需要）
-			proxy_protocol tinyint NOT NULL DEFAULT 0,
-			proxy_protocol_receive tinyint NOT NULL DEFAULT 0,
-			proxy_protocol_send tinyint NOT NULL DEFAULT 0,
-			status tinyint NOT NULL DEFAULT 1,
-			created_at timestamp NULL DEFAULT NULL,
-			updated_at timestamp NULL DEFAULT NULL,
-			PRIMARY KEY (id),
-			KEY relay_forwards_tunnel (tunnel_id)
-		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
-		// 入口端口（ForwardPort）：一条规则在哪些节点上开哪些端口。
-		// 多个节点 = 多入口，这是「一条线路多入口」的实现方式。
-		`CREATE TABLE IF NOT EXISTS relay_forward_ports (
-			id bigint unsigned NOT NULL AUTO_INCREMENT,
-			forward_id bigint unsigned NOT NULL,
-			node_id bigint unsigned NOT NULL,
-			port int NOT NULL,
-			-- 监听地址覆盖（空 = 监听 0.0.0.0）
-			in_ip varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
-			PRIMARY KEY (id),
-			KEY relay_forward_ports_forward (forward_id),
-			KEY relay_forward_ports_node (node_id)
-		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
 		`CREATE TABLE IF NOT EXISTS user_node_migrations (
 			id bigint unsigned NOT NULL AUTO_INCREMENT,
 			user_id bigint unsigned NOT NULL,

@@ -392,12 +392,22 @@ onMounted(() => {
   reduced = window.matchMedia('(prefers-reduced-motion: reduce)')
   reduced.addEventListener('change', onReducedChange)
 
+  // 观察的是容器而不是 canvas 自己：draw() 里会改 canvas.width/height，
+  // 如果观察 canvas，改尺寸本身又触发回调 → 「ResizeObserver loop」死循环，
+  // 整页越用越卡（实测能卡到浏览器报 RESULT_CODE_HUNG）。
+  // rAF 合并再加一层保险：一帧内多次尺寸变化只重绘一次。
+  let resizePending = false
   resizeObserver = new ResizeObserver(() => {
-    palette = null
-    draw()
-    wake()
+    if (resizePending) return
+    resizePending = true
+    requestAnimationFrame(() => {
+      resizePending = false
+      palette = null
+      draw()
+      wake()
+    })
   })
-  resizeObserver.observe(canvas.value)
+  resizeObserver.observe(canvas.value.parentElement || canvas.value)
 
   intersectionObserver = new IntersectionObserver((entries) => {
     visible = entries[0].isIntersecting

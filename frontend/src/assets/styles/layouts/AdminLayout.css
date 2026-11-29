@@ -6,7 +6,8 @@
 
 /* ===== 侧栏 ===== */
 .al-sidebar {
-  width: 256px;
+  /* 232px：比参考实现略宽一点，配合放大后的品牌区和字号 */
+  width: 232px;
   flex-shrink: 0;
   background: var(--bg-surface);
   border-right: 1px solid var(--border-subtle);
@@ -31,15 +32,17 @@ html.dark .al-sidebar {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--space-6);
+  /* 12px，与菜单留白统一为 12px；之前 24px 把整个品牌区撑得又高又空 */
+  padding: var(--space-3);
   flex-shrink: 0;
 }
 .al-brand-logo {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  /* 28px：品牌区要压得住整条侧栏，24px 还是偏小 */
+  width: 28px;
+  height: 28px;
   flex-shrink: 0;
   border-radius: var(--radius-md);
   background: var(--accent);
@@ -54,13 +57,13 @@ html.dark .al-sidebar {
   justify-content: center;
 }
 .al-brand-logo--collapsed {
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   flex: none;
 }
 .al-brand-logo-img {
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   object-fit: contain;
   border-radius: var(--radius-md);
 }
@@ -71,50 +74,12 @@ html.dark .al-sidebar {
   line-height: 1.4;
 }
 .al-brand-name {
-  font-size: var(--text-xl);
+  font-size: 17px;
   font-weight: var(--font-semibold);
   letter-spacing: -0.01em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.al-brand-sub {
-  font-size: var(--text-xs);
-  color: var(--text-muted);
-  margin-top: 4px;
-  white-space: nowrap;
-}
-
-/* 搜索框 */
-.al-search {
-  position: relative;
-  padding: 0 var(--space-3) var(--space-2);
-  flex-shrink: 0;
-}
-.al-search-icon {
-  position: absolute;
-  left: calc(var(--space-3) + 10px);
-  top: 8px;
-  color: var(--text-muted);
-  pointer-events: none;
-}
-.al-search-input {
-  width: 100%;
-  height: 32px;
-  padding: 0 var(--space-3) 0 32px;
-  background: var(--bg-elevated);
-  border: 1px solid transparent;
-  border-radius: var(--radius-md);
-  color: var(--text-primary);
-  font-size: var(--text-xs);
-  outline: none;
-  transition: border-color var(--duration-fast) var(--ease-out);
-}
-.al-search-input::placeholder {
-  color: var(--text-muted);
-}
-.al-search-input:focus {
-  border-color: var(--border-focus);
 }
 
 /* 导航 */
@@ -128,6 +93,8 @@ html.dark .al-sidebar {
 }
 .al-nav {
   flex: 1;
+  /* 左右各 12px 留白（与菜单留白统一为 12px）：
+     菜单、分组标题、底部退出按钮用同一个值，左右对称才不会显歪。 */
   padding: 0 var(--space-3) var(--space-3);
   display: flex;
   flex-direction: column;
@@ -144,9 +111,27 @@ html.dark .al-sidebar {
 .al-nav :deep(svg) {
   flex: none;
 }
+/* 分组小标题：小字、灰色、不可点击。
+   组不再折叠，所以它不是 button。 */
+.al-nav-group-title {
+  padding: var(--space-4) var(--space-3) var(--space-1);
+  font-size: 11px;
+  font-weight: var(--font-medium);
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  text-transform: none;
+  user-select: none;
+}
+
+.al-nav-group-title.is-current {
+  color: var(--text-secondary);
+}
+
 .al-nav-item {
   display: flex;
   align-items: center;
+  position: relative;
+  z-index: 1;
   gap: var(--space-3);
   /* 图标不被 flex 压缩，避免文字长时把 svg 挤扁 */
   flex-shrink: 0;
@@ -178,9 +163,56 @@ html.dark .al-sidebar {
   /* 左侧 2px 指示条：比纯底色更容易一眼定位当前页 */
   box-shadow: inset 2px 0 0 0 var(--accent);
 }
+/* 有滑动块时（桌面展开态）选中背景交给 .al-nav-pill，菜单项自己不再画 */
+.al-nav[data-indicator] .al-nav-item.router-link-exact-active,
+.al-nav[data-indicator] .al-nav-sub-item.router-link-exact-active {
+  background: transparent;
+  box-shadow: none;
+}
 /* 折叠态没地方显示指示条，改用更明显的底色 */
 .al-sidebar--collapsed .al-nav-item.router-link-exact-active {
   box-shadow: none;
+}
+
+/* ===== 滑动选中块（滑动选中块） =====
+   一个绝对定位的色块在列表里滑动到当前项，切换菜单时从旧位置滑过去。
+   首次定位和窗口缩放不播动画，只有路由切换才播（data-indicator="moving"）。 */
+.al-nav-list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.al-nav-pill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  border-radius: var(--radius-lg);
+  background: var(--accent-muted);
+  pointer-events: none;
+  z-index: 0;
+}
+/* 左侧 2.5px 竖条：色块滑到哪里，竖条跟到哪里 */
+.al-nav-pill::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 22%;
+  bottom: 22%;
+  width: 2.5px;
+  border-radius: 9999px;
+  background: var(--accent);
+}
+.al-nav[data-indicator='moving'] .al-nav-pill {
+  transition:
+    transform 0.24s cubic-bezier(0.32, 0.72, 0, 1),
+    height 0.24s cubic-bezier(0.32, 0.72, 0, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .al-nav[data-indicator='moving'] .al-nav-pill {
+    transition: none;
+  }
 }
 .al-nav-item-btn {
   width: 100%;
@@ -202,11 +234,15 @@ html.dark .al-sidebar {
   flex-shrink: 0;
 }
 .al-nav-sub {
-  padding-left: 36px;
+  /* 不再按层级缩进：所有菜单项跟仪表盘左对齐。
+     之前缩进 36px，结果只有第一项贴着边，其余全向右错开，看着像没对齐。 */
+  padding-left: 0;
 }
 .al-nav-sub-item {
   display: flex;
   align-items: center;
+  position: relative;
+  z-index: 1;
   gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
   min-height: 36px;
@@ -265,17 +301,73 @@ html.dark .al-sidebar {
   border-top: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
+  gap: var(--space-1);
+  /* 和菜单列表同一个 12px，整条侧栏左右留白一致 */
+  padding: var(--space-2) var(--space-3) var(--space-2);
 }
-.al-collapse-btn {
+/* 退出登录：整行按钮（同款），折叠态退化成居中图标 */
+.al-foot-account {
   display: flex;
   align-items: center;
-  justify-content: center;
-  padding: var(--space-3);
+  gap: var(--space-2);
   width: 100%;
+  height: 32px;
+  padding: 0 var(--space-3);
   border: none;
+  border-radius: var(--radius-lg);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+.al-foot-account:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.al-sidebar--collapsed .al-foot-account {
+  justify-content: center;
+  padding: 0;
+}
+.al-foot-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-2);
+}
+/* 折叠态：主题/折叠竖排居中，和上面的退出图标对齐成一列 */
+.al-sidebar--collapsed .al-foot-tools {
+  flex-direction: column;
+  padding: 0;
+}
+.al-sidebar--collapsed .al-collapse-btn {
+  margin-left: 0;
+}
+
+/* 移动端浮动菜单按钮：桌面端不显示 */
+.al-float-menu {
+  display: none;
+}
+
+.al-collapse-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  /* 一行布局：折叠按钮靠右，不再独占整行 */
+  margin-left: auto;
+  padding: 0;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
+  flex-shrink: 0;
   transition: background-color var(--duration-fast) var(--ease-out),
     color var(--duration-fast) var(--ease-out);
 }
@@ -290,23 +382,6 @@ html.dark .al-sidebar {
   display: flex;
   flex-direction: column;
   min-width: 0;
-}
-.al-header {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-  position: sticky;
-  top: 0;
-  z-index: 20;
-  /* sticky 顶栏的投影：滚动时内容从下方穿过，没有阴影会糊在一起 */
-  box-shadow: 0 1px 3px -1px hsl(240 5.9% 10% / 0.08);
-  backdrop-filter: saturate(180%) blur(8px);
-}
-html.dark .al-header {
-  box-shadow: 0 1px 3px -1px hsl(0 0% 0% / 0.5);
 }
 .al-icon-btn {
   display: inline-flex;
@@ -329,16 +404,10 @@ html.dark .al-header {
 .al-menu-btn {
   display: none;
 }
-.al-header-title {
-  font-size: var(--text-sm);
-  color: var(--text-muted);
-}
-.al-header-spacer {
-  flex: 1;
-}
 .al-content {
   flex: 1;
-  padding: var(--space-4);
+  /* 没有全局 header 了：内容区自己留出上边距，否则标题贴着窗口顶端 */
+  padding: var(--space-6) var(--space-4) var(--space-4);
   overflow-x: hidden;
   min-width: 0;
 }
@@ -347,11 +416,8 @@ html.dark .al-header {
 }
 
 @media (min-width: 768px) {
-  .al-header {
-    padding: var(--space-4) var(--space-8);
-  }
   .al-content {
-    padding: var(--space-6) var(--space-8);
+    padding: var(--space-8) var(--space-8) var(--space-6);
   }
 }
 
@@ -371,19 +437,22 @@ html.dark .al-header {
   .al-sidebar--open {
     transform: translateX(0);
   }
-  /* 移动端抽屉固定 256px：永远展开显示文字，不走 rail 模式 */
-  .al-menu-btn {
-    display: inline-flex;
-  }
-  /* 移动端抽屉不需要「收起侧栏」按钮 */
+  /* 移动端抽屉固定 240px：永远展开显示文字，不走 rail 模式 */
   .al-collapse-btn {
     display: none;
   }
-  .al-header-collapse {
-    display: none;
-  }
-  .al-logout-label {
-    display: none;
+  /* 没有 header 之后，菜单按钮改成浮在左上角的圆钮 */
+  .al-float-menu {
+    display: inline-flex;
+    position: fixed;
+    top: 12px;
+    left: 12px;
+    z-index: 700;
+    width: 38px;
+    height: 38px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+    box-shadow: 0 2px 8px -2px hsl(240 5.9% 10% / 0.12);
   }
   .al-overlay {
     display: block;

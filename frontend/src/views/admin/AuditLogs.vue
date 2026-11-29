@@ -198,7 +198,7 @@ onMounted(load)
       「其他系统事件」只从当前页里剔掉对账漂移与 3x-ui 写回失败记录；总数与翻页仍按全部系统事件计算。
     </p>
 
-    <Card :padding="false">
+    <Card ::padding="false">
       <div class="al-table-wrap">
         <table class="ch-table ch-table--nolasthide">
           <thead>

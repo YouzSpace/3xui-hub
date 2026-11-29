@@ -992,7 +992,7 @@ onActivated(() => { load(); loadRegions(); loadMonthTraffic() })
       </div>
     </div>
 
-    <Card padding="false">
+    <Card :padding="false">
       <div class="an-table-wrap">
         <table class="ch-table">
           <thead>
@@ -1329,7 +1329,7 @@ onActivated(() => { load(); loadRegions(); loadMonthTraffic() })
       </template>
     </Modal>
 
-    <!-- ── 服务器详情弹窗（对齐 FLYX：属性区 + 10 个操作）── -->
+    <!-- ── 服务器详情弹窗（属性区 + 10 个操作）── -->
     <ServerDetailModal
       v-model="detailOpen"
       :node="detailNode"

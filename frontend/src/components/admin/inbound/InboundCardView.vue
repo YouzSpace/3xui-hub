@@ -28,7 +28,7 @@ defineProps({
   hopSupportedFor: { type: Function, default: () => true },
 })
 
-const emit = defineEmits(['toggle-row', 'toggle-enabled', 'edit', 'delete', 'hop', 'relay', 'share'])
+const emit = defineEmits(['toggle-row', 'toggle-enabled', 'edit', 'delete', 'hop', 'share'])
 
 const keyOf = (ib) => `${ib.__nodeId}:${ib.id}`
 const nameOf = (ib) => displayName(ib) || ib.tag
@@ -67,7 +67,6 @@ const nameOf = (ib) => displayName(ib) || ib.tag
         <div class="ib-card-tags">
           <span class="ib-tag">{{ targetLabel(ib) }}</span>
           <span v-if="ib.__regionName" class="ib-tag">{{ ib.__regionName }}</span>
-          <span v-if="ib.__relayed" class="ib-tag ib-tag--relay">中转</span>
           <span v-if="hopBadge(ib)" class="ib-tag">{{ hopBadge(ib) }}</span>
         </div>
         <div class="ib-card-foot">
@@ -92,14 +91,6 @@ const nameOf = (ib) => displayName(ib) || ib.tag
               @click="emit('hop', ib)"
             >
               <Icon name="activity" :size="16" />
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              title="给这条入站配中转转发"
-              @click="emit('relay', ib)"
-            >
-              <Icon name="send" :size="16" />
             </Button>
             <Button size="sm" variant="ghost" title="分享连接参数" @click="emit('share', ib)">
               <Icon name="copy" :size="16" />

@@ -82,7 +82,7 @@ onMounted(load)
       </Button>
     </div>
 
-    <Card padding="false">
+    <Card :padding="false">
       <div class="admin-table-wrap">
         <table class="admin-table">
           <thead>
