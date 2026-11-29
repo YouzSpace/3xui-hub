@@ -32,6 +32,9 @@ type AdminAuthRoutes struct {
 	db   *sql.DB
 	now  func() time.Time
 	auth *loginGuard
+	// appKey 解人机验证 secret（site_configs 里加密存）。用 setter 注入而不是改构造签名，
+	// 免得动到一堆既有测试的调用点。
+	appKey []byte
 	// lookupAdmin 按用户名取登录所需凭据；查不到返回 (nil, nil)。
 	// 默认实现查 admins 表，单测替换成内存实现（不连库）。
 	lookupAdmin func(ctx context.Context, username string) (*adminCredentials, error)
@@ -59,6 +62,9 @@ func NewAdminAuthRoutes(app *httpx.App, db *sql.DB) *AdminAuthRoutes {
 	h.auditLogin = h.insertLoginFailureAudit
 	return h
 }
+
+// SetAppKey 注入 Crypt 密钥（人机验证 secret 解密用）。不注入时人机验证自动降级为未启用。
+func (h *AdminAuthRoutes) SetAppKey(key []byte) { h.appKey = key }
 
 // queryAdminByUsername 是 lookupAdmin 的生产实现。
 func (h *AdminAuthRoutes) queryAdminByUsername(ctx context.Context, username string) (*adminCredentials, error) {

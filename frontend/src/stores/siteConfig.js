@@ -24,10 +24,9 @@ export const useSiteConfigStore = defineStore('siteConfig', () => {
   const logo = computed(() => config.value.site_logo || '')
   const favicon = computed(() => config.value.site_favicon || '')
   const registerEmailVerify = computed(() => config.value.register_email_verify === true || config.value.register_email_verify === '1' || config.value.register_email_verify === 1)
-  // 人机验证：只有「开关打开 + 后端下发了 site_key」才渲染 widget。
+  // 人机验证：provider 是服务商标识（目前只有 turnstile），没配就是空。
   // secret 只在服务端，前端永远拿不到。
-  const truthy = (v) => v === true || v === '1' || v === 1 || v === 'true' || v === 'on'
-  const turnstileEnabled = computed(() => truthy(config.value.turnstile_enabled))
+  const turnstileEnabled = computed(() => String(config.value.captcha_provider || '') === 'turnstile')
   const turnstileSiteKey = computed(() => (turnstileEnabled.value ? String(config.value.turnstile_site_key || '') : ''))
 
   async function fetch() {

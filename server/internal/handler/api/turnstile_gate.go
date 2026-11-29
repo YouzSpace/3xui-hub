@@ -11,21 +11,29 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	lcrypto "controlhub-server/internal/crypto"
 	"controlhub-server/internal/httpx"
 )
 
 // turnstileEnabled 返回「当前是否启用人机验证」以及 secret。
-// 只读两个键，走 store 已有的 SiteConfigMany。
+// 配置键和 admin 侧一致：captcha_provider + turnstile_secret（加密存）。
 func (h *Handler) turnstileEnabled(ctx context.Context) (bool, string) {
-	values, err := h.store.SiteConfigMany(ctx, []string{"turnstile_enabled", "turnstile_secret_key"})
+	values, err := h.store.SiteConfigMany(ctx, []string{"captcha_provider", "turnstile_secret"})
 	if err != nil {
 		return false, ""
 	}
-	if !httpx.ConfigBool(values["turnstile_enabled"]) {
+	if strings.TrimSpace(values["captcha_provider"]) != "turnstile" {
 		return false, ""
 	}
-	secret := strings.TrimSpace(values["turnstile_secret_key"])
-	return secret != "", secret
+	enc := strings.TrimSpace(values["turnstile_secret"])
+	if enc == "" || h.cfg == nil || len(h.cfg.AppKey) == 0 {
+		return false, ""
+	}
+	plain, err := lcrypto.DecryptString(enc, h.cfg.AppKey)
+	if err != nil {
+		return false, ""
+	}
+	return true, plain
 }
 
 // turnstileGate 校验 token。未启用直接放行。

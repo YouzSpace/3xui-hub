@@ -14,6 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	lcrypto "controlhub-server/internal/crypto"
 	"controlhub-server/internal/httpx"
 )
 
@@ -26,12 +27,13 @@ func (h *AdminAuthRoutes) turnstileGate(c *gin.Context, token string) bool {
 	ctx := c.Request.Context()
 	values := h.readTurnstileConfig(ctx)
 
-	if !httpx.ConfigBool(values["turnstile_enabled"]) {
+	if strings.TrimSpace(values["captcha_provider"]) != "turnstile" {
 		return true
 	}
-	secret := strings.TrimSpace(values["turnstile_secret_key"])
+	// secret 是加密存的（和 smtp_password 同一套 Crypt），这里解出来
+	secret := h.decryptCaptchaSecret(values["turnstile_secret"])
 	if secret == "" {
-		// 开了开关却没填 secret：当作没启用，避免把所有人挡在外面
+		// 开了 provider 却没 secret：当作没启用，避免把所有人挡在外面
 		return true
 	}
 
@@ -49,7 +51,7 @@ func (h *AdminAuthRoutes) readTurnstileConfig(ctx context.Context) map[string]st
 		return out
 	}
 	rows, err := h.db.QueryContext(ctx,
-		"SELECT `key`, value FROM site_configs WHERE `key` IN ('turnstile_enabled','turnstile_secret_key')")
+		"SELECT `key`, value FROM site_configs WHERE `key` IN ('captcha_provider','turnstile_site_key','turnstile_secret')")
 	if err != nil {
 		return out
 	}
@@ -68,32 +70,30 @@ func (h *AdminAuthRoutes) readTurnstileConfig(ctx context.Context) map[string]st
 }
 
 
+// decryptCaptchaSecret 解 site_configs 里加密存的 secret。
+func (h *AdminAuthRoutes) decryptCaptchaSecret(encrypted string) string {
+	if encrypted == "" || h.appKey == nil {
+		return ""
+	}
+	plain, err := lcrypto.DecryptString(encrypted, h.appKey)
+	if err != nil {
+		return ""
+	}
+	return plain
+}
+
 // LoginConfig 是 GET /admin-api/login-config 的响应（登录页在未登录时读）。
 // 只出开关和 site_key，secret 永不下发。
 func (h *AdminAuthRoutes) LoginConfig(c *gin.Context) {
+	values := h.readTurnstileConfig(c.Request.Context())
 	enabled := false
 	siteKey := ""
-	if h.db != nil {
-		rows, err := h.db.QueryContext(c.Request.Context(),
-			"SELECT `key`, value FROM site_configs WHERE `key` IN ('turnstile_enabled','turnstile_site_key','turnstile_secret_key')")
-		if err == nil {
-			values := map[string]string{}
-			for rows.Next() {
-				var k string
-				var v *string
-				if rows.Scan(&k, &v) == nil && v != nil {
-					values[k] = *v
-				}
-			}
-			rows.Close()
-			// 三项齐全才算启用：只开开关没配 key 会让登录页渲染一个永远过不了的 widget
-			if httpx.ConfigBool(values["turnstile_enabled"]) &&
-				strings.TrimSpace(values["turnstile_site_key"]) != "" &&
-				strings.TrimSpace(values["turnstile_secret_key"]) != "" {
-				enabled = true
-				siteKey = values["turnstile_site_key"]
-			}
-		}
+	// 三项齐全才算启用：只开开关没配 key，登录页会渲染一个永远过不了的 widget
+	if strings.TrimSpace(values["captcha_provider"]) == "turnstile" &&
+		strings.TrimSpace(values["turnstile_site_key"]) != "" &&
+		strings.TrimSpace(values["turnstile_secret"]) != "" {
+		enabled = true
+		siteKey = values["turnstile_site_key"]
 	}
 	c.JSON(200, gin.H{
 		"code": 0,

@@ -280,6 +280,9 @@ export const adminApi = {
   auditLogs: (params) => client.get('/admin-api/audit-logs', { params }),
 
   // 邮箱
+  // 人机验证配置（独立域，和邮件设置无关）
+  getCaptcha: () => client.get('/admin-api/captcha'),
+  saveCaptcha: (data) => client.put('/admin-api/captcha', data),
   getEmail: () => client.get('/admin-api/email'),
   saveEmail: (data) => client.put('/admin-api/email', data),
   // account 可选：传池号 id 就用该号发（不传 = 站点默认账号）
