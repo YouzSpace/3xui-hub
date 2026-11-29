@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-
 )
 
 // 数据访问：与 Laravel 侧（Eloquent / Query Builder）逐条 SQL 对齐。
@@ -45,7 +44,18 @@ type Node struct {
 	Status       string
 	DriverConfig json.RawMessage // 原始 JSON 文本（NULL → nil）
 	Enabled      bool
+	// RegionID 是该节点的地区归属；nil = 未归属地区（仅用于展示 / 套餐地区过滤）。
+	RegionID *int64
+	// DispatchMode 是分发模式：full / group / inherit（默认）。决定下发是否按绑定分片。
+	DispatchMode string
 }
+
+// 分发模式取值（nodes.dispatch_mode）。
+const (
+	DispatchFull    = "full"    // 全量下发（不看绑定）
+	DispatchGroup   = "group"   // 仅下发绑到本节点的用户
+	DispatchInherit = "inherit" // 跟随绑定：沿用各调用点升级前的原判据（老数据行为不变）
+)
 
 // ConfigObject 解析 driver_config 为保序对象。
 func (n Node) ConfigObject() Object {
@@ -89,7 +99,7 @@ func (n Node) RoutingOptions() RoutingOptions {
 // 这是现状，不在本次迁移中改变）。
 func (r *Repo) XrayNodes(ctx context.Context) ([]Node, error) {
 	rows, err := r.DB.QueryContext(ctx,
-		"SELECT id, name, host, driver_type, status, driver_config, enabled FROM nodes WHERE driver_type = 'xray'")
+		"SELECT id, name, host, driver_type, status, driver_config, enabled, region_id, dispatch_mode FROM nodes WHERE driver_type = 'xray'")
 	if err != nil {
 		return nil, fmt.Errorf("查询 xray 节点失败: %w", err)
 	}
@@ -98,17 +108,22 @@ func (r *Repo) XrayNodes(ctx context.Context) ([]Node, error) {
 	var out []Node
 	for rows.Next() {
 		var (
-			n       Node
-			cfg     sql.NullString
-			enabled int64
+			n        Node
+			cfg      sql.NullString
+			enabled  int64
+			regionID sql.NullInt64
 		)
-		if err := rows.Scan(&n.ID, &n.Name, &n.Host, &n.DriverType, &n.Status, &cfg, &enabled); err != nil {
+		if err := rows.Scan(&n.ID, &n.Name, &n.Host, &n.DriverType, &n.Status, &cfg, &enabled, &regionID, &n.DispatchMode); err != nil {
 			return nil, fmt.Errorf("读取 xray 节点失败: %w", err)
 		}
 		if cfg.Valid {
 			n.DriverConfig = json.RawMessage(cfg.String)
 		}
 		n.Enabled = enabled != 0
+		if regionID.Valid {
+			v := regionID.Int64
+			n.RegionID = &v
+		}
 		out = append(out, n)
 	}
 	if err := rows.Err(); err != nil {
@@ -120,13 +135,14 @@ func (r *Repo) XrayNodes(ctx context.Context) ([]Node, error) {
 // NodeByID 重新读取节点（鉴权后取最新状态）。
 func (r *Repo) NodeByID(ctx context.Context, id int64) (Node, error) {
 	var (
-		n       Node
-		cfg     sql.NullString
-		enabled int64
+		n        Node
+		cfg      sql.NullString
+		enabled  int64
+		regionID sql.NullInt64
 	)
 	err := r.DB.QueryRowContext(ctx,
-		"SELECT id, name, host, driver_type, status, driver_config, enabled FROM nodes WHERE id = ?", id).
-		Scan(&n.ID, &n.Name, &n.Host, &n.DriverType, &n.Status, &cfg, &enabled)
+		"SELECT id, name, host, driver_type, status, driver_config, enabled, region_id, dispatch_mode FROM nodes WHERE id = ?", id).
+		Scan(&n.ID, &n.Name, &n.Host, &n.DriverType, &n.Status, &cfg, &enabled, &regionID, &n.DispatchMode)
 	if err != nil {
 		return Node{}, fmt.Errorf("读取节点 #%d 失败: %w", id, err)
 	}
@@ -134,6 +150,10 @@ func (r *Repo) NodeByID(ctx context.Context, id int64) (Node, error) {
 		n.DriverConfig = json.RawMessage(cfg.String)
 	}
 	n.Enabled = enabled != 0
+	if regionID.Valid {
+		v := regionID.Int64
+		n.RegionID = &v
+	}
 	return n, nil
 }
 
@@ -288,7 +308,7 @@ func (r *Repo) LoadRenderData(ctx context.Context, node Node) (*RenderData, erro
 		},
 	}
 
-	users, err := r.eligibleUsers(ctx, node.ID)
+	users, err := r.eligibleUsers(ctx, node)
 	if err != nil {
 		return nil, err
 	}
@@ -339,7 +359,6 @@ func (r *Repo) LoadRenderData(ctx context.Context, node Node) (*RenderData, erro
 	return d, nil
 }
 
-
 // enabledCertificates 读 TLS 证书库并按 id 索引（私钥解密）。
 //
 // 只有入站 streamSettings.tlsSettings.tlsCertId 引用到的证书才会被渲染使用；
@@ -382,21 +401,34 @@ func inboundIDs(inbounds []RenderInbound) []int64 {
 // 判据与 PHP 侧 eligibleUserRows() 一致：plan_id 非空 + enabled + traffic_disabled_at 为空，
 // **无 ORDER BY**（渲染顺序由调用方 payload 决定，不能在这里引入排序）。
 //
-// 地区分片（只在 nodeapi 侧过滤，不影响订阅/对账的判据）：
-//   - user_nodes 里本节点**没有任何绑定记录** → 全量下发（老行为，region_id/user_nodes
-//     都为空的老部署升级后行为不变）；
-//   - 本节点**有绑定记录** → 只下发绑到本节点的人。
+// 分发模式（nodes.dispatch_mode，分组分发）：
+//   - full → 全量下发，注入全部合格用户；
+//   - group → 只下发绑到本节点的用户（缺绑定的用户在该节点配置里不出现，这是分片本意）；
+//   - inherit（默认，老数据）→ 本节点一条绑定都没有 → 全量；否则只下发绑定到本节点的用户
+//     （本函数的原判据，空表 / 没归组的老机器升级后行为逐字节一致）。
 //
-// 有绑定但某个用户没绑到本节点时该用户不出现 —— 这是分片的本意，不是漏人。
-func (r *Repo) eligibleUsers(ctx context.Context, nodeID int64) ([]RenderUser, error) {
-	rows, err := r.DB.QueryContext(ctx,
-		"SELECT u.id, u.uuid, u.protocol, u.traffic_limit, u.expired_at FROM users u "+
-			"WHERE u.plan_id IS NOT NULL AND u.enabled = 1 AND u.traffic_disabled_at IS NULL "+
-			"AND ("+
-			"EXISTS (SELECT 1 FROM user_nodes un WHERE un.node_id = ?) "+
-			"AND EXISTS (SELECT 1 FROM user_nodes un2 WHERE un2.node_id = ? AND un2.user_id = u.id) "+
-			"OR NOT EXISTS (SELECT 1 FROM user_nodes un3 WHERE un3.node_id = ?)"+
-			")", nodeID, nodeID, nodeID)
+// 为什么不再用「节点有没有归属地区」判断：没归地区的老机器 region_id 全是 NULL，
+// 按它判空会让它们升级后对所有人全量下发，绑定形同作废。
+func (r *Repo) eligibleUsers(ctx context.Context, node Node) ([]RenderUser, error) {
+	const base = "SELECT u.id, u.uuid, u.protocol, u.traffic_limit, u.expired_at FROM users u " +
+		"WHERE u.plan_id IS NOT NULL AND u.enabled = 1 AND u.traffic_disabled_at IS NULL "
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	switch node.DispatchMode {
+	case "full":
+		rows, err = r.DB.QueryContext(ctx, base)
+	case "group":
+		rows, err = r.DB.QueryContext(ctx, base+
+			"AND EXISTS (SELECT 1 FROM user_nodes un WHERE un.node_id = ? AND un.user_id = u.id)",
+			node.ID)
+	default: // inherit
+		rows, err = r.DB.QueryContext(ctx, base+
+			"AND (NOT EXISTS (SELECT 1 FROM user_nodes un0 WHERE un0.node_id = ?) "+
+			"OR EXISTS (SELECT 1 FROM user_nodes un WHERE un.node_id = ? AND un.user_id = u.id))",
+			node.ID, node.ID)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("查询渲染用户失败: %w", err)
 	}

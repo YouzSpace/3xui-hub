@@ -154,7 +154,7 @@ func (h *Handler) successNoMsg(c *gin.Context, data any) {
 
 // fail 对齐 ApiResponse::error($msg, $code)（HTTP 200，前端只看 code）。
 func (h *Handler) fail(c *gin.Context, msg string, code int) {
-	writeJSON(c, phpEncode(jo("code", code, "msg", msg, "data", nil)))
+	writeJSONStatus(c, phpEncode(jo("code", code, "msg", msg, "data", nil)), code)
 }
 
 // failValidation 把校验失败渲染成 PHP 形态：HTTP 200 + code 500 + 合并文案。
@@ -183,6 +183,20 @@ func (h *Handler) notFoundRoute(c *gin.Context) {
 // writeJSON 输出 HTTP 200 + 给定 JSON 字节。
 func writeJSON(c *gin.Context, body []byte) {
 	c.Data(http.StatusOK, "application/json; charset=utf-8", body)
+}
+
+// jsonHTTPStatus 把业务 code 映射成真实 HTTP status（真源在 httpx.StatusForCode，
+// 这里只做包内别名，避免两套映射表漂移）。
+func jsonHTTPStatus(code int) int { return httpx.StatusForCode(code) }
+
+// writeJSONStatus 按业务 code 决定 HTTP status。
+//
+// 为什么必须给真实状态码：nginx 日志里「读到数据」和「未登录被拒」原先都是 200，
+// 入侵检测、限流、WAF 的按状态码匹配全部失效（安全审计 6.1：单分钟 762 次扫描在
+// 日志上与正常访问无法区分）。body 仍保留 code —— 前端拦截器把 HTTP status 与
+// body.code 归一成同一个 err.code 字段（frontend/src/api/client.js），前端零改动。
+func writeJSONStatus(c *gin.Context, body []byte, code int) {
+	c.Data(jsonHTTPStatus(code), "application/json; charset=utf-8", body)
 }
 
 // ---- 路径参数 ----

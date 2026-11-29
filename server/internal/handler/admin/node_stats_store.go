@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"strings"
 	"time"
 
@@ -20,17 +21,36 @@ import (
 // EligibleProtocolCounts 复刻 XrayConfigService::eligibleUsers() 的协议分布
 // （present 里的 client_count：有套餐 + 启用 + 未被关闭流量）。
 //
-// nodeID > 0 时按节点统计：user_nodes 里有该节点的绑定 → 只算绑到该节点的用户；
-// 该节点没有任何绑定记录（含老用户升级后的空表）→ 全量，与升级前一致。
+// nodeID > 0 时按节点统计，判据与 nodeapi.eligibleUsers 一致（nodes.dispatch_mode）：
+//   - full → 全量（不看绑定）；
+//   - group → 只算绑到本节点的用户；
+//   - inherit（默认，老数据）→ 本节点一条绑定都没有 → 全量；否则只算绑定到本节点的用户
+//     （本函数的原判据，升级后行为逐字节一致）。
+//
 // nodeID <= 0 → 不过滤（全局面板口径）。
 func (s *nodeSQLStore) EligibleProtocolCounts(ctx context.Context, nodeID int64) (map[string]int64, error) {
 	query := "SELECT u.protocol, COUNT(*) FROM users u WHERE u.plan_id IS NOT NULL AND u.enabled = 1 " +
 		"AND u.traffic_disabled_at IS NULL "
 	var args []any
 	if nodeID > 0 {
-		query += "AND (NOT EXISTS (SELECT 1 FROM user_nodes un0 WHERE un0.node_id = ?) " +
-			"OR EXISTS (SELECT 1 FROM user_nodes un WHERE un.node_id = ? AND un.user_id = u.id)) "
-		args = append(args, nodeID, nodeID)
+		var dispatchMode sql.NullString
+		if err := s.db.QueryRowContext(ctx, "SELECT dispatch_mode FROM nodes WHERE id = ?", nodeID).Scan(&dispatchMode); err != nil {
+			if err == sql.ErrNoRows {
+				return nil, fmt.Errorf("节点 %d 不存在", nodeID)
+			}
+			return nil, err
+		}
+		switch dispatchMode.String {
+		case "full":
+			// 全量下发：不加过滤。
+		case "group":
+			query += "AND EXISTS (SELECT 1 FROM user_nodes un WHERE un.node_id = ? AND un.user_id = u.id) "
+			args = append(args, nodeID)
+		default: // inherit
+			query += "AND (NOT EXISTS (SELECT 1 FROM user_nodes un0 WHERE un0.node_id = ?) " +
+				"OR EXISTS (SELECT 1 FROM user_nodes un WHERE un.node_id = ? AND un.user_id = u.id)) "
+			args = append(args, nodeID, nodeID)
+		}
 	}
 	query += "GROUP BY u.protocol"
 

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"sync"
+	"time"
 
 	"controlhub-server/internal/config"
 	"controlhub-server/internal/crypto"
@@ -49,31 +50,55 @@ func (a *App) DecryptNodeSecret(driverConfig sql.NullString) string {
 	return plain
 }
 
-// SessionStore 内存 session（sessionID → adminID）。
+// SessionEntry 是一个管理端会话的完整状态（安全审计 6.5）。
+//
+// 为什么要 IP/UA：升级前 session 只存 adminID，服务端不知道「谁在哪台设备登录」。
+// token 一旦被偷（XSS、日志泄露、共享电脑），攻击者可从任意 IP/设备无痕复用 ——
+// 报告实测：一个从未在该 IP 登录过的来源持有效会话访问后台 246 次，只能靠 UA 与
+// Referer 人工排除成站主本人，服务端全程没有任何告警。
+type SessionEntry struct {
+	AdminID   uint64
+	IP        string    // 首次登录 IP：只记不改，IP 变化只写日志（手机漫游很常见）
+	UA        string    // 首次登录 User-Agent：完全变化 = 换了客户端，强制重新登录
+	CreatedAt time.Time // 签发时间（会话硬过期判断用）
+	LastSeen  time.Time // 最后活跃时间
+}
+
+// SessionStore 内存 session（sessionID → SessionEntry）。
 // 并存期不读 Laravel 的 sessions 表（PHP 序列化格式不同），切 Go 后 admin 重新登录一次即可。
 type SessionStore struct {
 	mu sync.Mutex
-	m  map[string]uint64
+	m  map[string]SessionEntry
 }
 
 // NewSessionStore 创建空的 session 表。
 func NewSessionStore() *SessionStore {
-	return &SessionStore{m: make(map[string]uint64)}
+	return &SessionStore{m: make(map[string]SessionEntry)}
 }
 
 // Set 写入 session。
-func (s *SessionStore) Set(id string, adminID uint64) {
+func (s *SessionStore) Set(id string, e SessionEntry) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.m[id] = adminID
+	s.m[id] = e
 }
 
 // Get 读取 session。
-func (s *SessionStore) Get(id string) (uint64, bool) {
+func (s *SessionStore) Get(id string) (SessionEntry, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	v, ok := s.m[id]
 	return v, ok
+}
+
+// Touch 更新最后活跃时间（其它字段保持不变）。
+func (s *SessionStore) Touch(id string, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if e, ok := s.m[id]; ok {
+		e.LastSeen = now
+		s.m[id] = e
+	}
 }
 
 // Del 删除 session。
@@ -81,6 +106,13 @@ func (s *SessionStore) Del(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.m, id)
+}
+
+// Len 返回当前会话数（诊断/活跃会话展示用）。
+func (s *SessionStore) Len() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.m)
 }
 
 // NewSessionID 生成 32 字节随机 session id（hex）。

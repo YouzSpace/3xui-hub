@@ -18,6 +18,8 @@ import (
 	"strings"
 	"testing"
 
+	"controlhub-server/internal/httpx"
+
 	"github.com/gin-gonic/gin"
 	_ "github.com/go-sql-driver/mysql"
 )
@@ -48,6 +50,7 @@ var planRegion15DDL = []string{
 		sort int NOT NULL DEFAULT 0,
 		created_at timestamp NULL DEFAULT NULL,
 		updated_at timestamp NULL DEFAULT NULL,
+		strict tinyint(1) NOT NULL DEFAULT 0,
 		PRIMARY KEY (id),
 		UNIQUE KEY regions_name_unique (name)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
@@ -143,12 +146,13 @@ func plan15Call(t *testing.T, engine *gin.Engine, method, path, body string) pla
 	}
 	rec := httptest.NewRecorder()
 	engine.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("%s %s HTTP 状态 = %d（管理端口径恒为 200，body=%s）", method, path, rec.Code, rec.Body.String())
-	}
-	var resp plan15Response
+		var resp plan15Response
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("%s %s 响应不是合法 JSON: %v（body=%s）", method, path, err, rec.Body.String())
+	}
+	// 安全审计 6.1：HTTP 状态必须与 body.code 一致（401/404/422/503 返真状态码）。
+	if want := httpx.StatusForCode(resp.Code); rec.Code != want {
+		t.Fatalf("%s %s HTTP 状态 = %d，期望 %d（body code=%d，body=%s）", method, path, rec.Code, want, resp.Code, rec.Body.String())
 	}
 	return resp
 }

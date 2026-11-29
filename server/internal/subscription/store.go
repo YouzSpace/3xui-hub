@@ -190,6 +190,15 @@ func (r *SQLRepository) PlanByID(ctx context.Context, id int64) (*Plan, error) {
 	// 套餐可用地区（#地区功能-15）：与 planregion.Allowed 同一解析口径，
 	// 订阅侧按入站过滤时不再查一次库。
 	plan.RegionIDs, plan.RegionRestricted = planregion.Parse(regionIDs)
+	// 严格模式（regions.strict）必须在装配时就带上：入站级过滤（inboundRegionAllowed）
+	// 靠它决定「未归组的入站要不要发」，缺了就会出现「节点被 SQL 筛掉、入站照样输出」。
+	if plan.RegionRestricted && len(plan.RegionIDs) > 0 {
+		strict, serr := planregion.RegionStrict(ctx, r.DB, plan.RegionIDs)
+		if serr != nil {
+			return nil, serr
+		}
+		plan.RegionStrict = strict
+	}
 	return plan, nil
 }
 
@@ -228,15 +237,23 @@ func parseIDList(raw sql.NullString) []int64 {
 //
 // map[string]any 的协议参数与 PHP 的 $user->protocol 字符串比较同义。
 //
-// userID 的口径与 internal/handler/api 的 OnlineNodesForProtocol 一致：
-// user_nodes 里没有该用户的任何一行 → 不过滤（升级前行为）；有行 → 只留绑定的节点。
+// userID 的口径与 internal/handler/api 的 OnlineNodesForProtocol 一致，按节点的分发模式
+// （nodes.dispatch_mode）判定：
+//   - full → 全量下发（不看绑定）；
+//   - group → 只对绑定到它的用户下发；
+//   - inherit（默认，老数据）→ 该用户一条绑定都没有 → 全量；否则只对绑定用户下发
+//     （即升级前的原逻辑，老数据行为逐字节不变）。
+//
+// 注意 inherit 是「按用户」判空而不是「按节点」：绑定表里只有被分组过的用户才有行，
+// 按节点判空会让「这台机器有别人的绑定」变成对该用户也不下发，老用户订阅会凭空少节点。
+//
 // 套餐地区（#地区功能-15）走同一份口径（internal/planregion）：套餐不限地区时不加任何条件。
 func (r *SQLRepository) SubscribableNodes(ctx context.Context, protocol string, userID uint64) ([]Node, error) {
 	// api_key 必须一起取：它决定该节点走「并发组」还是「串行组」，
 	// 而 PHP 是先把并发组全部铺完、再跑串行组 —— 分组错了，链接顺序就会变。
 	// driver_config 必须一起取：host_v6 存在里面（nodes 表没有该列，老库也不做 ALTER），
 	// 订阅按入站地址族选地址时要用。
-	allowed, restricted, err := planregion.Allowed(ctx, r.DB, userID)
+	allowed, restricted, strict, err := planregion.Allowed(ctx, r.DB, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -255,14 +272,16 @@ func (r *SQLRepository) SubscribableNodes(ctx context.Context, protocol string, 
 			))
 		  )
 		  AND (
-			NOT EXISTS (SELECT 1 FROM user_nodes un0 WHERE un0.user_id = ?)
+			n.dispatch_mode = 'full'
 			OR EXISTS (SELECT 1 FROM user_nodes un WHERE un.user_id = ? AND un.node_id = n.id)
+			OR (n.dispatch_mode = 'inherit'
+			    AND NOT EXISTS (SELECT 1 FROM user_nodes un0 WHERE un0.user_id = ?))
 		  )`
 	args := []any{userID, userID}
 	if restricted {
 		// 按入站过滤（#入站级分组）：只留下「有效地区命中」入站的节点；
 		// 一个命中的入站都没有 → 整台节点不出现在订阅里。
-		clause, extra := planregion.InboundNodeFilter(allowed)
+		clause, extra := planregion.InboundNodeFilter(allowed, strict)
 		query += clause
 		args = append(args, extra...)
 	}

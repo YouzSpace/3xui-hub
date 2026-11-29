@@ -1,14 +1,18 @@
 package subscription
 
-// 订阅按用户绑定过滤（#地区功能-03）集成测试。
+// 订阅按「节点是否归属地区」过滤（#地区功能-03）集成测试。
 //
 // 全部打真实 MySQL（独立库 ch_region03_*，用例内自建、结束即删），连不上就 skip ——
-// 要验证的正是「user_nodes 里有没有该用户的行」如何改变 SQL 结果，
+// 要验证的正是「region_id 是否为空 + 用户有没有绑定到已归属节点」如何改变 SQL 结果，
 // 打桩只会测到自己的 if 判断，等于没测。
 //
+// 口径（与 nodeapi / api 同语义，按 nodes.dispatch_mode）：
+//   - full → 对所有用户全量下发；group → 只下发给绑定到它的用户；
+//   - inherit（默认）→ 该用户无任何绑定 → 全量，否则只发绑定节点。
+//
 // 变异测试靶子（去掉即必须变红）：
-//   - store.go 的 `NOT EXISTS (SELECT 1 FROM user_nodes un0 WHERE un0.user_id = ?)`
-//     兼容分支改成恒假 → TestRegion03UnboundUserGetsAllNodes 红。
+//   - store.go 的 `n.dispatch_mode = 'full'` 分支去掉 →
+//     TestRegion03FullNodesVisibleToBoundUser 红（full 节点被误按绑定切片）。
 
 import (
 	"context"
@@ -37,6 +41,7 @@ var region03SchemaDDL = []string{
 		status varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'offline',
 		traffic_multiplier decimal(6,2) DEFAULT NULL,
 		region_id bigint unsigned DEFAULT NULL,
+		dispatch_mode varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'inherit',
 		PRIMARY KEY (id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	`CREATE TABLE node_inbounds (
@@ -95,6 +100,16 @@ var region03SchemaDDL = []string{
 		region_ids json DEFAULT NULL,
 		PRIMARY KEY (id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+	// 分组严格模式（regions.strict）：planregion.Allowed 会读它决定是否收紧过滤。
+	`CREATE TABLE regions (
+		id bigint unsigned NOT NULL AUTO_INCREMENT,
+		name varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,
+		sort int NOT NULL DEFAULT 0,
+		strict tinyint(1) NOT NULL DEFAULT 0,
+		created_at timestamp NULL DEFAULT NULL,
+		updated_at timestamp NULL DEFAULT NULL,
+		PRIMARY KEY (id)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	// 端到端 Generate 用例会读站点配置；空表即「全部取默认值」。
 	`CREATE TABLE site_configs (
 		id bigint unsigned NOT NULL AUTO_INCREMENT,
@@ -127,13 +142,24 @@ func newRegion03Fixture(t *testing.T, schemaName string) *region03Fixture {
 	return &region03Fixture{repo: NewSQLRepository(db, nil), db: db}
 }
 
-// addNode 插一个节点；3x-ui 节点同时补一条 node_inbounds（否则它在原查询里也不可订阅）。
+// addNode 插一个节点（未归属地区）；3x-ui 节点同时补一条 node_inbounds。
 func (f *region03Fixture) addNode(t *testing.T, id int64, name, status string) {
 	t.Helper()
 	host := fmt.Sprintf("10.0.0.%d", id)
 	mustExec(t, f.db,
 		"INSERT INTO nodes (id, name, host, port, driver_type, status, enabled) VALUES (?, ?, ?, 443, '3x-ui', ?, 1)",
 		id, name, host, status)
+	mustExec(t, f.db,
+		"INSERT INTO node_inbounds (node_id, protocol, inbound_id) VALUES (?, 'vless', ?)", id, id)
+}
+
+// addAssignedNode 插一个已归属地区(region_id)的节点（+ 一条 node_inbounds）。
+func (f *region03Fixture) addAssignedNode(t *testing.T, id int64, name, status string, regionID int64) {
+	t.Helper()
+	host := fmt.Sprintf("10.1.0.%d", id)
+	mustExec(t, f.db,
+		"INSERT INTO nodes (id, name, host, port, driver_type, status, enabled, region_id) VALUES (?, ?, ?, 443, '3x-ui', ?, 1, ?)",
+		id, name, host, status, regionID)
 	mustExec(t, f.db,
 		"INSERT INTO node_inbounds (node_id, protocol, inbound_id) VALUES (?, 'vless', ?)", id, id)
 }
@@ -166,7 +192,18 @@ func equalIDs(t *testing.T, got, want []int64) {
 	}
 }
 
-// ─────────── 用例 1：用户无任何绑定 → 返回全部在线可订阅节点（老行为） ───────────
+// addModeNode 插一个指定分发模式的节点（+ 一条 node_inbounds）。
+func (f *region03Fixture) addModeNode(t *testing.T, id int64, name, status, mode string) {
+	t.Helper()
+	host := fmt.Sprintf("10.2.0.%d", id)
+	mustExec(t, f.db,
+		"INSERT INTO nodes (id, name, host, port, driver_type, status, enabled, dispatch_mode) VALUES (?, ?, ?, 443, '3x-ui', ?, 1, ?)",
+		id, name, host, status, mode)
+	mustExec(t, f.db,
+		"INSERT INTO node_inbounds (node_id, protocol, inbound_id) VALUES (?, 'vless', ?)", id, id)
+}
+
+// ─────────── 用例 1：无任何绑定的用户 → inherit 节点全量（老用户升级后行为不变） ───────────
 
 func TestRegion03UnboundUserGetsAllNodes(t *testing.T) {
 	f := newRegion03Fixture(t, "ch_region03_all")
@@ -181,13 +218,13 @@ func TestRegion03UnboundUserGetsAllNodes(t *testing.T) {
 	equalIDs(t, nodeIDs(nodes), []int64{1, 2, 3})
 }
 
-// ─────────── 用例 2：用户绑定 1 个节点（共 3 个在线）→ 只返回那 1 个 ───────────
+// ─────────── 用例 2：group 节点，只有绑定它的用户才看得到；无绑定用户也没有额外漏发 ───────────
 
-func TestRegion03BoundUserGetsOnlyBoundNode(t *testing.T) {
+func TestRegion03GroupNodeOnlyForBoundUser(t *testing.T) {
 	f := newRegion03Fixture(t, "ch_region03_one")
-	f.addNode(t, 1, "node-1", "online")
-	f.addNode(t, 2, "node-2", "online")
-	f.addNode(t, 3, "node-3", "online")
+	f.addModeNode(t, 1, "node-1", "online", "group")
+	f.addModeNode(t, 2, "node-2", "online", "group")
+	f.addModeNode(t, 3, "node-3", "online", "group")
 	f.bind(t, 7, 2)
 
 	nodes, err := f.repo.SubscribableNodes(context.Background(), "vless", 7)
@@ -196,39 +233,55 @@ func TestRegion03BoundUserGetsOnlyBoundNode(t *testing.T) {
 	}
 	equalIDs(t, nodeIDs(nodes), []int64{2})
 
-	// 同一份数据、没绑定的用户仍拿全部 —— 证明过滤是按用户走的，不是全局收敛
+	// 没绑定的用户：全部是三台 group 节点 → 一台都看不到（group 不看「无绑定即全量」）。
+	// 注意用户 8 在 user_nodes 里一条也没有，但节点模式是 group、不受 inherit 分支影响。
 	nodes, err = f.repo.SubscribableNodes(context.Background(), "vless", 8)
 	if err != nil {
 		t.Fatalf("查询失败: %v", err)
 	}
+	equalIDs(t, nodeIDs(nodes), []int64{})
+}
+
+// ─────────── 用例 2b：full + group 混布：full 的对绑定用户仍全量可见 ───────────
+
+func TestRegion03FullNodesVisibleToBoundUser(t *testing.T) {
+	f := newRegion03Fixture(t, "ch_region03_mix")
+	f.addModeNode(t, 1, "node-1", "online", "full")  // 全量
+	f.addModeNode(t, 2, "node-2", "online", "full")  // 全量
+	f.addModeNode(t, 3, "node-3", "online", "group") // 组内，绑给用户 7
+	f.addModeNode(t, 4, "node-4", "online", "group") // 组内，未绑给用户 7
+	f.bind(t, 7, 3)
+
+	nodes, err := f.repo.SubscribableNodes(context.Background(), "vless", 7)
+	if err != nil {
+		t.Fatalf("查询失败: %v", err)
+	}
+	// 1/2 full → 全量；3 group 且绑定 → 可见；4 group 未绑定 → 排除。
 	equalIDs(t, nodeIDs(nodes), []int64{1, 2, 3})
 }
 
-// ─────────── 用例 3：用户绑定的节点离线 → 返回空（不是返回全部） ───────────
+// ─────────── 用例 3：绑定的 group 节点离线 → 该节点不出现（inherit 无绑定节点仍在） ───────────
 
-func TestRegion03BoundNodeOfflineReturnsEmpty(t *testing.T) {
+func TestRegion03BoundNodeOfflineExcluded(t *testing.T) {
 	f := newRegion03Fixture(t, "ch_region03_offline")
-	f.addNode(t, 1, "node-1", "online")
-	f.addNode(t, 2, "node-2", "offline") // 绑给他的是这个，但离线
-	f.addNode(t, 3, "node-3", "online")
+	f.addModeNode(t, 1, "node-1", "online", "full")   // full → 对所有人可见
+	f.addModeNode(t, 2, "node-2", "offline", "group") // group、绑给用户 7、但离线
 	f.bind(t, 7, 2)
 
 	nodes, err := f.repo.SubscribableNodes(context.Background(), "vless", 7)
 	if err != nil {
 		t.Fatalf("查询失败: %v", err)
 	}
-	if len(nodes) != 0 {
-		t.Fatalf("绑定节点离线时必须返回空，实际返回 %v", nodeIDs(nodes))
-	}
+	equalIDs(t, nodeIDs(nodes), []int64{1})
 }
 
-// ─────────── 用例 4：两个用户绑定不同节点 → 各拿各的 ───────────
+// ─────────── 用例 4：两个用户绑定不同 group 节点 → 各拿各的 ───────────
 
 func TestRegion03TwoUsersGetOwnNodes(t *testing.T) {
 	f := newRegion03Fixture(t, "ch_region03_two")
-	f.addNode(t, 1, "node-1", "online")
-	f.addNode(t, 2, "node-2", "online")
-	f.addNode(t, 3, "node-3", "online")
+	f.addModeNode(t, 1, "node-1", "online", "group")
+	f.addModeNode(t, 2, "node-2", "online", "group")
+	f.addModeNode(t, 3, "node-3", "online", "group")
 	f.bind(t, 11, 1)
 	f.bind(t, 12, 3)
 

@@ -123,8 +123,8 @@ func TestLoginLocksAfterMaxAttempts(t *testing.T) {
 
 	for i := 1; i <= maxAttempts; i++ {
 		code, body := postLogin(t, f.h, "203.0.113.7", "admin", "wrong", "")
-		if code != http.StatusOK {
-			t.Fatalf("第 %d 次失败应为 401（HTTP 200 壳），得到 HTTP %d: %s", i, code, body)
+		if code != http.StatusUnauthorized {
+			t.Fatalf("第 %d 次失败应为 HTTP 401（安全审计 6.1），得到 HTTP %d: %s", i, code, body)
 		}
 		if got := decodeLogin(t, body); got.Code != 401 {
 			t.Fatalf("第 %d 次失败 code 应为 401，得到 %d: %s", i, got.Code, body)
@@ -261,7 +261,7 @@ func TestLoginSuccessClearsCounters(t *testing.T) {
 	// （若 clear 失效，计数从 4 继续累加，第 2 次就会 429 → 本段变红。）
 	for i := 1; i <= maxAttempts; i++ {
 		code, body := postLogin(t, f.h, ip, "admin", "wrong", "")
-		if code != http.StatusOK || decodeLogin(t, body).Code != 401 {
+		if code != http.StatusUnauthorized || decodeLogin(t, body).Code != 401 {
 			t.Fatalf("清零后第 %d 次失败应为 401，得到 HTTP %d: %s", i, code, body)
 		}
 	}
@@ -321,7 +321,7 @@ func TestLoginWrongOTPCountsAsFailure(t *testing.T) {
 	// 密码对但 2FA 错 → 计为失败。
 	for i := 1; i <= maxAttempts; i++ {
 		code, body := postLogin(t, h, "203.0.113.50", "admin", "pw", "000000")
-		if code != http.StatusOK || decodeLogin(t, body).Code != 401 {
+		if code != http.StatusUnauthorized || decodeLogin(t, body).Code != 401 {
 			t.Fatalf("第 %d 次 2FA 错误应为 401，得到 HTTP %d: %s", i, code, body)
 		}
 		// 确认确实走到了 2FA 分支（密码本身是对的），而不是在更早的分支失败。
@@ -347,7 +347,7 @@ func TestLoginGuardEnvOverrides(t *testing.T) {
 
 		const ip = "203.0.113.60"
 		for i := 1; i <= 2; i++ {
-			if code, body := postLogin(t, f.h, ip, "admin", "wrong", ""); code != http.StatusOK ||
+			if code, body := postLogin(t, f.h, ip, "admin", "wrong", ""); code != http.StatusUnauthorized ||
 				decodeLogin(t, body).Code != 401 {
 				t.Fatalf("阈值 2 时第 %d 次失败应为 401，得到 HTTP %d: %s", i, code, body)
 			}
@@ -413,7 +413,7 @@ func TestLoginIPPerMinuteLimit(t *testing.T) {
 	// 前 30 次放行（每次换个不存在的用户名，避免撞上账号维度）。
 	for i := 1; i <= defaultLoginIPPerMinute; i++ {
 		code, body := postLogin(t, f.h, ip, "ghost"+itoa(i), "x", "")
-		if code != http.StatusOK || decodeLogin(t, body).Code != 401 {
+		if code != http.StatusUnauthorized || decodeLogin(t, body).Code != 401 {
 			t.Fatalf("第 %d 次应在 IP 上限内放行（401），得到 HTTP %d: %s", i, code, body)
 		}
 	}
@@ -555,7 +555,7 @@ func TestLoginIPFailureSlidingWindow(t *testing.T) {
 	// 3 次失败，每次换一个用户名：账号维度一次都不会到阈值。
 	for i := 1; i <= 3; i++ {
 		code, body := postLogin(t, f.h, ip, "ghost"+itoa(i), "x", "")
-		if code != http.StatusOK || decodeLogin(t, body).Code != 401 {
+		if code != http.StatusUnauthorized || decodeLogin(t, body).Code != 401 {
 			t.Fatalf("第 %d 次失败应在 IP 窗口上限内放行（401），得到 HTTP %d: %s", i, code, body)
 		}
 	}
@@ -586,7 +586,7 @@ func TestLoginIPFailureSlidingWindow(t *testing.T) {
 
 	// 窗口重置后必须重新能拦住：证明不是「一旦放行就永久失效」。
 	for i := 1; i <= 3; i++ {
-		if code, body := postLogin(t, f.h, ip, "ghost2-"+itoa(i), "x", ""); code != http.StatusOK ||
+		if code, body := postLogin(t, f.h, ip, "ghost2-"+itoa(i), "x", ""); code != http.StatusUnauthorized ||
 			decodeLogin(t, body).Code != 401 {
 			t.Fatalf("第二轮第 %d 次失败应放行（401），得到 HTTP %d: %s", i, code, body)
 		}
@@ -704,7 +704,7 @@ func TestLoginGlobalFailureRateBlocksRotatingIPs(t *testing.T) {
 			// 每个用户名只用一次：账号维度永远到不了阈值。
 			user := "ghost-" + itoa(i) + "-" + itoa(j)
 			code, body := postLogin(t, f.h, ip, user, "x", "")
-			if code != http.StatusOK || decodeLogin(t, body).Code != 401 {
+			if code != http.StatusUnauthorized || decodeLogin(t, body).Code != 401 {
 				t.Fatalf("全站第 %d 次失败（阈值 %d）应放行（401），得到 HTTP %d: %s",
 					failures, defaultLoginGlobalFailMax, code, body)
 			}
@@ -801,7 +801,7 @@ func TestLoginGlobalCooldownExpiresAndRecovers(t *testing.T) {
 
 	// 窗口内失败数仍在上限之上：攻击者下一次失败会立刻重新触发一轮冷却，
 	// 也就是每轮冷却最多只能多试一次。
-	if code, body := postLogin(t, f.h, ip, "ghost-retry", "x", ""); code != http.StatusOK ||
+	if code, body := postLogin(t, f.h, ip, "ghost-retry", "x", ""); code != http.StatusUnauthorized ||
 		decodeLogin(t, body).Code != 401 {
 		t.Fatalf("重新触发前的这次失败应回 401，得到 HTTP %d: %s", code, body)
 	}

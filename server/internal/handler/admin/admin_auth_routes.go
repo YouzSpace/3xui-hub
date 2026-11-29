@@ -513,7 +513,7 @@ func (h *AdminAuthRoutes) Google2faDisable(c *gin.Context) {
 
 // fail 输出 PHP ApiResponse::error 口径。
 func (h *AdminAuthRoutes) fail(c *gin.Context, msg string, code int) {
-	writeJSON(c, phpEncode(jo("code", code, "msg", msg, "data", nil)))
+	writeJSONStatus(c, phpEncode(jo("code", code, "msg", msg, "data", nil)), code)
 }
 
 // ---- TOTP 工具 ----

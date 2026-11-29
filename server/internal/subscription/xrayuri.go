@@ -25,6 +25,17 @@ const (
 	xrayDefaultSNI  = "www.cloudflare.com"
 )
 
+// xrayDefaultVersion 是 nodes.driver_config 缺 xray_version 时的内核版本
+// （与 driver/xray 的 Version() 同口径）。
+const xrayDefaultVersion = "v26.3.27"
+
+// minMLKEMVersion 是 REALITY 要求 ClientHello 带 X25519MLKEM768 的内核版本门槛。
+//
+// Xray-core ≥ 26.9.8 时，ClientHello 不带 X25519MLKEM768（且排在 X25519 之前）
+// 的握手会被静默转到 fallback —— 表现为「能连但打不开网站」。老内核不认这个组，
+// 无条件下发会打断它们的握手，所以只在服务端版本够时输出。
+const minMLKEMVersion = "26.9.8"
+
 // XrayInboundURI 生成「该用户在该入站上」的分享链接（协议不支持时返回空串）。
 //
 // 导出给 driver/xray.SubscriptionURIs 复用（2026-11-22 合并：订阅链接唯一真相源）。
@@ -70,6 +81,71 @@ func flowApplies(inbound XrayInbound) bool {
 		security = "none"
 	}
 	return network == "tcp" && (security == "reality" || security == "tls")
+}
+
+// nodeSupportsMLKEM 判断节点的 xray 内核版本是否 ≥ minMLKEMVersion。
+//
+// 版本来源：nodes.driver_config 的 xray_version（缺省 v26.3.27）。
+// 解析不了/版本低于门槛一律 false：老内核会被 ML-KEM 打断，宁可不给。
+func nodeSupportsMLKEM(node Node) bool {
+	return versionAtLeast(node.XrayVersion(), minMLKEMVersion)
+}
+
+// XrayVersion 取节点 driver_config.xray_version（缺省 v26.3.27）。
+//
+// 与 driver/xray.Driver.Version() 同口径；坏 JSON / 键不存在都回落缺省值。
+func (n Node) XrayVersion() string {
+	if v := phpTrim(jsonFieldString(decodeJSONAny(n.DriverConfig), "xray_version")); v != "" {
+		return v
+	}
+	return xrayDefaultVersion
+}
+
+// versionAtLeast 比较点分版本：have ≥ need 时返回 true。
+//
+// 忽略前导 v 与 -beta/+build 等后缀（只比前三段数字）。解析不了返回 false ——
+// 无法确认版本时不下发任何依赖新内核的参数，保守优先。
+func versionAtLeast(have, need string) bool {
+	h, ok := parseVersionTriple(have)
+	if !ok {
+		return false
+	}
+	n, ok := parseVersionTriple(need)
+	if !ok {
+		return false
+	}
+	for i := 0; i < len(h); i++ {
+		if h[i] != n[i] {
+			return h[i] > n[i]
+		}
+	}
+	return true
+}
+
+// parseVersionTriple 把 "v26.9.8" / "26.9.8-beta1" / "26.9.8+build" 解成三段数字。
+// 缺段按 0 补（"26.9" → 26.9.0）；任何一段不是数字都判定为解析失败。
+func parseVersionTriple(raw string) ([3]int64, bool) {
+	out := [3]int64{}
+	s := phpTrim(raw)
+	s = strings.TrimPrefix(strings.TrimPrefix(s, "v"), "V")
+	// 丢掉 -beta / +build 这类后缀：版本比较只关心前三个数字段。
+	if i := strings.IndexAny(s, "-+"); i >= 0 {
+		s = s[:i]
+	}
+	if s == "" {
+		return out, false
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) > 3 {
+		parts = parts[:3]
+	}
+	for i, part := range parts {
+		if part == "" || len(part) > 9 || !isAllDigitsASCII(part) {
+			return out, false
+		}
+		out[i] = parseIntPrefix(part)
+	}
+	return out, true
 }
 
 func xrayVlessURI(node Node, inbound XrayInbound, user *User, host string) string {
@@ -118,6 +194,12 @@ func xrayVlessURI(node Node, inbound XrayInbound, user *User, host string) strin
 		// 后量子校验（pqv）
 		if pqv := phpTrim(jsonFieldString(client, "mldsa65Verify")); pqv != "" {
 			query += "&pqv=" + rawurlencode(pqv)
+		}
+		// X25519MLKEM768：只有服务端内核 ≥ 26.9.8 才下发（issue #152）。
+		// mihomo 的 support-x25519mlkem768 默认 false，必须由订阅显式打开；
+		// 老内核不认这个组，下发了反而打断握手 —— 版本拿不到就不输出（保守）。
+		if nodeSupportsMLKEM(node) {
+			query += "&support-x25519mlkem768=true"
 		}
 	case "tls":
 		sni := jsonFieldString(stream, "tlsSettings", "serverName")

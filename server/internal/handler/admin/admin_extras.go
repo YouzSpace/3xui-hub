@@ -240,5 +240,5 @@ func (h *AdminExtras) AppVersions(c *gin.Context) {
 
 // fail 输出 PHP ApiResponse::error 口径。
 func (h *AdminExtras) fail(c *gin.Context, msg string, code int) {
-	writeJSON(c, phpEncode(jo("code", code, "msg", msg, "data", nil)))
+	writeJSONStatus(c, phpEncode(jo("code", code, "msg", msg, "data", nil)), code)
 }

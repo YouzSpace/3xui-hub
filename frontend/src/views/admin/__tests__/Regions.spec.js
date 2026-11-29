@@ -34,7 +34,9 @@ const NODES = [
   { id: 14, name: 'free-1', host: 'f1.example.com', driver_type: '3xui', status: 'online', capacity: null, bound_users: 5, region_id: null },
 ]
 
-const OVERVIEW = { node_total: 4, capacity_total: 4000, capacity_used: 960 }
+// 卡片口径：已绑用户走 bound_users（去重人数），使用率 = capacity_used(席位)/capacity_total。
+// 故意让两者数值不同（960 席位 vs 900 人数），回归到「拿绑定行数当人数」会直接变红。
+const OVERVIEW = { node_total: 4, capacity_total: 4000, capacity_used: 960, bound_users: 900, unlimited_nodes: 2 }
 
 // 建议容量：接口按 Go 字段名直出（Suggest / Confidence / Reason），前端两种命名都认
 const RECS = {
@@ -44,8 +46,9 @@ const RECS = {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  adminApi.listRegions = vi.fn(() => Promise.resolve(REGIONS))
-  adminApi.listNodes = vi.fn(() => Promise.resolve(NODES))
+  // 每次返回副本：页面会就地改行（如严格开关的乐观回写），共享常量不能被一个用例改脏
+  adminApi.listRegions = vi.fn(() => Promise.resolve(REGIONS.map((r) => ({ ...r }))))
+  adminApi.listNodes = vi.fn(() => Promise.resolve(NODES.map((n) => ({ ...n }))))
   adminApi.regionOverview = vi.fn(() => Promise.resolve(OVERVIEW))
   // 入站归属（#入站级分组）：节点展开时带 inbounds（有效归属地区名）
   adminApi.listRegionNodes = vi.fn((id) =>
@@ -63,6 +66,9 @@ beforeEach(() => {
   )
   adminApi.deleteRegion = vi.fn(() => Promise.resolve({}))
   adminApi.balanceRegion = vi.fn(() => Promise.resolve({ moved: 0 }))
+  // 分组分发模式 / 严格模式：默认成功（各用例按需覆盖断言）
+  adminApi.setNodeDispatchMode = vi.fn(() => Promise.resolve({}))
+  adminApi.setRegionStrict = vi.fn(() => Promise.resolve({}))
   // 地区功能-22：默认无告警；推荐只给 hk-1（high）/ hk-2（low），其余拿不到
   adminApi.regionsAlerts = vi.fn(() => Promise.resolve({ alerts: [], counts: { warn: 0, critical: 0 } }))
   adminApi.capacityRecommend = vi.fn((id) => Promise.resolve(RECS[id] || null))
@@ -87,20 +93,31 @@ const mountPage = async () => {
 const regionRow = (wrapper, name) => wrapper.findAll('tbody tr.rg-row').find((tr) => tr.text().includes(name))
 
 describe('Regions.vue — 总览与地区列表', () => {
-  it('顶部总览渲染节点数 / 总容量 / 已绑 / 使用率', async () => {
+  // 剩余席位现算：在线且有容量上限的机器，逐台 capacity - bound_users，不足按 0。
+  // NODES 里只有 hk-1 满足（online / 2000 / 绑 600）= 1400；hk-2 离线、jp-1 / free-1 不限容量。
+  it('顶部总览渲染节点数 / 剩余席位 / 已绑（去重人数）/ 使用率', async () => {
     const wrapper = await mountPage()
 
     const values = wrapper.findAll('.rg-stat-value').map((n) => n.text())
-    expect(values).toEqual(['4', '4000', '960', '24%'])
+    // 已绑取 bound_users=900（去重人数）；使用率 = 席位 960 / 席位合计 4000 = 24%
+    expect(values).toEqual(['4', '1400', '900', '24%'])
+    // 口径说明统一在卡片下方一行：不再有「÷ 地区数」，改为按在线机器算剩余席位
+    const caption = wrapper.find('.rg-stats-caption').text()
+    expect(caption).toContain('剩余席位按在线机器计算')
+    expect(caption).toContain('2 台不限容量机器')
+    expect(caption).not.toContain('÷')
   })
 
   it('总览接口不可用时按地区汇总兜底，不抛错也不弹错误', async () => {
     adminApi.regionOverview = vi.fn(() => Promise.reject({ message: '404 page not found' }))
     const wrapper = await mountPage()
 
-    // 地区列表合计：capacity_total = 4000，capacity_used = 960，节点数用已加载节点数
+    // 剩余席位按已加载在线节点现算（始终 1400）；席位 960 / 4000 = 24%；
+    // bound_users 缺失时用各地区 user_count 之和（香港 900 + 日本 60 = 960）。
+    // 不限容量机器也按已加载节点现算：jp-1 + free-1 = 2 台。
     const values = wrapper.findAll('.rg-stat-value').map((n) => n.text())
-    expect(values).toEqual(['4', '4000', '960', '24%'])
+    expect(values).toEqual(['4', '1400', '960', '24%'])
+    expect(wrapper.find('.rg-stats-caption').text()).toContain('2 台不限容量机器')
     expect(toast.error).not.toHaveBeenCalled()
   })
 
@@ -149,6 +166,231 @@ describe('Regions.vue — 迁移入口', () => {
     expect(document.body.textContent).toContain('迁移 · hk-1')
     // 目标节点排除自己，其余 3 台都能选
     expect(wrapper.vm.targetOptions.map((o) => o.value)).toEqual([12, 13, 14])
+  })
+})
+
+describe('Regions.vue — 地区内节点改归属 / 移出', () => {
+  // 内表精确找节点行（外层还有一条 colspan 容器行，text 也含节点名）
+  const nodeRowOf = (wrapper, name) =>
+    wrapper.findAll('table.rg-table--inner tbody tr').find((tr) => tr.findAll('td')[0]?.text() === name)
+
+  it('展开地区后每个节点行都有「设置归属 / 容量」入口（不再只能在未归属块里改）', async () => {
+    const wrapper = await mountPage()
+    await regionRow(wrapper, '香港').trigger('click')
+    await flushPromises()
+
+    expect(nodeRowOf(wrapper, 'hk-1').findAll('button').some((b) => b.text() === '设置归属 / 容量')).toBe(true)
+    expect(nodeRowOf(wrapper, 'hk-2').findAll('button').some((b) => b.text() === '设置归属 / 容量')).toBe(true)
+  })
+
+  it('在地区内点「设置归属 / 容量」把节点移出地区（region_id=null）并刷新列表', async () => {
+    adminApi.setNodeRegion = vi.fn(() => Promise.resolve({}))
+    adminApi.setNodeCapacity = vi.fn(() => Promise.resolve({}))
+    const wrapper = await mountPage()
+    await regionRow(wrapper, '香港').trigger('click')
+    await flushPromises()
+    expect(adminApi.listRegions).toHaveBeenCalledTimes(1)
+
+    await nodeRowOf(wrapper, 'hk-1').findAll('button').find((b) => b.text() === '设置归属 / 容量').trigger('click')
+    await flushPromises()
+    expect(wrapper.vm.assignOpen).toBe(true)
+    // 下拉带「不设置」（= 移出）与当前归属「香港」
+    expect(wrapper.vm.regionOptions[0].label).toContain('不设置')
+    expect(wrapper.vm.regionOptions.map((o) => o.label)).toContain('香港')
+
+    // 选「全量」= 移出地区（region_id=null）
+    wrapper.vm.assignMode = 'full'
+    wrapper.vm.onModeChange()
+    wrapper.vm.assignRegionId = null
+    await wrapper.vm.saveAssign()
+    await flushPromises()
+
+    expect(adminApi.setNodeRegion).toHaveBeenCalledWith(11, null)
+    expect(toast.success).toHaveBeenCalledWith('已保存')
+    expect(adminApi.listRegions).toHaveBeenCalledTimes(2)
+  })
+
+  it('在地区内也能改容量（以前进了地区就改不了）', async () => {
+    adminApi.setNodeRegion = vi.fn(() => Promise.resolve({}))
+    adminApi.setNodeCapacity = vi.fn(() => Promise.resolve({}))
+    adminApi.setNodeDispatchMode = vi.fn(() => Promise.resolve({}))
+    const wrapper = await mountPage()
+    // 单元级调用 openAssign（不经点击）：节点行铺满内表，但这里只关心容量提交
+    wrapper.vm.openAssign(NODES.find((n) => n.id === 11))
+    await flushPromises()
+    wrapper.vm.assignCapacity = '5000'
+    await wrapper.vm.saveAssign()
+    await flushPromises()
+
+    expect(adminApi.setNodeCapacity).toHaveBeenCalledWith(11, 5000)
+  })
+})
+
+/**
+ * 分组分发模式：
+ *  - 弹窗三选（跟随 / 只发组内 / 全量），保存时把 mode 逐字提交给 setNodeDispatchMode；
+ *  - 选「全量」清空并禁用地区下拉，选「跟随」禁用但保留原归属；
+ *  - 列表「分发」列显示当前模式，缺省当「跟随」；
+ *  - 打开弹窗不再被「当前展开的地区」兜底污染归属（线上 bug：未归属节点被误划进展开的地区）。
+ */
+describe('Regions.vue — 分发模式', () => {
+  const nodeRowOf = (wrapper, name) =>
+    wrapper.findAll('table.rg-table--inner tbody tr').find((tr) => tr.findAll('td')[0]?.text() === name)
+
+  it('弹窗默认「跟随」，保存时提交 setNodeDispatchMode(inherit)', async () => {
+    adminApi.setNodeRegion = vi.fn(() => Promise.resolve({}))
+    adminApi.setNodeCapacity = vi.fn(() => Promise.resolve({}))
+    adminApi.setNodeDispatchMode = vi.fn(() => Promise.resolve({}))
+    const wrapper = await mountPage()
+
+    wrapper.vm.openAssign(NODES.find((n) => n.id === 14))
+    await flushPromises()
+    expect(wrapper.vm.assignMode).toBe('inherit')
+
+    await wrapper.vm.saveAssign()
+    await flushPromises()
+    expect(adminApi.setNodeDispatchMode).toHaveBeenCalledWith(14, 'inherit')
+  })
+
+  it('选「只发组内」必须带地区，提交 group 和选中的 region_id', async () => {
+    adminApi.setNodeRegion = vi.fn(() => Promise.resolve({}))
+    adminApi.setNodeCapacity = vi.fn(() => Promise.resolve({}))
+    adminApi.setNodeDispatchMode = vi.fn(() => Promise.resolve({}))
+    const wrapper = await mountPage()
+
+    // free-1 未归属：直接选 group 不选地区会被拦下，不写库
+    wrapper.vm.openAssign(NODES.find((n) => n.id === 14))
+    await flushPromises()
+    wrapper.vm.assignMode = 'group'
+    wrapper.vm.onModeChange()
+    wrapper.vm.assignRegionId = null
+    await wrapper.vm.saveAssign()
+    await flushPromises()
+    expect(adminApi.setNodeDispatchMode).not.toHaveBeenCalled()
+    expect(toast.error).toHaveBeenCalledWith('「只发组内」需要选择地区')
+
+    wrapper.vm.assignRegionId = 2
+    await wrapper.vm.saveAssign()
+    await flushPromises()
+    expect(adminApi.setNodeRegion).toHaveBeenCalledWith(14, 2)
+    expect(adminApi.setNodeDispatchMode).toHaveBeenCalledWith(14, 'group')
+  })
+
+  it('选「全量」时地区下拉清空（提交 null），选「跟随」恢复原归属', async () => {
+    adminApi.setNodeRegion = vi.fn(() => Promise.resolve({}))
+    adminApi.setNodeCapacity = vi.fn(() => Promise.resolve({}))
+    adminApi.setNodeDispatchMode = vi.fn(() => Promise.resolve({}))
+    const wrapper = await mountPage()
+
+    // hk-1 本来在地区 1
+    wrapper.vm.openAssign(NODES.find((n) => n.id === 11))
+    await flushPromises()
+    expect(wrapper.vm.assignRegionId).toBe(1)
+
+    wrapper.vm.assignMode = 'full'
+    wrapper.vm.onModeChange()
+    expect(wrapper.vm.assignRegionId).toBe(null)
+    expect(wrapper.vm.regionSelectDisabled).toBe(true)
+
+    await wrapper.vm.saveAssign()
+    await flushPromises()
+    expect(adminApi.setNodeRegion).toHaveBeenCalledWith(11, null)
+    expect(adminApi.setNodeDispatchMode).toHaveBeenCalledWith(11, 'full')
+
+    // 跟随：禁用地拉但保留原归属（不把节点移出去），mode 提交 inherit
+    wrapper.vm.openAssign(NODES.find((n) => n.id === 11))
+    await flushPromises()
+    wrapper.vm.assignMode = 'inherit'
+    wrapper.vm.onModeChange()
+    expect(wrapper.vm.assignRegionId).toBe(1)
+    expect(wrapper.vm.regionSelectDisabled).toBe(true)
+    await wrapper.vm.saveAssign()
+    await flushPromises()
+    expect(adminApi.setNodeRegion).toHaveBeenLastCalledWith(11, 1)
+    expect(adminApi.setNodeDispatchMode).toHaveBeenLastCalledWith(11, 'inherit')
+  })
+
+  it('列表「分发」列显示当前模式，缺省当「跟随」', async () => {
+    const nodes = NODES.map((n) => ({
+      ...n,
+      dispatch_mode: n.id === 11 ? 'group' : n.id === 13 ? 'full' : undefined,
+    }))
+    adminApi.listNodes = vi.fn(() => Promise.resolve(nodes))
+    adminApi.listRegionNodes = vi.fn((id) => Promise.resolve(nodes.filter((n) => n.region_id === id)))
+    const wrapper = await mountPage()
+
+    await regionRow(wrapper, '香港').trigger('click')
+    await flushPromises()
+    // hk-1 group → 组内；hk-2 未设 → 跟随
+    expect(nodeRowOf(wrapper, 'hk-1').findAll('td').map((td) => td.text())).toContain('组内')
+    expect(nodeRowOf(wrapper, 'hk-2').findAll('td').map((td) => td.text())).toContain('跟随')
+
+    // 未归属块里 free-1 未设 → 跟随
+    const freeRow = wrapper.findAll('tbody tr').find((tr) => tr.text().includes('free-1'))
+    expect(freeRow.findAll('td').map((td) => td.text())).toContain('跟随')
+  })
+
+  it('展开某地区后点「未归属节点」的设置按钮，不被兜底成那个地区（bug 回归）', async () => {
+    const wrapper = await mountPage()
+    await regionRow(wrapper, '香港').trigger('click')
+    await flushPromises()
+    expect(wrapper.vm.expandedId).toBe(1)
+
+    // 走真实按钮：未归属块 free-1 行的「设置归属 / 容量」
+    const freeRow = wrapper.findAll('tbody tr').find((tr) => tr.text().includes('free-1'))
+    await freeRow.findAll('button').find((b) => b.text() === '设置归属 / 容量').trigger('click')
+    await flushPromises()
+
+    // 旧实现 n.region_id ?? expandedId → 会把 1 填进来，一保存就把机器划进香港
+    expect(wrapper.vm.assignRegionId).toBe(null)
+  })
+})
+
+/**
+ * 严格模式（regions.strict）：地区行开关，切换时调 setRegionStrict(id, bool)。
+ */
+describe('Regions.vue — 地区严格模式', () => {
+  it('地区行有严格开关，打开时调 setRegionStrict(id, true) 并刷新', async () => {
+    adminApi.setRegionStrict = vi.fn(() => Promise.resolve({}))
+    const wrapper = await mountPage()
+
+    const sw = wrapper.find('[data-test="strict-1"]')
+    expect(sw.exists()).toBe(true)
+    expect(sw.element.checked).toBe(false)
+
+    await sw.setValue(true)
+    await flushPromises()
+
+    expect(adminApi.setRegionStrict).toHaveBeenCalledWith(1, true)
+    expect(adminApi.listRegions).toHaveBeenCalledTimes(2)
+  })
+
+  it('严格开关关闭时提交 false', async () => {
+    adminApi.setRegionStrict = vi.fn(() => Promise.resolve({}))
+    const regions = REGIONS.map((r) => ({ ...r, strict: r.id === 1 ? 1 : 0 }))
+    adminApi.listRegions = vi.fn(() => Promise.resolve(regions))
+    const wrapper = await mountPage()
+
+    const sw = wrapper.find('[data-test="strict-1"]')
+    expect(sw.element.checked).toBe(true)
+    await sw.setValue(false)
+    await flushPromises()
+    expect(adminApi.setRegionStrict).toHaveBeenCalledWith(1, false)
+  })
+
+  it('没有地区开严格时不显示说明；开了才显示', async () => {
+    const wrapper = await mountPage()
+    expect(wrapper.find('[data-test="strict-hint"]').exists()).toBe(false)
+
+    adminApi.setRegionStrict = vi.fn(() => Promise.resolve({}))
+    // 后端刷新后返回 strict=1
+    adminApi.listRegions = vi.fn(() => Promise.resolve(REGIONS.map((r) => ({ ...r, strict: r.id === 1 ? 1 : 0 }))))
+    await wrapper.find('[data-test="strict-1"]').setValue(true)
+    await flushPromises()
+
+    const hint = wrapper.find('[data-test="strict-hint"]')
+    expect(hint.exists()).toBe(true)
+    expect(hint.text()).toContain('只输出该组的机器')
   })
 })
 
@@ -293,6 +535,21 @@ describe('Regions.vue — 老用户批量入组', () => {
     const runBtn = footerButton('没有待入组用户')
     expect(runBtn).toBeTruthy()
     expect(runBtn.disabled).toBe(true)
+  })
+
+  it('有候选人但一批就全处理完（remaining=0）时按钮必须可点——不能因 remaining=0 误判「没人」', async () => {
+    // 复现线上 bug：140 个候选、单批上限 500，一批就全补完 → remaining=0。
+    // 旧逻辑按 remaining 判禁用，按钮被写成「没有待入组用户」且灰掉，管理员点了没反应。
+    adminApi.backfillRegions = vi.fn(() =>
+      Promise.resolve({ dry: true, candidates: 140, assigned: 280, users_done: 140, remaining: 0, by_node: [{ node_id: 33, count: 70 }], skipped: [] }),
+    )
+    const wrapper = await mountPage()
+    await wrapper.findAll('button').find((b) => b.text().includes('老用户批量入组')).trigger('click')
+    await flushPromises()
+
+    const runBtn = footerButton('确认入组')
+    expect(runBtn, '有 140 个待入组用户时按钮应是「确认入组」').toBeTruthy()
+    expect(runBtn.disabled).toBe(false)
   })
 
   it('预览接口失败时弹后端原话，不静默', async () => {
