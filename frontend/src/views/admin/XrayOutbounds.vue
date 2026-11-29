@@ -915,7 +915,7 @@ const removeSub = async (s) => {
       </div>
     </div>
 
-    <Card v-if="tab === 'outbounds'" padding="false">
+    <Card v-if="tab === 'outbounds'" :padding="false">
       <div class="an-table-wrap">
         <table class="ch-table">
           <thead>
@@ -964,7 +964,7 @@ const removeSub = async (s) => {
     </Card>
 
     <!-- 订阅（服务器池）-->
-    <Card v-if="tab === 'subscriptions'" padding="false">
+    <Card v-if="tab === 'subscriptions'" :padding="false">
       <div class="an-table-wrap">
         <table class="ch-table">
           <thead>

@@ -29,7 +29,7 @@ const current = computed(() => tabs.find((t) => t.key === active.value)?.comp)
 
 const switchTab = (key) => {
   if (key === active.value) return
-  router.replace({ path: '/admin/appearance', query: { ...route.query, tab: key } }).catch(() => {})
+  router.replace({ path: route.path, query: { ...route.query, tab: key } }).catch(() => {})
 }
 </script>
 

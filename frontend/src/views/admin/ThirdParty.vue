@@ -173,7 +173,7 @@ onActivated(load)
       拉取失败时保留上次成功缓存，后台每 2 小时自动拉取一次。
     </p>
 
-    <Card :padding="false" class="tp-table-card">
+    <Card ::padding="false" class="tp-table-card">
       <div class="tp-table-wrap">
         <table class="tp-table">
           <thead>

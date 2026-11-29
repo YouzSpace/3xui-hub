@@ -175,7 +175,7 @@ describe('Nodes.vue — 地区 / 绑定容量 / 配置来源', () => {
     adminApi.getNode = vi.fn((id) => Promise.resolve(REGION_NODES.find((n) => n.id === id)))
   })
 
-  it('列表列对齐 FLYX：状态 / 名称·地区 / IP / 版本 / 在线 / 流量 / 到期 / 操作', async () => {
+  it('列表列：状态 / 名称·地区 / IP / 版本 / 在线 / 流量 / 到期 / 操作', async () => {
     const wrapper = await mountPage()
     const heads = wrapper.findAll('thead th').map((th) => th.text())
     expect(heads).toEqual(['状态', '名称 / 地区', 'IP', '版本', '在线', '流量', '到期', '操作'])
@@ -308,10 +308,10 @@ describe('Nodes.vue — 容量建议', () => {
 })
 
 /**
- * 服务器页对齐 FLYX（2026-11）：详情弹窗的 10 个操作。
+ * 服务器页对齐 ：详情弹窗的 10 个操作。
  *
  * 三项要守住：
- *  1. 10 个按钮一个不少、顺序对齐 FLYX；
+ *  1. 10 个按钮一个不少、顺序固定；
  *  2. 后端没接口的（443 端口复用 / 回退）按钮显示为不可用，且 title 写明「后端待接入」；
  *  3. 可用按钮点了要发对应请求：调优 → sysctl、升级 → upgrade-agent、测试点 → test。
  */
@@ -335,7 +335,7 @@ describe('Nodes.vue — 服务器详情弹窗 10 个操作', () => {
 
   const actionButtons = () => [...document.body.querySelectorAll('[data-test="server-actions"] .sv-action')]
 
-  it('10 个操作全部在位，顺序对齐 FLYX', async () => {
+  it('10 个操作全部在位，顺序固定', async () => {
     const wrapper = await mountPage()
     await openDetailOf(wrapper, '裸机A')
     expect(actionButtons().map((b) => b.textContent.trim())).toEqual([
@@ -451,7 +451,7 @@ describe('Nodes.vue — 列表搜索 / 状态筛选', () => {
 })
 
 /**
- * 服务器页补齐 FLYX 剩余能力（2026-11）：
+ * 服务器页补齐 剩余能力：
  * 地区 / 客户端类型筛选、流量排序、备注搜索、详情弹窗三个 tab 的内容。
  *
  * 守两件事：

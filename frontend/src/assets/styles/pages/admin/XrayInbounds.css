@@ -125,7 +125,7 @@
 .an-hint--warn {
   color: var(--warning, #d97706);
 }
-/* ── 常用模板（对齐 FLYX 的「模板」区）──
+/* ── 常用模板（常用模板区）──
    两列小卡片：标题 + 一句话说明；当前命中的那张描边高亮。 */
 .an-presets {
   display: grid;

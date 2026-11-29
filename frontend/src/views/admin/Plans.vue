@@ -239,7 +239,7 @@ onActivated(load)
       <Button variant="primary" size="sm" @click="openCreate"><Icon name="plus" :size="16" /> 新建套餐</Button>
     </div>
 
-    <Card padding="false">
+    <Card :padding="false">
       <div class="pl-table-wrap">
         <table class="ch-table">
           <thead>

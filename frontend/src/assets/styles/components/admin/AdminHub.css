@@ -1,0 +1,96 @@
+/* AdminHub：一级菜单的 tab 容器 */
+
+.hub {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.hub-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-1);
+}
+
+.hub-title {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: var(--font-bold);
+  line-height: 1.3;
+}
+
+/* ── tab 栏：下划线选中态，紧贴标题下方── */
+.hub-tabs {
+  display: flex;
+  gap: 2px;
+  margin: var(--space-2) 0 var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.hub-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.hub-tab {
+  position: relative;
+  flex-shrink: 0;
+  padding: 8px 14px;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--font-medium);
+  cursor: pointer;
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  transition: color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out);
+}
+
+.hub-tab:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.hub-tab.is-active {
+  color: var(--text-primary);
+}
+
+/* 选中下划线压在容器边框上 */
+.hub-tab.is-active::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--accent);
+}
+
+.hub-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* ── 内容区 ──
+   子页面自己带着页面级标题（「用户」「余额」…），容器已经给了主标题，
+   所以这里统一隐藏，避免一个 tab 下面又出现一个大标题。 */
+.hub-body {
+  min-width: 0;
+}
+
+.hub-body :deep(.ch-page-title),
+.hub-body :deep(.ch-page-title--mb),
+.hub-body :deep(.ch-page-title-semi) {
+  display: none;
+}
+
+/* 说明文字也一起隐藏：那是写给「独立页面」的，放进 tab 里会重复 */
+.hub-body :deep(.ch-desc) {
+  display: none;
+}

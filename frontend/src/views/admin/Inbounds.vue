@@ -1,9 +1,9 @@
 <script setup>
 /**
- * 节点（入站/协议）一级页面 —— 对齐 FLYX 的「节点」页。
+ * 节点（入站/协议）一级页面 —— 「节点」页。
  *
  * 与旧的 XrayInbounds.vue 的关系：那是挂在「Xray 高级配置」里的单节点入站页，
- * 这里把它提成一级页面，并加上 FLYX 的浏览能力（表单/校验/弹窗仍复用同一套）：
+ * 这里把它提成一级页面，并加上 的浏览能力（表单/校验/弹窗仍复用同一套）：
  *   - 三视图：卡片 / 表格 / 紧凑列表（选择记 localStorage；视图组件在 components/admin/inbound/）
  *   - 按服务器分组（卡片/列表视图下面包组，表格视图是平铺 + 服务器列）
  *   - 五维筛选：服务器 / 地区 / 协议 / 是否中转 / 运行状态
@@ -34,7 +34,6 @@ import InboundListView from '@/components/admin/inbound/InboundListView.vue'
 import InboundFormModal from '@/components/admin/inbound/InboundFormModal.vue'
 import InboundScanModal from '@/components/admin/inbound/InboundScanModal.vue'
 import InboundHopModal from '@/components/admin/inbound/InboundHopModal.vue'
-import InboundRelayModal from '@/components/admin/inbound/InboundRelayModal.vue'
 import InboundShareModal from '@/components/admin/inbound/InboundShareModal.vue'
 
 const toast = useToast()
@@ -57,7 +56,7 @@ const writePref = (key, value) => {
   }
 }
 
-/* ── 视图 / 筛选 / 排序（FLYX 的三视图 + 五维筛选 + 排序） ────────── */
+/* ── 视图 / 筛选 / 排序（的三视图 + 五维筛选 + 排序） ────────── */
 
 const VIEW_KEY = 'inbounds-view-mode'
 const VIEW_MODES = ['cards', 'table', 'list']
@@ -436,7 +435,7 @@ const openHopFor = (ib) => {
 /** 节点页的端口跳跃按钮是否可用：只看该行服务器是否够新。 */
 const hopSupportedFor = (ib) => hopSupportedByNode.value[ib.__nodeId] !== false
 
-/* ── 单条入站的中转 / 分享（对齐 FLYX 的 relay-modal / share.tsx） ──
+/* ── 单条入站的中转 / 分享（中转 / 分享入口） ──
  *
  * 两个弹窗都只拿「当前这条入站 + 它所在服务器」：中转弹窗据此预填落地地址
  * （节点 host + 入站端口），分享弹窗据此渲染客户端连接参数。
@@ -445,22 +444,14 @@ const hopSupportedFor = (ib) => hopSupportedByNode.value[ib.__nodeId] !== false
  * 本轮没有挂这两个入口 —— 任务范围内只改节点页，那边保持原样。 */
 const relayTarget = ref(null)
 const shareTarget = ref(null)
-const relayOpen = ref(false)
 const shareOpen = ref(false)
 
 const nodeOf = (ib) => nodes.value.find((n) => n.id === ib.__nodeId) || null
 
-const openRelayFor = (ib) => {
-  relayTarget.value = ib
-  relayOpen.value = true
-}
 const openShareFor = (ib) => {
   shareTarget.value = ib
   shareOpen.value = true
 }
-
-/** 中转规则增删后刷新列表：行上的「中转」标签来自出站聚合，规则变了要重新拉。 */
-const onRelayChanged = () => fetchAll()
 
 onMounted(() => {
   // 表单打开后回填节点 host（HY2 证书按它做域名匹配）
@@ -546,7 +537,7 @@ const selectedIdsForTable = computed({
       </div>
     </div>
 
-    <!-- 状态计数（FLYX 用胶囊筛选条；这里用计数展示 + 状态下拉已在上方） -->
+    <!-- 状态计数（这里用计数展示 + 状态下拉） -->
     <div class="ib-statusbar">
       <span class="an-summary-chip">全部 <strong>{{ statusCounts.all }}</strong></span>
       <span class="an-summary-chip">运行中 <strong>{{ statusCounts.running }}</strong></span>
@@ -599,7 +590,6 @@ const selectedIdsForTable = computed({
     @edit="openEdit"
     @delete="remove"
     @hop="openHopFor"
-    @relay="openRelayFor"
     @share="openShareFor"
   />
 
@@ -611,7 +601,6 @@ const selectedIdsForTable = computed({
     @toggle-row="toggleRow"
     @edit="openEdit"
     @delete="remove"
-    @relay="openRelayFor"
     @share="openShareFor"
   />
 
@@ -629,7 +618,6 @@ const selectedIdsForTable = computed({
     @edit="openEdit"
     @delete="remove"
     @hop="openHopFor"
-    @relay="openRelayFor"
     @share="openShareFor"
   />
 
@@ -641,12 +629,6 @@ const selectedIdsForTable = computed({
   <InboundFormModal />
   <InboundScanModal />
   <InboundHopModal />
-  <InboundRelayModal
-    v-model="relayOpen"
-    :inbound="relayTarget"
-    :node="relayTarget ? nodeOf(relayTarget) : null"
-    @changed="onRelayChanged"
-  />
   <InboundShareModal
     v-model="shareOpen"
     :inbound="shareTarget"

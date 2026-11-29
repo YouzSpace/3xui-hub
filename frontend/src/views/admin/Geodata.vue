@@ -112,7 +112,7 @@ onActivated(load)
       </div>
     </div>
 
-    <Card padding="false">
+    <Card :padding="false">
       <div class="gd-table-wrap">
         <table class="ch-table ch-table--flat ch-table--nolasthide">
           <thead>
@@ -136,7 +136,7 @@ onActivated(load)
       </div>
     </Card>
 
-    <Card padding="false">
+    <Card :padding="false">
       <div class="gd-sub">
         <h2>节点同步状态</h2>
         <p class="gd-desc">最近一次分发的执行结果；节点离线时排队等待，上线后自动执行。</p>
