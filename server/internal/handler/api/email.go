@@ -95,7 +95,7 @@ func (h *Handler) handleEmailVerifySend(c *gin.Context) {
 	// 人机验证：挡在限流之后、真正发信之前。
 	// 用户明确要求「不发码就不发信」——这里不过就直接结束，不消耗 SMTP 额度。
 	turnstileToken, _ := input["turnstile_token"].(string)
-	if !h.turnstileGate(c, turnstileToken) {
+	if !h.captchaGate(c, turnstileToken) {
 		fail(c, "请先完成人机验证", 400)
 		return
 	}

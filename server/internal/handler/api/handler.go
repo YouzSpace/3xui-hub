@@ -120,6 +120,8 @@ func (h *Handler) Register(r gin.IRouter) {
 
 	// 认证（无需 Bearer）
 	r.GET("/api/captcha", h.handleCaptcha)
+	// ALTCHA 的 challenge 必须服务端签（前端没有 key），每次取一个新的
+	r.GET("/api/captcha/altcha-challenge", h.handleALTCHAChallenge)
 	r.POST("/api/login", h.handleLogin)
 	r.POST("/api/login-email", h.handleLoginEmail)
 	r.POST("/api/register", h.handleRegister)
@@ -167,13 +169,14 @@ var siteConfigKeys = []string{
 	"site_title", "site_subtitle", "site_description", "site_keywords",
 	"site_logo", "site_favicon", "register_email_verify", "announcement",
 	"feedback_link", "sub_clash_enabled", "sub_singbox_enabled",
+	"cap_endpoint", "cap_site_key",
 	// 反馈与联系二级页数据（JSON 数组 [{title,type,url}]，admin 站点设置维护）
 	"feedback_links",
 	"sub_show_flag", "sub_rename_enabled", "sub_rename_regex", "sub_rename_replacement",
 	// 自定义公开首页：前端读到空值就走默认首页，老面板行为不变
 	"home_custom_html", "home_custom_css",
 	// 人机验证：前端要 provider 判断渲染哪个 widget、要 site_key 才能渲染；secret 绝不在白名单里
-	"captcha_provider", "turnstile_site_key",
+	"captcha_provider", "captcha_fallback", "turnstile_site_key",
 }
 
 // handleSiteConfig 对齐 SiteConfig::getMany：缺失键补空串，且只输出白名单内的键。

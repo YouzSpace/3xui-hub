@@ -1,9 +1,14 @@
 <script setup>
 /**
- * 人机验证配置。独立成一个 tab 而不是塞在邮件设置里：
- * 后面还要接 hCaptcha / reCAPTCHA / 自建滑块，那些 key 跟 SMTP 无关。
+ * 人机验证配置。独立成一个 tab 而不是塞在邮件设置里：这些 key 跟 SMTP 无关。
  *
- * 目前只实现 Cloudflare Turnstile。provider 留空 = 不启用，登录/注册完全不受影响。
+ * 支持三种服务商，都可以选一个当主用、另一个当备用：
+ *   turnstile  Cloudflare Turnstile（免费、无感）
+ *   altcha     ALTCHA 自建 PoW（纯前端算力，服务端只验签）
+ *   cap        Cap 自建 PoW（需要单独跑一个 Cap 服务）
+ *
+ * 主服务商加载不出来（国内最常见）或者校验失败时，前端会自动切到备用。
+ * 两个都不选 = 不启用，登录注册完全不受影响。
  */
 import { computed, onMounted, ref } from 'vue'
 import Card from '@/components/ui/Card.vue'
@@ -20,19 +25,48 @@ const toast = useToast()
 const PROVIDERS = [
   { value: '', label: '不启用' },
   { value: 'turnstile', label: 'Cloudflare Turnstile' },
+  { value: 'altcha', label: 'ALTCHA（自建）' },
+  { value: 'cap', label: 'Cap（自建）' },
+]
+
+// 数值是「浏览器最多试多少次」的上限，实际平均试一半。
+// 括号里的秒数是本机实测的量级（4 核桌面浏览器），手机大概慢一倍。
+const DIFFICULTY = [
+  { value: '100000', label: '简单（约 0.5 秒）' },
+  { value: '500000', label: '较轻（约 1.5 秒）' },
+  { value: '1000000', label: '标准（约 3 秒）' },
+  { value: '3000000', label: '严格（约 8 秒）' },
 ]
 
 const form = ref({
   captcha_provider: '',
+  captcha_fallback: '',
   turnstile_site_key: '',
   turnstile_secret: '',
+  altcha_hmac_key: '',
+  altcha_max_number: '',
+  altcha_ttl_minutes: '',
+  cap_endpoint: '',
+  cap_site_key: '',
 })
 const loading = ref(false)
 const saving = ref(false)
-// secret 回显的是解密后的明文；留空提交表示「不改」，避免改个 site key 把 secret 清掉
-const secretTouched = ref(false)
+// 密钥类字段回显的是解密后的明文；留空提交表示「不改」，避免改个 site key 把密钥清掉
+const secretTouched = ref({ turnstile_secret: false, altcha_hmac_key: false })
 
-const enabled = computed(() => form.value.captcha_provider === 'turnstile')
+const enabled = computed(() => form.value.captcha_provider !== '')
+const fallbackOptions = computed(() =>
+  PROVIDERS.filter((p) => p.value !== form.value.captcha_provider),
+)
+const showTurnstile = computed(
+  () => form.value.captcha_provider === 'turnstile' || form.value.captcha_fallback === 'turnstile',
+)
+const showAltcha = computed(
+  () => form.value.captcha_provider === 'altcha' || form.value.captcha_fallback === 'altcha',
+)
+const showCap = computed(
+  () => form.value.captcha_provider === 'cap' || form.value.captcha_fallback === 'cap',
+)
 
 async function load() {
   loading.value = true
@@ -47,26 +81,37 @@ async function load() {
 }
 
 async function save() {
-  if (enabled.value) {
-    if (!form.value.turnstile_site_key.trim()) {
-      toast.error('启用 Turnstile 需要填 Site Key')
-      return
-    }
-    if (!form.value.turnstile_secret.trim()) {
-      toast.error('启用 Turnstile 需要填 Secret Key')
-      return
-    }
+  const p = form.value.captcha_provider
+  const fb = form.value.captcha_fallback
+  if (p !== '' && p === fb) {
+    toast.error('备用服务商不能和主服务商相同')
+    return
   }
+  if ((p === 'turnstile' || fb === 'turnstile') && !form.value.turnstile_site_key.trim()) {
+    toast.error('启用 Turnstile 需要填 Site Key')
+    return
+  }
+  if ((p === 'cap' || fb === 'cap') && !form.value.cap_endpoint.trim()) {
+    toast.error('启用 Cap 需要填服务地址')
+    return
+  }
+
   saving.value = true
   try {
     await adminApi.saveCaptcha({
-      captcha_provider: form.value.captcha_provider,
+      captcha_provider: p,
+      captcha_fallback: fb,
       turnstile_site_key: form.value.turnstile_site_key.trim(),
       // 没动过就传空串，后端会保留原值
-      turnstile_secret: secretTouched.value ? form.value.turnstile_secret.trim() : '',
+      turnstile_secret: secretTouched.value.turnstile_secret ? form.value.turnstile_secret.trim() : '',
+      altcha_hmac_key: secretTouched.value.altcha_hmac_key ? form.value.altcha_hmac_key.trim() : '',
+      altcha_max_number: form.value.altcha_max_number || '1000000',
+      altcha_ttl_minutes: form.value.altcha_ttl_minutes || '10',
+      cap_endpoint: form.value.cap_endpoint.trim(),
+      cap_site_key: form.value.cap_site_key.trim(),
     })
     toast.success('已保存')
-    secretTouched.value = false
+    secretTouched.value = { turnstile_secret: false, altcha_hmac_key: false }
     await load()
   } catch (e) {
     toast.error(e.message || '保存失败')
@@ -102,35 +147,128 @@ onMounted(load)
           wrapper-class="cap-select"
           :disabled="loading"
         />
-        <span class="cap-hint">{{ enabled ? '已启用' : '未启用' }}</span>
+        <span class="cap-hint-inline">{{ enabled ? '已启用' : '未启用' }}</span>
+      </div>
+      <div class="cap-row cap-row-fallback">
+        <span class="cap-label">备用服务商</span>
+        <Select
+          v-model="form.captcha_fallback"
+          :options="fallbackOptions"
+          size="sm"
+          wrapper-class="cap-select"
+          :disabled="loading || !enabled"
+        />
+        <span class="cap-hint-inline">
+          主服务商加载不出来或校验失败时自动切到它（选「不启用」= 不切换）
+        </span>
       </div>
       <p class="cap-tip">
         <Badge variant="info">说明</Badge>
         不启用时登录和注册完全不受影响，适合还没准备好 key 的部署。
       </p>
 
-      <template v-if="enabled">
-        <div class="cap-field">
-          <label class="cap-label">Site Key<span class="cap-req">*</span></label>
-          <Input v-model="form.turnstile_site_key" placeholder="0x4AAAAAAA..." />
-          <p class="cap-hint">公开 key，会下发到前端渲染 widget。</p>
+      <template v-if="showTurnstile">
+        <div class="cap-group">
+          <h2 class="cap-group-title">
+            Cloudflare Turnstile
+            <Badge v-if="form.captcha_provider === 'turnstile'" variant="success">主用</Badge>
+            <Badge v-else variant="default">备用</Badge>
+          </h2>
+          <div class="cap-field">
+            <label class="cap-label">Site Key<span class="cap-req">*</span></label>
+            <Input v-model="form.turnstile_site_key" placeholder="0x4AAAAAAA..." />
+            <p class="cap-hint">公开 key，会下发到前端渲染 widget。</p>
+          </div>
+          <div class="cap-field">
+            <label class="cap-label">Secret Key<span class="cap-req">*</span></label>
+            <Input
+              v-model="form.turnstile_secret"
+              type="password"
+              placeholder="输入后不会明文显示，留空则保持原值"
+              @input="secretTouched.turnstile_secret = true"
+            />
+            <p class="cap-hint">保密，只在服务端校验 token 时使用，加密存库。</p>
+          </div>
+          <p class="cap-tip">
+            <Badge variant="warning">测试</Badge>
+            想先跑通链路可以用 CF 官方测试密钥（永远通过）：Site Key
+            <code>1x00000000000000000000AA</code>，Secret Key
+            <code>1x0000000000000000000000000000000AA</code>。
+          </p>
         </div>
-        <div class="cap-field">
-          <label class="cap-label">Secret Key<span class="cap-req">*</span></label>
-          <Input
-            v-model="form.turnstile_secret"
-            type="password"
-            placeholder="输入后不会明文显示，留空则保持原值"
-            @input="secretTouched = true"
-          />
-          <p class="cap-hint">保密，只在服务端校验 token 时使用，加密存库。</p>
+      </template>
+
+      <template v-if="showAltcha">
+        <div class="cap-group">
+          <h2 class="cap-group-title">
+            ALTCHA
+            <Badge v-if="form.captcha_provider === 'altcha'" variant="success">主用</Badge>
+            <Badge v-else variant="default">备用</Badge>
+          </h2>
+          <div class="cap-field">
+            <label class="cap-label">HMAC Key<span class="cap-req">*</span></label>
+            <Input
+              v-model="form.altcha_hmac_key"
+              type="password"
+              placeholder="随便一串长随机字符串，留空则保持原值"
+              @input="secretTouched.altcha_hmac_key = true"
+            />
+            <p class="cap-hint">
+              自己定的密钥，服务端用它给 challenge 签名。不需要联网，不依赖任何第三方。
+            </p>
+          </div>
+          <div class="cap-field">
+            <label class="cap-label">难度</label>
+            <Select
+              v-model="form.altcha_max_number"
+              :options="DIFFICULTY"
+              size="sm"
+              wrapper-class="cap-select"
+            />
+            <p class="cap-hint">
+              浏览器要算的次数上限，越大越抗刷、用户也等得越久。改小会让脚本更容易暴力通过。
+            </p>
+          </div>
+          <div class="cap-field">
+            <label class="cap-label">有效期（分钟）</label>
+            <Input v-model="form.altcha_ttl_minutes" placeholder="10" />
+            <p class="cap-hint">
+              一次验证的结果多久内有效，范围 1~60。太短用户填表慢一点就失效，太长等于放宽重放窗口。
+            </p>
+          </div>
+          <p class="cap-tip">
+            <Badge variant="info">自建</Badge>
+            纯前端算力验证，零成本、不吃服务商额度。challenge 由本站
+            <code>/api/captcha/altcha-challenge</code> 下发，脚本随面板一起分发，不连任何第三方。
+          </p>
         </div>
-        <p class="cap-tip">
-          <Badge variant="warning">测试</Badge>
-          想先跑通链路可以用 CF 官方测试密钥（永远通过）：Site Key
-          <code>1x00000000000000000000AA</code>，Secret Key
-          <code>1x0000000000000000000000000000000AA</code>。上线前记得换成正式 key。
-        </p>
+      </template>
+
+      <template v-if="showCap">
+        <div class="cap-group">
+          <h2 class="cap-group-title">
+            Cap
+            <Badge v-if="form.captcha_provider === 'cap'" variant="success">主用</Badge>
+            <Badge v-else variant="default">备用</Badge>
+          </h2>
+          <div class="cap-field">
+            <label class="cap-label">服务地址<span class="cap-req">*</span></label>
+            <Input v-model="form.cap_endpoint" placeholder="https://cap.example.com/cap" />
+            <p class="cap-hint">
+              必须是浏览器能访问到的地址。自己部署的 Cap 还要加一个
+              <code>POST /siteverify</code> 路由（见文档）。
+            </p>
+          </div>
+          <div class="cap-field">
+            <label class="cap-label">Site Key</label>
+            <Input v-model="form.cap_site_key" placeholder="可留空" />
+            <p class="cap-hint">Cap 的公开标识，留空则用默认值。</p>
+          </div>
+          <p class="cap-tip">
+            <Badge variant="warning">需要额外服务</Badge>
+            Cap 是自建方案，要单独跑一个 Cap 服务（Node/Bun）。不跑服务就选 ALTCHA。
+          </p>
+        </div>
       </template>
     </Card>
   </div>
@@ -154,6 +292,9 @@ onMounted(load)
   gap: var(--space-3);
   flex-wrap: wrap;
 }
+.cap-row-fallback {
+  margin-top: var(--space-3);
+}
 .cap-label {
   font-size: var(--text-sm);
   color: var(--text-secondary);
@@ -172,8 +313,26 @@ onMounted(load)
   color: var(--text-muted);
   margin: 4px 0 0;
 }
+.cap-hint-inline {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
 .cap-field {
   margin-top: var(--space-4);
+}
+.cap-group {
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border-subtle);
+}
+.cap-group-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-primary);
 }
 .cap-tip {
   display: flex;

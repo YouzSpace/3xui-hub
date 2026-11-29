@@ -24,10 +24,14 @@ export const useSiteConfigStore = defineStore('siteConfig', () => {
   const logo = computed(() => config.value.site_logo || '')
   const favicon = computed(() => config.value.site_favicon || '')
   const registerEmailVerify = computed(() => config.value.register_email_verify === true || config.value.register_email_verify === '1' || config.value.register_email_verify === 1)
-  // 人机验证：provider 是服务商标识（目前只有 turnstile），没配就是空。
-  // secret 只在服务端，前端永远拿不到。
-  const turnstileEnabled = computed(() => String(config.value.captcha_provider || '') === 'turnstile')
+  // 人机验证：provider 是服务商标识（turnstile / altcha / cap），没配就是空。
+  // secret 只在服务端，前端永远拿不到；这里是渲染 widget 用的公开值。
+  const captchaProvider = computed(() => String(config.value.captcha_provider || ''))
+  const captchaFallback = computed(() => String(config.value.captcha_fallback || ''))
+  const turnstileEnabled = computed(() => captchaProvider.value === 'turnstile')
   const turnstileSiteKey = computed(() => (turnstileEnabled.value ? String(config.value.turnstile_site_key || '') : ''))
+  const capEndpoint = computed(() => (captchaProvider.value === 'cap' ? String(config.value.cap_endpoint || '') : ''))
+  const capSiteKey = computed(() => (captchaProvider.value === 'cap' ? String(config.value.cap_site_key || '') : ''))
 
   async function fetch() {
     if (loaded.value) return
@@ -86,5 +90,5 @@ export const useSiteConfigStore = defineStore('siteConfig', () => {
 
   // loaded 要导出：公开首页（不走 UserLayout）需要在 onMounted 里判断
   // 「配置是否已就位」，否则会读到 store 的初始空值。
-  return { config, title, subtitle, description, keywords, logo, favicon, registerEmailVerify, turnstileEnabled, turnstileSiteKey, loaded, fetch, updateConfig }
+  return { config, title, subtitle, description, keywords, logo, favicon, registerEmailVerify, captchaProvider, captchaFallback, turnstileEnabled, turnstileSiteKey, capEndpoint, capSiteKey, loaded, fetch, updateConfig }
 })
