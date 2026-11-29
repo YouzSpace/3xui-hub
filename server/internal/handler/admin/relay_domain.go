@@ -19,7 +19,9 @@ import (
 
 // RelayDomain 是中转域的 HTTP 处理器。
 type RelayDomain struct {
-	store   RelayStore
+	store RelayStore
+	// nodes 用来把规则下发到入口节点的指令队列（可为 nil：只做 CRUD 不下发）。
+	nodes   NodeStore
 	logger  *log.Logger
 	metrics RelayMetricsSink
 }
@@ -32,6 +34,7 @@ type RelayMetricsSink interface {
 // RelayDeps 是构造依赖。
 type RelayDeps struct {
 	Store   RelayStore
+	Nodes   NodeStore // 转发规则下发到节点用；nil 则只存库不下发
 	Logger  *log.Logger
 	Metrics RelayMetricsSink
 }
@@ -45,7 +48,7 @@ func NewRelayDomain(d RelayDeps) *RelayDomain {
 	if logger == nil {
 		logger = log.Default()
 	}
-	return &RelayDomain{store: d.Store, logger: logger, metrics: d.Metrics}
+	return &RelayDomain{store: d.Store, nodes: d.Nodes, logger: logger, metrics: d.Metrics}
 }
 
 // Register 注册中转域路由。
@@ -173,6 +176,8 @@ func (d *RelayDomain) tunnelUpdate(c *gin.Context) {
 		d.failServer(c, "更新中转线路", err)
 		return
 	}
+	// 状态切换（启用/停用）要落到节点：停用 = 新列表里没有它 = agent 关掉监听。
+	d.syncTunnel(ctx, id)
 	d.relayChanged("tunnel_update")
 	d.success(c, presentRelayTunnel(t), "保存成功")
 }
@@ -182,10 +187,19 @@ func (d *RelayDomain) tunnelDestroy(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if err := d.store.RelayTunnelDelete(c.Request.Context(), id); err != nil {
+	ctx := c.Request.Context()
+	// 删线路会连带删规则与端口，先把受影响的节点记下来再删，删完让它们清空监听。
+	var affected []uint64
+	if st, isSQL := d.store.(*relaySQLStore); isSQL {
+		if ids, err := st.affectedNodeIDs(ctx, id); err == nil {
+			affected = ids
+		}
+	}
+	if err := d.store.RelayTunnelDelete(ctx, id); err != nil {
 		d.failServer(c, "删除中转线路", err)
 		return
 	}
+	d.SyncNodes(ctx, affected)
 	d.relayChanged("tunnel_delete")
 	d.success(c, gin.H{"id": id}, "删除成功")
 }
@@ -250,6 +264,7 @@ func (d *RelayDomain) forwardStore(c *gin.Context) {
 		d.failServer(c, "新建转发规则", err)
 		return
 	}
+	d.syncForward(ctx, f.ID)
 	d.relayChanged("forward_create")
 	d.success(c, presentRelayForward(f), "新建成功")
 }
@@ -284,6 +299,7 @@ func (d *RelayDomain) forwardUpdate(c *gin.Context) {
 		d.failServer(c, "更新转发规则", err)
 		return
 	}
+	d.syncForward(ctx, id)
 	d.relayChanged("forward_update")
 	d.success(c, presentRelayForward(f), "保存成功")
 }
@@ -293,10 +309,19 @@ func (d *RelayDomain) forwardDestroy(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if err := d.store.RelayForwardDelete(c.Request.Context(), id); err != nil {
+	ctx := c.Request.Context()
+	// 端口随规则一起删，所以要先记下节点，删完再让它们按新列表关监听。
+	var affected []uint64
+	if st, isSQL := d.store.(*relaySQLStore); isSQL {
+		if ids, err := st.forwardNodeIDs(ctx, id); err == nil {
+			affected = ids
+		}
+	}
+	if err := d.store.RelayForwardDelete(ctx, id); err != nil {
 		d.failServer(c, "删除转发规则", err)
 		return
 	}
+	d.SyncNodes(ctx, affected)
 	d.relayChanged("forward_delete")
 	d.success(c, gin.H{"id": id}, "删除成功")
 }
