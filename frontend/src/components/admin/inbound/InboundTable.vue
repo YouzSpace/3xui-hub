@@ -75,11 +75,13 @@ const targetShort = (v) => CLIENT_OPTIONS.find((o) => o.value === v)?.short || v
 
 // ── 分组视图 ──────────────────────────────────────────────────────
 //
-// 每个客户端一组；一条入站可能同时出现在多组里（公共组 = 三组都出现），
-// 这是刻意的 —— 分组回答的是「这个客户端能拿到什么」，不是「这条入站属于谁」。
+// 按「下发目标组合」分组，**每条入站只出现一次**。
 //
-// 另外单列一个「不进订阅」组：socks/http/tunnel/wireguard 不产出链接，
-// 放进客户端组里会让人误以为它们也会出现在订阅里。
+// 为什么不按客户端分组（每条在三个组里各列一遍）：公共组那条会重复三次，
+// 列表被拉长一倍还多，管理员反而看不清有多少条入站。
+// 「某个客户端总共几条」由顶部总览回答（那是计数，不是重复罗列）。
+//
+// 组顺序：公共组排最前（最常见），其余按组合里的客户端顺序。
 const groups = computed(() => {
   const subscribable = []
   const nonSubscribable = []
@@ -88,18 +90,32 @@ const groups = computed(() => {
     else subscribable.push(ib)
   }
 
-  const out = CLIENT_OPTIONS.map((opt) => {
-    const list = subscribable.filter((ib) => allowsClient(ib.client_targets, opt.value))
-    return {
-      key: opt.value,
-      label: opt.label,
-      short: opt.short,
-      items: list,
-      count: list.length,
-      // 这一组里有多少条是「公共组」下发的（三家都发），便于区分专发与共用
-      publicCount: list.filter((ib) => isPublic(ib)).length,
-    }
-  })
+  // 按归一化后的目标集合分桶（空 = 公共组）
+  const buckets = new Map()
+  for (const ib of subscribable) {
+    const key = targetsOf(ib).join('+') || 'public'
+    if (!buckets.has(key)) buckets.set(key, [])
+    buckets.get(key).push(ib)
+  }
+
+  // 排序键：public 最前，其余按「在 AllClients 里的位次」拼出的字典序
+  const orderOf = (key) => {
+    if (key === 'public') return '0'
+    const idx = key.split('+').map((c) => String(CLIENT_OPTIONS.findIndex((o) => o.value === c)).padStart(2, '0'))
+    return '1' + idx.join('')
+  }
+
+  const out = [...buckets.entries()]
+    .sort((a, b) => (orderOf(a[0]) < orderOf(b[0]) ? -1 : 1))
+    .map(([key, items]) => ({
+      key,
+      // 组名直接用「下发目标」，与行内「下发」列同一口径，不另造概念
+      label: key === 'public' ? '公共组（三个客户端都发）' : targetsLabel(items[0].client_targets),
+      short: key === 'public' ? '公共组' : targetsLabel(items[0].client_targets),
+      items,
+      count: items.length,
+      isPublic: key === 'public',
+    }))
 
   if (nonSubscribable.length > 0) {
     out.push({
@@ -108,11 +124,23 @@ const groups = computed(() => {
       short: '不订阅',
       items: nonSubscribable,
       count: nonSubscribable.length,
-      publicCount: 0,
+      isPublic: false,
     })
   }
   return out
 })
+
+// 顶部总览：每个客户端实际能拿到几条（公共组计入每个客户端）。
+// 这是「计数」不是「罗列」—— 回答「Xray 用户有几条」而不用把同一行重复三遍。
+const clientTotals = computed(() =>
+  CLIENT_OPTIONS.map((opt) => ({
+    key: opt.value,
+    short: opt.short,
+    count: props.inbounds.filter(
+      (ib) => !CLIENTLESS_PROTOCOLS.includes(ib.protocol) && allowsClient(ib.client_targets, opt.value),
+    ).length,
+  })),
+)
 
 // 平铺视图：按「下发客户端」排序，同一客户端的排在一起，再看 id。
 const sortedInbounds = computed(() => {
@@ -152,15 +180,15 @@ const sortedInbounds = computed(() => {
         全部入站
       </button>
     </div>
-    <!-- 分组模式下顶部给一行总览：一眼看到每个客户端各几条 -->
+    <!-- 分组模式下顶部给一行总览：每个客户端实际能拿到几条（公共组计入每个客户端） -->
     <div v-if="viewMode === 'group'" class="an-viewbar-summary">
       <span
-        v-for="g in groups"
-        :key="g.key"
+        v-for="t in clientTotals"
+        :key="t.key"
         class="an-summary-chip"
-        :class="{ 'an-summary-chip--zero': g.count === 0 }"
+        :class="{ 'an-summary-chip--zero': t.count === 0 }"
       >
-        {{ g.short }} <strong>{{ g.count }}</strong>
+        {{ t.short }} <strong>{{ t.count }}</strong>
       </span>
     </div>
   </div>
@@ -170,10 +198,7 @@ const sortedInbounds = computed(() => {
     <div v-for="g in groups" :key="g.key" class="an-group">
       <div class="an-group-head">
         <span class="an-group-name">{{ g.label }}</span>
-        <span class="an-group-count">
-          {{ g.count }} 条
-          <span v-if="g.publicCount > 0" class="an-group-sub">（其中 {{ g.publicCount }} 条公共组）</span>
-        </span>
+        <span class="an-group-count">{{ g.count }} 条</span>
       </div>
       <div class="an-table-wrap">
         <table class="an-table">
@@ -193,7 +218,6 @@ const sortedInbounds = computed(() => {
               <th>端口</th>
               <th>传输</th>
               <th>安全</th>
-              <th>下发</th>
               <th>状态</th>
               <th>操作</th>
             </tr>
@@ -217,10 +241,6 @@ const sortedInbounds = computed(() => {
                 <Badge :variant="securityVariant(ib.security)">{{ ib.security === 'reality' ? 'Reality' : ib.security === 'tls' ? 'TLS' : '无' }}</Badge>
               </td>
               <td>
-                <span v-if="isPublic(ib)" class="an-targets--public">公共组</span>
-                <span v-else class="an-targets-mono">{{ targetsLabel(ib.client_targets) }}</span>
-              </td>
-              <td>
                 <Badge :variant="ib.enabled ? 'success' : 'warning'" dot>{{ ib.enabled ? '启用' : '停用' }}</Badge>
               </td>
               <td>
@@ -241,9 +261,7 @@ const sortedInbounds = computed(() => {
               </td>
             </tr>
             <tr v-if="g.items.length === 0">
-              <td colspan="9" class="ch-empty">
-                该客户端当前没有任何入站 —— 它拉订阅会拿到空列表
-              </td>
+              <td colspan="8" class="ch-empty">该分组下没有入站</td>
             </tr>
           </tbody>
         </table>
