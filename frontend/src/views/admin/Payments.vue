@@ -346,7 +346,7 @@ onActivated(load)
       </div>
     </Card>
 
-    <Card padding="false">
+    <Card :padding="false">
       <div class="pay-table-wrap">
         <table class="ch-table">
           <thead>

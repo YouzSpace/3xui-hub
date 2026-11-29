@@ -255,7 +255,7 @@ onMounted(load)
     <div class="hc-grid">
       <!-- 左：编辑 -->
       <div class="hc-edit">
-        <Card :padding="false">
+        <Card ::padding="false">
           <div class="hc-pane">
             <div class="hc-pane-head">
               <span class="hc-pane-title">HTML</span>
@@ -318,7 +318,7 @@ onMounted(load)
 
       <!-- 右：预览 -->
       <div class="hc-preview">
-        <Card :padding="false">
+        <Card ::padding="false">
           <div class="hc-pane-head">
             <span class="hc-pane-title">实时预览</span>
             <span class="hc-size">公开首页实际效果</span>

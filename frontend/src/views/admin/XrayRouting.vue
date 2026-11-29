@@ -142,7 +142,7 @@ const newRelayOutbound = () => {
   const q = { tab: 'outbounds', node: nodeId.value, relay: 1 }
   // 出站页现在是「Xray 高级配置」容器里的一个 Tab，走容器路径 + tab 参数；
   // relay=1 继续带上（出站页靠它决定是否展开中转出口）
-  router.push({ path: '/admin/nodes/xray', query: q })
+  router.push({ path: route.path, query: q })
 }
 
 // 规则列表「目标出站」显示名：中转出站（后端带 relay 标记）显示名字，避免裸 tag 认不出是谁的服务器
@@ -621,7 +621,7 @@ const conditionSummary = (r) => {
       </div>
     </Card>
 
-    <Card padding="false">
+    <Card :padding="false">
       <div class="an-table-wrap">
         <table class="ch-table">
           <thead>
@@ -678,7 +678,7 @@ const conditionSummary = (r) => {
     </Card>
 
     <!-- 实际下发规则预览（含渲染层自动护栏；issue #37） -->
-    <Card padding="false" class="an-preview">
+    <Card :padding="false" class="an-preview">
       <button type="button" class="an-preview-toggle" @click="previewOpen = !previewOpen">
         <Icon :name="previewOpen ? 'chevron-up' : 'chevron-down'" :size="16" />
         实际下发规则预览（含自动护栏，共 {{ renderPreview.length }} 条）

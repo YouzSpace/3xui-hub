@@ -256,7 +256,7 @@
 .ib-listactions {
   flex: none;
 }
-/* 状态圆点（FLYX 的运行中/异常/停用三态） */
+/* 状态圆点（运行中/异常/停用三态） */
 .ib-dot {
   width: 8px;
   height: 8px;

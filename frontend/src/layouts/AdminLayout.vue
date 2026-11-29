@@ -21,6 +21,7 @@ import { useAdminStore } from '@/stores/admin'
 import { useSiteConfigStore } from '@/stores/siteConfig'
 import { adminApi } from '@/api/admin'
 import { applyPanelColors, clearPanelColors } from '@/utils/panelColors'
+import { useNavPill } from '@/composables/useNavPill'
 
 provide('toast', useToast())
 
@@ -28,9 +29,10 @@ const admin = useAdminStore()
 const siteConfig = useSiteConfigStore()
 const router = useRouter()
 const route = useRoute()
+// 侧栏滑动选中块：一个色块跟着当前菜单滑动，而不是每项各画一块
+const { listRef: navListRef, pill: navPill, indicatorState: navIndicatorState } = useNavPill()
 
 const open = ref(false)
-const navSearch = ref('')
 const sidebarCollapsed = ref(false)
 const sidebarUserToggled = ref(false)
 // 移动端（<768px）侧栏是抽屉，必须显示文字；收起态只在桌面生效
@@ -54,71 +56,32 @@ const navItems = [
 
 const groups = [
   {
-    id: 'business',
-    label: '业务管理',
-    icon: 'briefcase',
-    items: [
-      { to: '/admin/users', name: 'admin-users', label: '用户', icon: 'users' },
-      { to: '/admin/plans', name: 'admin-plans', label: '套餐', icon: 'package' },
-      { to: '/admin/orders', name: 'admin-orders', label: '订单', icon: 'order' },
-      { to: '/admin/codes', name: 'admin-codes', label: '码管理', icon: 'ticket' },
-      { to: '/admin/balance', name: 'admin-balance', label: '余额', icon: 'wallet' },
-      { to: '/admin/invite-settings', name: 'admin-invite-settings', label: '邀请机制', icon: 'gift' },
-    ],
-  },
-  {
-    id: 'nodes',
-    label: '节点管理',
+    id: 'lines',
+    label: '线路',
     icon: 'server',
     items: [
-      // 服务器：物理机/面板机（对齐 FLYX 的「服务器」）
       { to: '/admin/nodes', name: 'admin-nodes', label: '服务器', icon: 'server' },
-      // 节点：入站/协议（对齐 FLYX 的「节点」，从 Xray 高级配置里提出来）
       { to: '/admin/inbounds', name: 'admin-inbounds', label: '节点', icon: 'activity' },
-      // 中转：链路编排（对齐 FLYX 的「中转」）
-      { to: '/admin/relay', name: 'admin-relay', label: '中转', icon: 'layers' },
-      { to: '/admin/regions', name: 'admin-regions', label: '地区与调度', icon: 'server' },
-      { to: '/admin/migrations', name: 'admin-migrations', label: '迁移历史', icon: 'refresh' },
-      { to: '/admin/nodes/multiplier', name: 'admin-node-multipliers', label: '流量倍率', icon: 'traffic' },
-      { to: '/admin/nodes/xray', name: 'admin-xray', label: 'Xray 高级配置', icon: 'activity' },
-      { to: '/admin/geodata', name: 'admin-geodata', label: 'Geo 数据', icon: 'globe' },
-      { to: '/admin/certificates', name: 'admin-certificates', label: '证书管理', icon: 'lock' },
+      { to: '/admin/regions', name: 'admin-regions', label: '地区', icon: 'globe' },
     ],
   },
   {
-    id: 'upstream',
-    label: '上游货源',
-    icon: 'layers',
+    id: 'delivery',
+    label: '分发',
+    icon: 'users',
     items: [
-      { to: '/admin/upstream/third-party', name: 'admin-upstream-third-party', label: '第三方机场', icon: 'globe' },
-    ],
-  },
-  {
-    id: 'site',
-    label: '站点运营',
-    icon: 'edit',
-    items: [
-      { to: '/admin/site-settings', name: 'admin-site-settings', label: '网站信息', icon: 'edit' },
-      { to: '/admin/appearance', name: 'admin-appearance', label: '主页与配色', icon: 'palette' },
-      { to: '/admin/announcement', name: 'admin-announcement', label: '公告与联系', icon: 'edit' },
-      { to: '/admin/tutorials', name: 'admin-tutorials', label: '教程', icon: 'copy' },
-      { to: '/admin/subscription-settings', name: 'admin-subscription-settings', label: '订阅配置', icon: 'refresh' },
+      { to: '/admin/users', name: 'admin-users', label: '用户', icon: 'users' },
+      { to: '/admin/subscription', name: 'admin-subscription', label: '订阅', icon: 'package' },
     ],
   },
   {
     id: 'system',
-    label: '系统设置',
+    label: '系统',
     icon: 'settings',
     items: [
-      { to: '/admin/system-status', name: 'admin-system-status', label: '系统监控', icon: 'activity' },
-      { to: '/admin/audit-logs', name: 'admin-audit-logs', label: '操作审计', icon: 'search' },
-      { to: '/admin/settings', name: 'admin-settings', label: '管理员账户', icon: 'shield' },
-      { to: '/admin/domains', name: 'admin-domains', label: '域名与证书', icon: 'globe' },
-      { to: '/admin/payments', name: 'admin-payments', label: '支付配置', icon: 'payment' },
-      { to: '/admin/app-version', name: 'admin-app-version', label: 'App 版本', icon: 'package' },
-      { to: '/admin/email', name: 'admin-email', label: '邮箱服务', icon: 'mail' },
-      { to: '/admin/telegram', name: 'admin-telegram', label: 'Telegram 机器人', icon: 'send' },
-      { to: '/admin/backup', name: 'admin-backup', label: '数据备份', icon: 'inbox' },
+      { to: '/admin/site', name: 'admin-site', label: '站点', icon: 'edit' },
+      { to: '/admin/xray', name: 'admin-xray', label: 'Xray', icon: 'activity' },
+      { to: '/admin/system', name: 'admin-system', label: '设置', icon: 'settings' },
     ],
   },
 ]
@@ -147,32 +110,14 @@ const readExpandedGroups = () => {
 
 const expandedGroups = ref(readExpandedGroups())
 
-// 搜索过滤：项名命中即保留；搜索时所有组强制展开（否则命中被折叠藏起来）
-const keyword = computed(() => navSearch.value.trim().toLowerCase())
+// 侧栏不提供搜索：9 个入口一眼扫完，搜索框只占地方（已移除）
+const visibleGroups = computed(() => groups.map((g) => ({ ...g, visibleItems: g.items })))
 
-const matchItems = (items) =>
-  items.filter((item) => !keyword.value || item.label.toLowerCase().includes(keyword.value))
+const showNavItems = computed(() => navItems)
 
-/** 当前路由所在分组 id（默认展开 + 高亮用） */
-const currentGroupId = computed(
-  () => groups.find((g) => g.items.some((i) => route.path === i.to))?.id || ''
-)
-
-/** 只保留「当前组」或「搜索命中」的组 */
-const visibleGroups = computed(() =>
-  groups
-    .map((g) => ({ ...g, visibleItems: matchItems(g.items) }))
-    .filter((g) => g.id === currentGroupId.value || g.visibleItems.length > 0)
-)
-
-const showNavItems = computed(() => matchItems(navItems))
-
-const isGroupExpanded = (id) => {
-  if (keyword.value) return true
-  const saved = expandedGroups.value[id]
-  if (saved === undefined) return id === currentGroupId.value
-  return saved
-}
+// 分组不再折叠：29 项收成 8 项之后不需要「收起不看的组」，
+// 折叠反而让用户多点一次。的侧栏也是平铺的（组名只是小字标签）。
+const isGroupExpanded = () => true
 
 const isGroupActive = (group) => group.items.some((i) => route.path === i.to)
 
@@ -252,7 +197,6 @@ const onLogout = async () => {
           </span>
           <span class="al-brand-text">
             <span class="al-brand-name">{{ siteConfig.title }}</span>
-            <span class="al-brand-sub">管理控制台</span>
           </span>
         </template>
         <span v-else class="al-brand-logo al-brand-logo--collapsed">
@@ -261,14 +205,16 @@ const onLogout = async () => {
         </span>
       </div>
 
-      <div v-if="isNarrow || !sidebarCollapsed" class="al-search">
-        <Icon name="search" :size="16" class="al-search-icon" />
-        <input v-model="navSearch" class="al-search-input" type="text" placeholder="搜索菜单…" />
-      </div>
-
-      <nav class="al-nav">
+      <nav class="al-nav" :data-indicator="!sidebarCollapsed && !isNarrow ? navIndicatorState() : undefined">
         <!-- ===== 展开态：分组可折叠，子项缩进 ===== -->
         <template v-if="isNarrow || !sidebarCollapsed">
+          <div ref="navListRef" class="al-nav-list">
+          <span
+            v-if="navPill"
+            aria-hidden="true"
+            class="al-nav-pill"
+            :style="{ height: navPill.h + 'px', transform: `translateY(${navPill.y}px)` }"
+          />
           <RouterLink
             v-for="item in showNavItems"
             :key="item.name"
@@ -281,20 +227,10 @@ const onLogout = async () => {
           </RouterLink>
 
           <div v-for="g in visibleGroups" :key="g.id" class="al-nav-group">
-            <button
-              class="al-nav-item al-nav-item-btn"
-              :class="{ 'is-open': isGroupExpanded(g.id), 'is-current': isGroupActive(g) }"
-              @click="toggleGroup(g.id)"
-            >
-              <Icon :name="g.icon" :size="16" />
-              <span>{{ g.label }}</span>
-              <Icon
-                :name="isGroupExpanded(g.id) ? 'chevron-down' : 'chevron-right'"
-                :size="16"
-                class="al-nav-arrow"
-              />
-            </button>
-            <div v-show="isGroupExpanded(g.id)" class="al-nav-sub">
+            <div class="al-nav-group-title" :class="{ 'is-current': isGroupActive(g) }">
+              {{ g.label }}
+            </div>
+            <div class="al-nav-sub">
               <RouterLink
                 v-for="item in g.visibleItems"
                 :key="item.name"
@@ -308,9 +244,7 @@ const onLogout = async () => {
             </div>
           </div>
 
-          <p v-if="!showNavItems.length && !visibleGroups.length" class="al-nav-empty">
-            没有匹配的菜单
-          </p>
+          </div>
         </template>
 
         <!-- ===== 收起态：扁平图标条，组间分隔线，无缩进无文字 ===== -->
@@ -342,43 +276,48 @@ const onLogout = async () => {
         </template>
       </nav>
 
+      <!--
+        底部两块：上面是退出登录整行入口，下面是主题/折叠小图标条。
+        之前退出和折叠挤在同一行，还在最右边，点起来别扭；折叠态干脆整个消失。
+      -->
       <div class="al-sidebar-foot">
-        <button
-          class="al-collapse-btn"
-          type="button"
-          :title="sidebarCollapsed ? '展开侧栏' : '收起侧栏'"
-          @click="toggleSidebar"
-        >
-          <Icon :name="sidebarCollapsed ? 'chevrons-right' : 'chevrons-left'" :size="16" />
+        <button class="al-foot-account" type="button" title="退出登录" @click="onLogout">
+          <Icon name="logout" :size="16" />
+          <span v-if="!sidebarCollapsed">退出登录</span>
         </button>
+        <div class="al-foot-tools">
+          <ThemeToggle />
+          <button
+            class="al-collapse-btn"
+            type="button"
+            :title="sidebarCollapsed ? '展开侧栏' : '收起侧栏'"
+            @click="toggleSidebar"
+          >
+            <Icon :name="sidebarCollapsed ? 'chevrons-right' : 'chevrons-left'" :size="16" />
+          </button>
+        </div>
       </div>
     </aside>
 
     <div class="al-main">
-      <header class="al-header">
-        <button class="al-icon-btn al-menu-btn" type="button" aria-label="菜单" @click="open = !open">
-          <Icon name="menu" :size="20" />
-        </button>
-        <button
-          class="al-icon-btn al-header-collapse"
-          type="button"
-          :title="sidebarCollapsed ? '展开侧栏' : '收起侧栏'"
-          @click="toggleSidebar"
-        >
-          <Icon :name="sidebarCollapsed ? 'chevrons-right' : 'chevrons-left'" :size="16" />
-        </button>
-        <span class="al-header-title">管理控制台</span>
-        <span class="al-header-spacer"></span>
-        <ThemeToggle />
-        <Button variant="secondary" size="sm" @click="onLogout">
-          <Icon name="logout" :size="16" /> <span class="al-logout-label">退出</span>
-        </Button>
-      </header>
+      <!-- 没有全局 header 之后，移动端的抽屉入口改成浮在左上角的圆钮 -->
+      <button
+        class="al-icon-btn al-menu-btn al-float-menu"
+        type="button"
+        aria-label="菜单"
+        @click="open = !open"
+      >
+        <Icon name="menu" :size="20" />
+      </button>
       <main class="al-content">
+        <!--
+          刻意不用 keep-alive：管理端页面里有轮询（监控/审计/余额）、canvas 动画
+          （节点地区球）和大量表格。被缓存后这些副作用不会停，切得越多累积越多，
+          实测能把浏览器卡到 RESULT_CODE_HUNG。
+          管理端切页不频繁，重新挂载 + 重新拉数据是可以接受的代价。
+        -->
         <router-view v-slot="{ Component }">
-          <keep-alive>
-            <component :is="Component" />
-          </keep-alive>
+          <component :is="Component" />
         </router-view>
       </main>
     </div>

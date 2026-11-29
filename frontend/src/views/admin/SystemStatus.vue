@@ -213,7 +213,7 @@ onActivated(load)
     </div>
 
     <!-- Worker 状态 -->
-    <Card padding="false">
+    <Card :padding="false">
       <div class="sys-card-head">
         <h2 class="sys-card-title">队列 Worker</h2>
         <Badge :variant="worker.alive ? 'success' : 'danger'" dot>
@@ -251,7 +251,7 @@ onActivated(load)
     </Card>
 
     <!-- 定时任务 -->
-    <Card padding="false">
+    <Card :padding="false">
       <div class="sys-card-head">
         <h2 class="sys-card-title">定时任务</h2>
       </div>
@@ -327,7 +327,7 @@ onActivated(load)
     </Teleport>
 
     <!-- 异步任务（失败可重试；与定时任务不同，这是后台任务体系的实时列表） -->
-    <Card padding="false">
+    <Card :padding="false">
       <div class="sys-card-head">
         <h2 class="sys-card-title">异步任务</h2>
         <span class="sys-muted">{{ asyncTasks.length }} 条</span>

@@ -9,7 +9,7 @@ import { REALITY_NETWORKS } from '@/composables/inboundFormModel'
 import { DISPATCHABLE_PROTOCOLS, protocolSecurities } from '@/composables/clientMatrix'
 
 /**
- * 入站表单的常用模板（对齐 FLYX 的 presets.ts）。
+ * 入站表单的常用模板（入站表单预设）。
  *
  * 模板只是「预填几个字段」，但要是填出后端口后提交被后端 422 打回，那就比没有更糟。
  * 所以这里按后端协议注册表的规则逐条锁死：Reality 只能 vless + tcp/xhttp/grpc，

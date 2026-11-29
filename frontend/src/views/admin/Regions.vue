@@ -684,7 +684,7 @@ onBeforeUnmount(stopPoll)
       剩余席位按在线机器计算；另有 {{ unlimitedNodes }} 台不限容量机器。
     </p>
 
-    <Card :padding="false" class="rg-card">
+    <Card ::padding="false" class="rg-card">
       <div class="rg-table-wrap">
         <table class="rg-table">
           <thead>
@@ -847,7 +847,7 @@ onBeforeUnmount(stopPoll)
       </p>
     </Card>
 
-    <Card :padding="false" class="rg-card">
+    <Card ::padding="false" class="rg-card">
       <div class="rg-block-head">
         <h2 class="rg-block-title">未归属节点（全量下发）</h2>
         <span class="rg-muted">{{ unassignedNodes.length }} 台</span>

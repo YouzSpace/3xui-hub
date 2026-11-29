@@ -1,4 +1,8 @@
 <script setup>
+
+// 排名列表只显示前 N 条（模板里用了 4 次，之前漏定义，slice 恒为空）
+const RANK_PREVIEW = 5
+
 /**
  * Admin Dashboard —— 业务概览 + 节点监控 + 流量（两栏：曲线/Top5 + CPU/内存排行）+ 最近用户。
  *

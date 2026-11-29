@@ -56,7 +56,7 @@ const toggleClient = (value) => {
 // 一键「公共组」：清空目标 = 三个客户端都发。
 const selectPublicGroup = () => { clientTargets.value = [] }
 
-// 模板（对齐 FLYX 的「模板」区）：点了只改协议/传输/安全层 + 预设给的传输默认值，
+// 模板（常用模板区）：点了只改协议/传输/安全层 + 预设给的传输默认值，
 // 端口 / tag / 证书 / 密钥都保留 —— 表单本身不重写，仍走原有的联动与校验。
 const applyPreset = (preset) => {
   applyInboundPreset(form.value, preset)

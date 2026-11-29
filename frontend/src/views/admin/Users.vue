@@ -556,7 +556,7 @@ onUnmounted(() => { stopSyncWatch(); stopSilentPoll(); document.removeEventListe
       </div>
     </div>
 
-    <Card padding="false">
+    <Card :padding="false">
       <div class="au-table-wrap">
         <table class="ch-table">
           <thead>

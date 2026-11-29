@@ -3,7 +3,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { INBOUND_PRESETS } from '@/composables/inboundPresets'
 
 /**
- * 入站表单 · 常用模板（对齐 FLYX 的 inbound-form-modal「模板」区）。
+ * 入站表单 · 常用模板（ inbound-form-modal「模板」区）。
  *
  * 盯三件事：
  *   ① 新建时出现模板 chip，编辑已有入站时不出现（避免误点换掉线上协议层）；

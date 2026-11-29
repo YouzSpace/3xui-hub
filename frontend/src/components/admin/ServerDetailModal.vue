@@ -1,6 +1,6 @@
 <script setup>
 /**
- * ServerDetailModal.vue — 服务器详情弹窗（对齐 FLYX 服务器详情：属性区 + 10 个操作 + 三个 tab）。
+ * ServerDetailModal.vue — 服务器详情弹窗（服务器详情布局：属性区 + 10 个操作 + 三个 tab）。
  *
  * 纯展示组件：自己不发请求、不弹 toast。按钮是否可用由 props 推导（不可用的写明原因），
  * 真正落库的动作通过 action 事件交回页面（Nodes.vue）执行。
@@ -86,7 +86,7 @@ const monthText = computed(() => {
   return formatBytes(total)
 })
 
-/** 属性区每一行（顺序对齐 FLYX：IP → 版本 → 续费 → 运行信息）。 */
+/** 属性区每一行（顺序：IP → 版本 → 续费 → 运行信息）。 */
 const rows = computed(() => [
   { key: 'ip', label: 'IP', value: ipText.value },
   { key: 'version', label: '版本', value: versionText.value },
@@ -141,7 +141,7 @@ const kernelRows = computed(() => {
   return out
 })
 
-/** 10 个操作（顺序对齐 FLYX 详情）。 */
+/** 10 个操作。 */
 const ACTIONS = [
   { key: 'monitor', label: '监控', icon: 'activity' },
   { key: 'install', label: '安装命令', icon: 'copy' },

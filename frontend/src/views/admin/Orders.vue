@@ -106,7 +106,7 @@ onActivated(load)
       </div>
     </div>
 
-    <Card padding="false">
+    <Card :padding="false">
       <div class="ord-table-wrap">
         <table class="ch-table">
           <thead>

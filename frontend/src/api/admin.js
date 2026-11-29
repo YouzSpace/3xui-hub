@@ -106,21 +106,6 @@ export const adminApi = {
   refreshThirdParty: (id) => client.post(`/admin-api/nodes/third-party/${id}/refresh`, {}, { timeout: 60000 }),
   setThirdPartyEnabled: (enabled) => client.put('/admin-api/nodes/third-party/switch', { enabled }),
 
-  // 中转（隧道 = 线路，转发 = 挂在线路上的规则）
-  // 后端见 server/internal/handler/admin/relay_domain.go；字段口径见 relay_models.go。
-  // 删除线路会级联删掉它下面的所有规则与入口端口，二次确认由页面负责。
-  listTunnels: () => client.get('/admin-api/relay/tunnels'),
-  getTunnel: (id) => client.get(`/admin-api/relay/tunnels/${id}`),
-  createTunnel: (data) => client.post('/admin-api/relay/tunnels', data),
-  updateTunnel: (id, data) => client.put(`/admin-api/relay/tunnels/${id}`, data),
-  deleteTunnel: (id) => client.delete(`/admin-api/relay/tunnels/${id}`),
-  // 规则列表：params.tunnel_id 传入即只返回该线路下的规则（隧道页展开时用）。
-  listForwards: (params, config) => client.get('/admin-api/relay/forwards', { params, ...config }),
-  getForward: (id) => client.get(`/admin-api/relay/forwards/${id}`),
-  createForward: (data) => client.post('/admin-api/relay/forwards', data),
-  updateForward: (id, data) => client.put(`/admin-api/relay/forwards/${id}`, data),
-  deleteForward: (id) => client.delete(`/admin-api/relay/forwards/${id}`),
-
   // 套餐
   // 分页同 listUsers；params 传 { all: 1 } 时后端显式返回全量（套餐选择器用）。
   listPlans: (params, config) => client.get('/admin-api/plans', { params, ...config }),
@@ -155,20 +140,6 @@ export const adminApi = {
 
   // 订单
   listOrders: (params, config) => client.get('/admin-api/orders', { params, ...config }),
-
-  // 中转（线路 → 转发规则 → 入口端口；后端 handler/admin/relay_domain.go）
-  // 列表无分页参数（线路通常几条、规则几十条），一次返回数组。
-  // 规则字段见 RelayForward：remote_addr 必须是单个 host:port；ports 在 PUT 时整体替换。
-  listRelayTunnels: () => client.get('/admin-api/relay/tunnels'),
-  createRelayTunnel: (data) => client.post('/admin-api/relay/tunnels', data),
-  getRelayTunnel: (id) => client.get(`/admin-api/relay/tunnels/${id}`),
-  updateRelayTunnel: (id, data) => client.put(`/admin-api/relay/tunnels/${id}`, data),
-  deleteRelayTunnel: (id) => client.delete(`/admin-api/relay/tunnels/${id}`),
-  listRelayForwards: (params) => client.get('/admin-api/relay/forwards', { params }),
-  createRelayForward: (data) => client.post('/admin-api/relay/forwards', data),
-  getRelayForward: (id) => client.get(`/admin-api/relay/forwards/${id}`),
-  updateRelayForward: (id, data) => client.put(`/admin-api/relay/forwards/${id}`, data),
-  deleteRelayForward: (id) => client.delete(`/admin-api/relay/forwards/${id}`),
 
   // 流量同步
   syncTraffic: () => client.post('/admin-api/sync-traffic'),
@@ -436,26 +407,6 @@ export const adminApi = {
   rotateXrayWarp: (nodeId) => client.post(`/admin-api/nodes/${nodeId}/warp/rotate`, {}, { timeout: 40000 }),
   updateXrayWarp: (nodeId, data) => client.put(`/admin-api/nodes/${nodeId}/warp`, data),
   deleteXrayWarp: (nodeId) => client.delete(`/admin-api/nodes/${nodeId}/warp`),
-
-  // 中转域：线路（tunnel）/ 转发规则（forward）。后端见 handler/admin/relay_domain.go。
-  //   线路字段：name / protocol(tls|ws|mtls) / engine(""|realm|builtin) / ip_preference(""|v4|v6) /
-  //     probe_target_host / probe_target_port / traffic_ratio / status(0|1) / sort
-  //     列表还带 forward_count / entry_nodes / entry_names
-  //   规则字段：tunnel_id / name / remote_addr(host:port) / strategy(fifo|round) / max_conn /
-  //     ip_max_conn / speed_id / ip_speed_id / proxy_protocol / proxy_protocol_receive /
-  //     proxy_protocol_send / status(0|1) / ports[{node_id,port,in_ip}]
-  listRelayTunnels: () => client.get('/admin-api/relay/tunnels'),
-  createRelayTunnel: (data) => client.post('/admin-api/relay/tunnels', data),
-  getRelayTunnel: (id) => client.get(`/admin-api/relay/tunnels/${id}`),
-  updateRelayTunnel: (id, data) => client.put(`/admin-api/relay/tunnels/${id}`, data),
-  deleteRelayTunnel: (id) => client.delete(`/admin-api/relay/tunnels/${id}`),
-  // 规则列表可按线路过滤（params.tunnel_id）；不带 = 全部。
-  listRelayForwards: (params) => client.get('/admin-api/relay/forwards', { params }),
-  createRelayForward: (data) => client.post('/admin-api/relay/forwards', data),
-  getRelayForward: (id) => client.get(`/admin-api/relay/forwards/${id}`),
-  // 带 ports 数组 = 整体替换入口端口（差量增删）
-  updateRelayForward: (id, data) => client.put(`/admin-api/relay/forwards/${id}`, data),
-  deleteRelayForward: (id) => client.delete(`/admin-api/relay/forwards/${id}`),
 
   // 配置模板（#地区功能-20）：与具体节点无关的标准入站/出站/路由片段，
   // 一次可套用到多台 xray 节点；3x-ui 节点套用时整台跳过（结果里给原因）。
