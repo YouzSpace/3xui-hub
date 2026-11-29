@@ -115,6 +115,9 @@ type XrayInbound struct {
 	// ClientHost 是「客户端连接地址」覆盖（CDN 域名 / 另一个地址）；
 	// 非空时订阅链接的地址用它，端口仍用本入站端口。
 	ClientHost     string
+	// ClientTargets 是下发客户端（issue #152）：["xray","clash","singbox"] 的子集。
+	// **空 = 公共组 = 三个客户端都发**（老数据、未分组入站的行为完全不变）。
+	ClientTargets  []string
 	Settings       string // JSON 文本
 	StreamSettings string // JSON 文本
 	// SalamanderPassword 是 hysteria 入站的 salamander 混淆密码明文

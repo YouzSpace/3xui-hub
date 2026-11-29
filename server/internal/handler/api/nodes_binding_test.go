@@ -77,6 +77,7 @@ var nodesBindingDDL = []string{
 		traffic_multiplier decimal(6,2) DEFAULT NULL,
 		latency int NOT NULL DEFAULT 0,
 		region_id bigint unsigned DEFAULT NULL,
+		client_targets json DEFAULT NULL,
 		dispatch_mode varchar(16) NOT NULL DEFAULT 'inherit',
 		PRIMARY KEY (id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,

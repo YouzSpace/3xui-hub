@@ -1,4 +1,4 @@
-﻿package main
+package main
 
 import (
 	"database/sql"
@@ -224,6 +224,10 @@ func ensureSchema(db *sql.DB) error {
 		// 入站级分组（3.1.0）：NULL = 跟随节点地区（老数据行为完全不变），
 		// 非 NULL = 该入站属于这个地区；订阅按 COALESCE(入站, 节点) 过滤。
 		{"xray_inbounds", "region_id", "bigint unsigned DEFAULT NULL COMMENT '归属地区 id，NULL=跟随节点地区'"},
+		// 下发客户端（issue #152 §4）：JSON 数组 ["xray","clash","singbox"]，
+		// NULL / 空数组 = 不限制 = 公共组（三家都发，老数据行为完全不变）。
+		// 入站级而非节点级：同一台机器要能对不同客户端给出不同入口。
+		{"xray_inbounds", "client_targets", "json DEFAULT NULL COMMENT '下发客户端（JSON 数组），NULL=公共组全量下发'"},
 		{"users", "balance", "bigint NOT NULL DEFAULT 0 COMMENT '账户余额(分)'"},
 		// 极老库（v2.7 之前的 Laravel 时代建表）users 缺这几列，而新代码的
 		// 批量入组 / 流量重置 / 邀请返佣都会直接引用 → SQL 1054。

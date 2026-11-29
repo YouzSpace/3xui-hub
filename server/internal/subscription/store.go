@@ -3,6 +3,7 @@ package subscription
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"controlhub-server/internal/clientmatrix"
 	"controlhub-server/internal/crypto"
 	"controlhub-server/internal/planregion"
 )
@@ -380,7 +382,7 @@ func (r *SQLRepository) NodeInboundIDs(ctx context.Context, nodeID int64, protoc
 // XrayInbounds 返回该节点启用的入站（对齐 XrayInbound::enabledFor：sort、id 升序）。
 func (r *SQLRepository) XrayInbounds(ctx context.Context, nodeID int64) ([]XrayInbound, error) {
 	rows, err := r.DB.QueryContext(ctx, `
-		SELECT id, node_id, region_id, tag, remark, protocol, port, listen, client_host, settings, stream_settings,
+		SELECT id, node_id, region_id, client_targets, tag, remark, protocol, port, listen, client_host, settings, stream_settings,
 		       salamander_password, enabled, sort
 		FROM xray_inbounds
 		WHERE node_id = ? AND enabled = 1
@@ -395,6 +397,7 @@ func (r *SQLRepository) XrayInbounds(ctx context.Context, nodeID int64) ([]XrayI
 		var (
 			ib         XrayInbound
 			regionID   sql.NullInt64
+			targets    sql.NullString
 			remark     sql.NullString
 			listen     sql.NullString
 			clientHost sql.NullString
@@ -402,7 +405,7 @@ func (r *SQLRepository) XrayInbounds(ctx context.Context, nodeID int64) ([]XrayI
 			stream     sql.NullString
 			salamander sql.NullString
 		)
-		if err := rows.Scan(&ib.ID, &ib.NodeID, &regionID, &ib.Tag, &remark, &ib.Protocol, &ib.Port,
+		if err := rows.Scan(&ib.ID, &ib.NodeID, &regionID, &targets, &ib.Tag, &remark, &ib.Protocol, &ib.Port,
 			&listen, &clientHost, &settings, &stream, &salamander, &ib.Enabled, &ib.Sort); err != nil {
 			return nil, fmt.Errorf("扫描 xray_inbounds 失败: %w", err)
 		}
@@ -410,6 +413,9 @@ func (r *SQLRepository) XrayInbounds(ctx context.Context, nodeID int64) ([]XrayI
 			v := regionID.Int64
 			ib.RegionID = &v
 		}
+		// 下发客户端（issue #152）：坏 JSON / 空 → nil = 公共组。
+		// 一条列值写坏不该让入站从所有订阅里消失，所以按「不限制」兜底。
+		ib.ClientTargets = decodeClientTargets(targets.String)
 		ib.Remark = remark.String
 		ib.Listen = listen.String
 		ib.ClientHost = clientHost.String
@@ -422,6 +428,21 @@ func (r *SQLRepository) XrayInbounds(ctx context.Context, nodeID int64) ([]XrayI
 		out = append(out, ib)
 	}
 	return out, rows.Err()
+}
+
+// decodeClientTargets 读 client_targets 列 → 下发客户端列表（issue #152）。
+//
+// 坏 JSON / 空串 → nil = 公共组（不限制）。与 admin 侧同名函数同口径：
+// 一条列值写坏不能让入站从所有订阅里消失，所以按「不限制」兜底。
+func decodeClientTargets(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var list []string
+	if err := json.Unmarshal([]byte(raw), &list); err != nil {
+		return nil
+	}
+	return clientmatrix.Normalize(list)
 }
 
 // ThirdPartySubs 按 id 升序返回给定 id 中「已启用」的第三方订阅。

@@ -5,6 +5,7 @@
  * 与页面状态无关，便于单测；不在表单里的校验（如 serverNames 站点一致）由后端负责。
  */
 import { splitList, joinHopRange } from '@/composables/inboundFormModel'
+import { normalizeTargets } from '@/composables/clientMatrix'
 
 /**
  * 提交前的前端校验。返回 null 表示通过，否则返回 { error, openAdvanced? }：
@@ -54,6 +55,8 @@ export function buildInboundPayload(
     // 入站归属地区（#入站级分组）：null = 跟随节点（清空）；数字 = 归属该地区。
     // 全量提交（始终带字段），避免「编辑时清空」退化成「保持原值」。
     region_id: form.value.region_id ? Number(form.value.region_id) : null,
+    // 下发客户端（issue #152）：全量提交，空数组 = 公共组（三家都发）。
+    client_targets: normalizeTargets(form.value.client_targets),
     network: form.value.network,
     security: form.value.security,
     enabled: form.value.enabled,
