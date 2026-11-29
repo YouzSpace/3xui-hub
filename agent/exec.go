@@ -45,6 +45,12 @@ func runCommand(p Paths, cmd Command) AckResult {
 		return runSysctlApply(p, cmd)
 	case "client_list":
 		return runClientList(p, cmd)
+	case "relay_apply":
+		return runRelayApply(p, cmd)
+	case "relay_status":
+		return runRelayStatus(p, cmd)
+	case "relay_stop":
+		return runRelayStop(p, cmd)
 	case "cert_status":
 		return runCertStatus(p, cmd)
 	case "cert_issue":
