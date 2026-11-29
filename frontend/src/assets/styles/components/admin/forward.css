@@ -1,0 +1,266 @@
+/* ============================================================
+   转发页的组件样式（forward/ 下三个 SFC 共用一份）：
+     ForwardFormModal.vue / ForwardPortEditor.vue / ForwardImportExportModal.vue
+
+   每个 SFC 都以 <style scoped src="..."> 引入本文件 —— scoped 按组件各自编译，
+   规则只会命中**该组件自己模板里**的元素，互不干扰。因此：
+     - 类似 .fw-icon-btn 这种跨文件也要用的类，在页面级 Forward.css 里有一份副本；
+     - 子组件（Select/Input）内部元素要改宽度时用 :deep()。
+   颜色全部走 tokens。
+   ============================================================ */
+
+/* ── 表单弹窗 ─────────────────────────────────────────────── */
+.fw-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.fw-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-3);
+}
+.fw-label {
+  font-size: var(--text-xs);
+  font-weight: var(--font-medium);
+  color: var(--text-secondary);
+}
+.fw-field-hint {
+  margin: 0;
+  font-size: var(--text-xs);
+  line-height: 1.7;
+  color: var(--text-muted);
+}
+.fw-field-error {
+  margin: 0;
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  color: var(--danger);
+}
+.fw-switches {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+}
+
+/* ── 入口端口编辑器 ───────────────────────────────────────── */
+.fw-ports {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+}
+.fw-ports-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.fw-ports-title {
+  font-size: var(--text-sm);
+  font-weight: var(--font-semibold);
+  color: var(--text-primary);
+}
+.fw-ports-hint {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+.fw-port-rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.fw-port-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 1.4fr) minmax(84px, 0.8fr) minmax(120px, 1.4fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+}
+.fw-port-row :deep(.fw-port-node) {
+  min-width: 0;
+}
+.fw-port-row :deep(.ch-input) {
+  width: 100%;
+  min-width: 0;
+}
+.fw-port-node-hint {
+  display: none;
+}
+.fw-ports-empty {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+.fw-ports-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.fw-port-bulk {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  padding-top: var(--space-2);
+  border-top: 1px dashed var(--border-subtle);
+}
+.fw-port-bulk :deep(.fw-port-bulk-nodes) {
+  min-width: 200px;
+  flex: 1 1 200px;
+}
+.fw-port-bulk-port {
+  width: 190px;
+}
+.fw-port-bulk-port :deep(.ch-input) {
+  width: 100%;
+}
+
+/* 行内小图标按钮（与页面级 Forward.css 同一份实现） */
+.fw-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: color var(--duration-fast) var(--ease-out),
+    background var(--duration-fast) var(--ease-out);
+}
+.fw-icon-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+.fw-icon-btn--danger:hover {
+  color: var(--danger);
+  background: var(--danger-muted);
+}
+
+/* ── 导入 / 导出弹窗 ──────────────────────────────────────── */
+.fw-ie {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.fw-ie-tabs {
+  display: inline-flex;
+  align-self: flex-start;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+.fw-ie-tab {
+  padding: 6px 16px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  cursor: pointer;
+  transition: background var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+.fw-ie-tab.active {
+  background: var(--accent-muted);
+  color: var(--text-primary);
+  font-weight: var(--font-medium);
+}
+.fw-ie-text {
+  width: 100%;
+  min-height: 120px;
+  padding: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  resize: vertical;
+}
+.fw-ie-text--out {
+  background: var(--bg-elevated);
+}
+.fw-ie-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+.fw-ie-result {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+.fw-ie-result-head {
+  padding: var(--space-2) var(--space-3);
+  background: var(--bg-elevated);
+  font-size: var(--text-xs);
+  font-weight: var(--font-medium);
+  color: var(--text-secondary);
+}
+.fw-ie-result-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.fw-ie-result-list li {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--text-xs);
+}
+.fw-ie-result-list li.is-ok {
+  color: var(--success);
+}
+.fw-ie-result-list li.is-bad {
+  color: var(--danger);
+}
+.fw-ie-result-name {
+  color: var(--text-primary);
+  font-weight: var(--font-medium);
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fw-ie-result-msg {
+  color: var(--text-muted);
+  line-height: 1.6;
+  word-break: break-word;
+}
+
+/* ── 窄屏 ─────────────────────────────────────────────────── */
+@media (max-width: 767px) {
+  .fw-grid-2 {
+    grid-template-columns: 1fr;
+  }
+  .fw-port-row {
+    grid-template-columns: 1fr 1fr auto;
+  }
+  .fw-port-row :deep(.fw-port-node) {
+    grid-column: 1 / -1;
+  }
+  .fw-port-row :deep(.ch-input) {
+    grid-column: auto;
+  }
+  .fw-port-bulk :deep(.fw-port-bulk-nodes) {
+    flex-basis: 100%;
+  }
+  .fw-port-bulk-port {
+    width: 100%;
+  }
+}
