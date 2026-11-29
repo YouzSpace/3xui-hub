@@ -15,13 +15,16 @@ import Card from '@/components/ui/Card.vue'
 import Button from '@/components/ui/Button.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Icon from '@/components/ui/Icon.vue'
+import { isPublicGroup } from '@/composables/clientMatrix'
+// 分桶口径与节点页（节点一级页面）共用一份：两处各写一套会出现「同一批入站分成不同的组」。
 import {
-  CLIENT_OPTIONS,
-  allowsClient,
-  isPublicGroup,
-  normalizeTargets,
-  targetsLabel,
-} from '@/composables/clientMatrix'
+  CLIENTLESS_PROTOCOLS,
+  clientShort as targetShort,
+  clientTotals as totalsOf,
+  groupByTargets,
+  sortByTargets,
+  targetsOf,
+} from '@/composables/inboundGroups'
 
 const props = defineProps({
   inbounds: { type: Array, default: () => [] },
@@ -30,27 +33,38 @@ const props = defineProps({
   nodeId: { type: [Number, String], default: null },
   hopSupported: { type: Boolean, default: false },
   hopMinAgentVersion: { type: String, default: '1.0.7' },
+  // 节点页（一级页面）跨服务器聚合：显示「服务器」列，勾选/操作按全局 id（不是单节点 id）。
+  showServer: { type: Boolean, default: false },
+  // 单条启用/停用：容器传进来才显示开关；nodeId 单节点模式下不传（保持旧行为）。
+  onToggle: { type: Function, default: null },
+  togglingId: { type: [Number, String], default: null },
 })
 
 const emit = defineEmits(['update:selectedIds', 'edit', 'delete', 'hop'])
 
+/** 勾选键：跨节点聚合时用「节点:入站」，单节点模式仍用原 id（旧测试与旧调用不变）。 */
+const keyOf = (ib) => (props.showServer ? `${ib.__nodeId ?? ib.node_id}:${ib.id}` : ib.id)
+
+const showToggle = (ib) => typeof props.onToggle === 'function' && ib.__nodeId != null
+
 // 视图模式：默认按客户端分组（这是管理员的主要诉求）
 const viewMode = ref('group')
 
-const isSelected = (ib) => props.selectedIds.includes(ib.id)
+const isSelected = (ib) => props.selectedIds.includes(keyOf(ib))
 const allSelected = computed(
   () => props.inbounds.length > 0 && props.selectedIds.length === props.inbounds.length,
 )
 
 const toggleSelect = (ib) => {
+  const k = keyOf(ib)
   emit(
     'update:selectedIds',
-    isSelected(ib) ? props.selectedIds.filter((id) => id !== ib.id) : [...props.selectedIds, ib.id],
+    isSelected(ib) ? props.selectedIds.filter((id) => id !== k) : [...props.selectedIds, k],
   )
 }
 
 const toggleSelectAll = () => {
-  emit('update:selectedIds', allSelected.value ? [] : props.inbounds.map((ib) => ib.id))
+  emit('update:selectedIds', allSelected.value ? [] : props.inbounds.map(keyOf))
 }
 
 const openEdit = (ib) => emit('edit', ib)
@@ -61,7 +75,6 @@ const protocolLabel = { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan', shadow
 const protocolVariant = (p) => ({ vless: 'vless', trojan: 'trojan' }[p] || 'info')
 const securityVariant = (s) => ({ reality: 'info', tls: 'success' }[s] || 'info')
 
-const CLIENTLESS_PROTOCOLS = ['socks', 'http', 'tunnel', 'wireguard']
 const clientLabel = (ib) => {
   if (CLIENTLESS_PROTOCOLS.includes(ib.protocol)) return '—'
   return ib.client_count
@@ -69,93 +82,25 @@ const clientLabel = (ib) => {
 
 const hopBadge = (ib) => (ib.hy_hop_ports ? `跳跃 ${ib.hy_hop_ports}` : '')
 
-const targetsOf = (ib) => normalizeTargets(ib.client_targets)
 const isPublic = (ib) => isPublicGroup(ib.client_targets)
-const targetShort = (v) => CLIENT_OPTIONS.find((o) => o.value === v)?.short || v
 
 // ── 分组视图 ──────────────────────────────────────────────────────
 //
-// 按「下发目标组合」分组，**每条入站只出现一次**。
+// 按「下发目标组合」分组，**每条入站只出现一次**（口径见 composables/inboundGroups.js）。
 //
 // 为什么不按客户端分组（每条在三个组里各列一遍）：公共组那条会重复三次，
 // 列表被拉长一倍还多，管理员反而看不清有多少条入站。
 // 「某个客户端总共几条」由顶部总览回答（那是计数，不是重复罗列）。
-//
-// 组顺序：公共组排最前（最常见），其余按组合里的客户端顺序。
-const groups = computed(() => {
-  const subscribable = []
-  const nonSubscribable = []
-  for (const ib of props.inbounds) {
-    if (CLIENTLESS_PROTOCOLS.includes(ib.protocol)) nonSubscribable.push(ib)
-    else subscribable.push(ib)
-  }
-
-  // 按归一化后的目标集合分桶（空 = 公共组）
-  const buckets = new Map()
-  for (const ib of subscribable) {
-    const key = targetsOf(ib).join('+') || 'public'
-    if (!buckets.has(key)) buckets.set(key, [])
-    buckets.get(key).push(ib)
-  }
-
-  // 排序键：public 最前，其余按「在 AllClients 里的位次」拼出的字典序
-  const orderOf = (key) => {
-    if (key === 'public') return '0'
-    const idx = key.split('+').map((c) => String(CLIENT_OPTIONS.findIndex((o) => o.value === c)).padStart(2, '0'))
-    return '1' + idx.join('')
-  }
-
-  const out = [...buckets.entries()]
-    .sort((a, b) => (orderOf(a[0]) < orderOf(b[0]) ? -1 : 1))
-    .map(([key, items]) => ({
-      key,
-      // 组名直接用「下发目标」，与行内「下发」列同一口径，不另造概念
-      label: key === 'public' ? '公共组（三个客户端都发）' : targetsLabel(items[0].client_targets),
-      short: key === 'public' ? '公共组' : targetsLabel(items[0].client_targets),
-      items,
-      count: items.length,
-      isPublic: key === 'public',
-    }))
-
-  if (nonSubscribable.length > 0) {
-    out.push({
-      key: 'non-sub',
-      label: '不产出订阅链接',
-      short: '不订阅',
-      items: nonSubscribable,
-      count: nonSubscribable.length,
-      isPublic: false,
-    })
-  }
-  return out
-})
+const groups = computed(() => groupByTargets(props.inbounds))
 
 // 顶部总览：每个客户端实际能拿到几条（公共组计入每个客户端）。
 // 这是「计数」不是「罗列」—— 回答「Xray 用户有几条」而不用把同一行重复三遍。
-const clientTotals = computed(() =>
-  CLIENT_OPTIONS.map((opt) => ({
-    key: opt.value,
-    short: opt.short,
-    count: props.inbounds.filter(
-      (ib) => !CLIENTLESS_PROTOCOLS.includes(ib.protocol) && allowsClient(ib.client_targets, opt.value),
-    ).length,
-  })),
-)
+const clientTotals = computed(() => totalsOf(props.inbounds))
 
 // 平铺视图：按「下发客户端」排序，同一客户端的排在一起，再看 id。
-const sortedInbounds = computed(() => {
-  const keyOf = (ib) => {
-    const t = targetsOf(ib)
-    if (t.length === 0) return '0-public' // 公共组排最前
-    return `1-${t.join('-')}`
-  }
-  return [...props.inbounds].sort((a, b) => {
-    const ka = keyOf(a)
-    const kb = keyOf(b)
-    if (ka !== kb) return ka < kb ? -1 : 1
-    return a.id - b.id
-  })
-})
+const sortedInbounds = computed(() => sortByTargets(props.inbounds, keyOf))
+
+const serverName = (ib) => ib.__nodeName || ib.node_name || '—'
 </script>
 
 <template>
@@ -214,6 +159,7 @@ const sortedInbounds = computed(() => {
                 />
               </th>
               <th>标识</th>
+              <th v-if="showServer">服务器</th>
               <th>协议</th>
               <th>端口</th>
               <th>传输</th>
@@ -223,7 +169,7 @@ const sortedInbounds = computed(() => {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="ib in g.items" :key="`${g.key}-${ib.id}`">
+            <tr v-for="ib in g.items" :key="`${g.key}-${keyOf(ib)}`">
               <td class="an-check-cell">
                 <input type="checkbox" :checked="isSelected(ib)" @change="toggleSelect(ib)" />
               </td>
@@ -231,6 +177,7 @@ const sortedInbounds = computed(() => {
                 {{ ib.tag }}
                 <span v-if="ib.remark" class="an-group-remark"> · {{ ib.remark }}</span>
               </td>
+              <td v-if="showServer" class="an-server-cell">{{ serverName(ib) }}</td>
               <td><Badge :variant="protocolVariant(ib.protocol)">{{ protocolLabel[ib.protocol] || ib.protocol }}</Badge></td>
               <td class="mono">{{ ib.port }}</td>
               <td class="mono">
@@ -245,6 +192,16 @@ const sortedInbounds = computed(() => {
               </td>
               <td>
                 <div class="ch-actions">
+                  <label v-if="showToggle(ib)" class="ch-switch an-toggle" :title="ib.enabled ? '停用' : '启用'">
+                    <input
+                      type="checkbox"
+                      class="ch-switch-input"
+                      :checked="ib.enabled"
+                      :disabled="togglingId === ib.id"
+                      @change="onToggle(ib)"
+                    />
+                    <span class="ch-switch-slider"></span>
+                  </label>
                   <Button
                     v-if="ib.protocol === 'hysteria'"
                     size="sm"
@@ -261,7 +218,7 @@ const sortedInbounds = computed(() => {
               </td>
             </tr>
             <tr v-if="g.items.length === 0">
-              <td colspan="8" class="ch-empty">该分组下没有入站</td>
+              <td :colspan="showServer ? 9 : 8" class="ch-empty">该分组下没有入站</td>
             </tr>
           </tbody>
         </table>
@@ -285,6 +242,7 @@ const sortedInbounds = computed(() => {
           </th>
           <th>标识</th>
           <th>备注</th>
+          <th v-if="showServer">服务器</th>
           <th>协议</th>
           <th>端口</th>
           <th>传输</th>
@@ -296,12 +254,13 @@ const sortedInbounds = computed(() => {
         </tr>
       </thead>
       <tbody>
-        <tr v-for="ib in sortedInbounds" :key="ib.id">
+        <tr v-for="ib in sortedInbounds" :key="keyOf(ib)">
           <td class="an-check-cell">
             <input type="checkbox" :checked="isSelected(ib)" @change="toggleSelect(ib)" />
           </td>
           <td class="mono">{{ ib.tag }}</td>
           <td>{{ ib.remark || '—' }}</td>
+          <td v-if="showServer" class="an-server-cell">{{ serverName(ib) }}</td>
           <td><Badge :variant="protocolVariant(ib.protocol)">{{ protocolLabel[ib.protocol] || ib.protocol }}</Badge></td>
           <td class="mono">{{ ib.port }}</td>
           <td class="mono">
@@ -323,6 +282,16 @@ const sortedInbounds = computed(() => {
           </td>
           <td>
             <div class="ch-actions">
+              <label v-if="showToggle(ib)" class="ch-switch an-toggle" :title="ib.enabled ? '停用' : '启用'">
+                <input
+                  type="checkbox"
+                  class="ch-switch-input"
+                  :checked="ib.enabled"
+                  :disabled="togglingId === ib.id"
+                  @change="onToggle(ib)"
+                />
+                <span class="ch-switch-slider"></span>
+              </label>
               <Button
                 v-if="ib.protocol === 'hysteria'"
                 size="sm"
@@ -339,7 +308,7 @@ const sortedInbounds = computed(() => {
           </td>
         </tr>
         <tr v-if="!loading && inbounds.length === 0">
-          <td colspan="11" class="ch-empty">{{ nodeId ? '该节点还没有入站 —— 点右上角「新建入站」开始' : '请先在上方选择一个 xray 节点' }}</td>
+          <td :colspan="showServer ? 12 : 11" class="ch-empty">{{ nodeId ? '该节点还没有入站 —— 点右上角「新建入站」开始' : '请先在上方选择一个 xray 节点' }}</td>
         </tr>
       </tbody>
     </table>
