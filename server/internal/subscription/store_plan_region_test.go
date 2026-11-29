@@ -319,3 +319,107 @@ func decodeBase64OrRaw(body string) string {
 
 // ptrInt64 取 int64 的地址（PlanID 是 *int64）。
 func ptrInt64(v int64) *int64 { return &v }
+
+// TestRegion15StrictDropsUnassignedInbound 严格模式（regions.strict=1）下，
+// 未归组的入站不能借着「同机有命中入站」一起漏出去。
+//
+// 这是两套标准的经典缝隙：SQL（InboundNodeFilter）在严格模式去掉了
+// COALESCE(...) IS NULL 放行，但渲染层（inboundRegionAllowed）如果仍对 NULL 放行，
+// 就会出现「节点靠入站 A 进了套餐，入站 B（未归组）跟着一起输出」。
+func TestRegion15StrictDropsUnassignedInbound(t *testing.T) {
+	f := newPlanRegionSubFixture(t, "strict_inbound")
+	// 1 号组开严格；2 号组保持普通，确保「严格」是组自己的属性。
+	mustExec(t, f.db, "INSERT INTO regions (id, name, sort, strict) VALUES (1, '严格组', 1, 1)")
+	mustExec(t, f.db, "INSERT INTO regions (id, name, sort, strict) VALUES (2, '普通组', 2, 0)")
+
+	// 节点 1 未归组（region_id = NULL）：整台只能靠「入站级归属」进套餐。
+	addNodeInRegion(t, f, 1, 0)
+	// addNodeInRegion 把未归组节点的 dispatch_mode 设成 full；严格模式不发 full，
+	// 会让整台在 SQL 层就被筛掉，测不到入站级过滤。改回 inherit。
+	mustExec(t, f.db, "UPDATE nodes SET dispatch_mode = 'inherit' WHERE id = 1")
+	mustExec(t, f.db, "DELETE FROM xray_inbounds WHERE node_id = ?", 1)
+	for _, it := range []struct {
+		tag      string
+		regionID int64
+		port     int64
+	}{
+		{"g1-inbound", 1, 8443},   // 归入严格组 → 命中
+		{"null-inbound", 0, 8444}, // 未归组（跟随节点 → NULL）→ 严格模式必须挡住
+	} {
+		var raw any
+		if it.regionID > 0 {
+			raw = it.regionID
+		}
+		mustExec(t, f.db,
+			"INSERT INTO xray_inbounds (node_id, region_id, tag, protocol, port, enabled, stream_settings) "+
+				"VALUES (?, ?, ?, 'vless', ?, 1, '{\"network\":\"tcp\",\"security\":\"none\"}')",
+			1, raw, it.tag, it.port)
+	}
+	addSubPlan(t, f, 22, "[1]")
+	addSubUser(t, f, 32, 22)
+	f.bind(t, 32, 1)
+	mustExec(t, f.db, "UPDATE nodes SET host = 'hk.example.com' WHERE id = 1")
+
+	svc := NewService(f.repo)
+	user := &User{
+		ID: 32, UUID: "11111111-2222-3333-4444-555555555555", Protocol: "vless",
+		PlanID: ptrInt64(22), Enabled: true,
+	}
+	body, err := svc.Generate(context.Background(), user, FormatBase64)
+	if err != nil {
+		t.Fatalf("生成订阅失败: %v", err)
+	}
+	text := decodeBase64OrRaw(body)
+	if !strings.Contains(text, "g1-inbound") {
+		t.Fatalf("归入严格组的入站必须输出，实际:\n%s", text)
+	}
+	if strings.Contains(text, "null-inbound") {
+		t.Fatalf("严格模式下未归组的入站不该输出（节点靠 g1-inbound 才进的套餐），实际:\n%s", text)
+	}
+}
+
+// TestRegion15NonStrictKeepsUnassignedInbound 对照组：同样的数据、组不开严格时，
+// 未归组的入站必须照旧输出（升级前的行为不能被严格模式连带改掉）。
+func TestRegion15NonStrictKeepsUnassignedInbound(t *testing.T) {
+	f := newPlanRegionSubFixture(t, "nonstrict_inbound")
+	mustExec(t, f.db, "INSERT INTO regions (id, name, sort, strict) VALUES (1, '普通组', 1, 0)")
+
+	addNodeInRegion(t, f, 1, 0)
+	mustExec(t, f.db, "UPDATE nodes SET dispatch_mode = 'inherit' WHERE id = 1")
+	mustExec(t, f.db, "DELETE FROM xray_inbounds WHERE node_id = ?", 1)
+	for _, it := range []struct {
+		tag      string
+		regionID int64
+		port     int64
+	}{
+		{"g1-inbound", 1, 8443},
+		{"null-inbound", 0, 8444},
+	} {
+		var raw any
+		if it.regionID > 0 {
+			raw = it.regionID
+		}
+		mustExec(t, f.db,
+			"INSERT INTO xray_inbounds (node_id, region_id, tag, protocol, port, enabled, stream_settings) "+
+				"VALUES (?, ?, ?, 'vless', ?, 1, '{\"network\":\"tcp\",\"security\":\"none\"}')",
+			1, raw, it.tag, it.port)
+	}
+	addSubPlan(t, f, 23, "[1]")
+	addSubUser(t, f, 33, 23)
+	f.bind(t, 33, 1)
+	mustExec(t, f.db, "UPDATE nodes SET host = 'hk.example.com' WHERE id = 1")
+
+	svc := NewService(f.repo)
+	user := &User{
+		ID: 33, UUID: "11111111-2222-3333-4444-555555555555", Protocol: "vless",
+		PlanID: ptrInt64(23), Enabled: true,
+	}
+	body, err := svc.Generate(context.Background(), user, FormatBase64)
+	if err != nil {
+		t.Fatalf("生成订阅失败: %v", err)
+	}
+	text := decodeBase64OrRaw(body)
+	if !strings.Contains(text, "g1-inbound") || !strings.Contains(text, "null-inbound") {
+		t.Fatalf("非严格模式下两个入站都应输出（老行为），实际:\n%s", text)
+	}
+}
