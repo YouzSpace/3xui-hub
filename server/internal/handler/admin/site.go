@@ -240,7 +240,7 @@ var subscriptionSettingKeys = []string{
 	"sub_clash_enabled", "sub_singbox_enabled", "sub_show_traffic", "sub_show_expire",
 	"sub_show_flag", "sub_show_userid", "sub_rename_enabled", "sub_rename_regex",
 	"sub_rename_replacement", "sub_custom_info_enabled", "sub_custom_info_text",
-	"sub_title", "sub_clash_template",
+	"sub_title", "sub_clash_template", "sub_singbox_template",
 }
 
 // showSiteSettings 对齐 GET /admin-api/site-settings（缺失键补空串）。
@@ -273,12 +273,28 @@ func (h *Handler) updateSubscriptionSettings(c *gin.Context) {
 			}
 		}
 	}
+	// sing-box 模板同理：一份坏模板会让所有 sing-box 用户订阅全废，
+	// 校验「有占位符 + 替换后是合法 JSON 对象」，不合法直接 400。
+	if v, ok := input["sub_singbox_template"]; ok {
+		tmpl := phpScalarString(v)
+		if tmpl != "" {
+			if err := subscription.ValidateSingboxTemplate(tmpl); err != nil {
+				h.fail(c, err.Error(), 400)
+				return
+			}
+		}
+	}
 	h.saveKeyValuesFrom(c, input, subscriptionSettingKeys, "保存订阅格式配置")
 }
 
 // showDefaultClashTemplate 返回内置默认 Clash 模板（前端「载入默认模板」用）。
 func (h *Handler) showDefaultClashTemplate(c *gin.Context) {
 	h.success(c, subscription.DefaultClashTemplate, "ok")
+}
+
+// showDefaultSingboxTemplate 返回内置默认 sing-box 模板。
+func (h *Handler) showDefaultSingboxTemplate(c *gin.Context) {
+	h.success(c, subscription.DefaultSingboxTemplate, "ok")
 }
 
 // ---- App 版本分发（系统设置 → App 版本）----

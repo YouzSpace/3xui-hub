@@ -396,6 +396,16 @@ func (s *Service) generateSingbox(user *User, plan *Plan, links []string, cfg *s
 		return ""
 	}
 
+	// 管理员配了 sing-box 模板 → 用模板渲染（节点塞进占位符位置）。
+	// 没配则走下面的内置生成，老用户行为不变。
+	if tmpl := strings.TrimSpace(cfg.get("sub_singbox_template", "")); tmpl != "" {
+		if rendered, ok := renderSingboxWithTemplate(tmpl, outbounds); ok {
+			return rendered
+		}
+		// 模板坏了（保存时校验过，理论上到不了这里）：退回内置生成，
+		// 宁可给一份能用的默认配置，也不要让用户订阅直接 500。
+	}
+
 	allOutbounds := make([]any, 0, len(outbounds)+1)
 	allOutbounds = append(allOutbounds, obj("type", "direct", "tag", "direct"))
 	allOutbounds = append(allOutbounds, outbounds...)
