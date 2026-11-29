@@ -190,6 +190,15 @@ func (r *SQLRepository) PlanByID(ctx context.Context, id int64) (*Plan, error) {
 	// 套餐可用地区（#地区功能-15）：与 planregion.Allowed 同一解析口径，
 	// 订阅侧按入站过滤时不再查一次库。
 	plan.RegionIDs, plan.RegionRestricted = planregion.Parse(regionIDs)
+	// 严格模式（regions.strict）必须在装配时就带上：入站级过滤（inboundRegionAllowed）
+	// 靠它决定「未归组的入站要不要发」，缺了就会出现「节点被 SQL 筛掉、入站照样输出」。
+	if plan.RegionRestricted && len(plan.RegionIDs) > 0 {
+		strict, serr := planregion.RegionStrict(ctx, r.DB, plan.RegionIDs)
+		if serr != nil {
+			return nil, serr
+		}
+		plan.RegionStrict = strict
+	}
 	return plan, nil
 }
 
