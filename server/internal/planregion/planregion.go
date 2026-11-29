@@ -23,6 +23,23 @@ import (
 	"strings"
 )
 
+// RegionStrict 判断这批分组里有没有开严格模式的（regions.strict=1）。
+//
+// 为什么是「任一开就整体收紧」：套餐可能同时绑多个组，只要其中有组要求隔离，
+// 就不能让未归组的机器漏进来 —— 宁可少发，也不违背管理员的隔离意图。
+func RegionStrict(ctx context.Context, db *sql.DB, ids []int64) (bool, error) {
+	if len(ids) == 0 {
+		return false, nil
+	}
+	list, args := In(ids)
+	var n int
+	if err := db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM regions WHERE strict = 1 AND id IN "+list, args...).Scan(&n); err != nil {
+		return false, fmt.Errorf("查询分组严格模式失败: %w", err)
+	}
+	return n > 0, nil
+}
+
 // Allowed 返回该用户当前套餐允许的地区 id 列表，以及这些地区里是否开了严格模式。
 //
 // restricted=false 表示不限地区，调用方应当原样使用升级前的查询 —— 一个条件都不加。
@@ -46,13 +63,11 @@ func Allowed(ctx context.Context, db *sql.DB, userID uint64) (ids []int64, restr
 		return ids, restricted, false, nil
 	}
 	// 严格模式是「分组」自己的属性：套餐绑了多个组时，任一开了严格就整体收紧。
-	list, args := In(ids)
-	var n int
-	if err := db.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM regions WHERE strict = 1 AND id IN "+list, args...).Scan(&n); err != nil {
-		return nil, false, false, fmt.Errorf("查询分组严格模式失败: %w", err)
+	strict, err = RegionStrict(ctx, db, ids)
+	if err != nil {
+		return nil, false, false, err
 	}
-	return ids, restricted, n > 0, nil
+	return ids, restricted, strict, nil
 }
 
 // Parse 解析 plans.region_ids（JSON 数组文本）。

@@ -530,7 +530,9 @@ func inboundRegionAllowed(inbound XrayInbound, node Node, plan *Plan) bool {
 	}
 	region := effectiveRegion(inbound, node)
 	if region == nil {
-		return true
+		// 严格模式：未归组的入站同样不发 —— 与 planregion.InboundNodeFilter 的 SQL
+		// 分支同口径。缺了这行就会出现「节点被 SQL 筛掉、同机未归组入站照样输出」。
+		return !plan.RegionStrict
 	}
 	for _, id := range plan.RegionIDs {
 		if id == *region {

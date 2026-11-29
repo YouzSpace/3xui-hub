@@ -56,6 +56,11 @@ type Plan struct {
 	// true 时订阅只输出「有效地区命中」的入站（解析口径见 internal/planregion.Parse）。
 	RegionIDs        []int64
 	RegionRestricted bool
+	// RegionStrict 是「这批分组里有没有开严格模式」（regions.strict=1）。
+	// true 时入站级过滤也收紧：有效地区为 NULL 的入站不再放行 —— 与
+	// planregion.InboundNodeFilter 的 SQL 分支同口径，缺了它会出现「节点被 SQL 筛掉、
+	// 同机未归组入站照样输出」的两套标准。
+	RegionStrict bool
 }
 
 // IsPeriod 对应 Plan::isPeriod()。
