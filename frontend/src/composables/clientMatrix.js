@@ -179,8 +179,47 @@ export function transportsFor(targets, protocol) {
   return union.filter((t) => clients.every((c) => transportAllowed(c, proto, t)))
 }
 
+/** sing-box 能忠实表达的传输（与后端 singboxTransports 逐项一致）。 */
+const SINGBOX_TRANSPORTS = new Set(['tcp', 'none', 'ws', 'grpc', 'httpupgrade', 'hysteria'])
+
 /**
- * 单个客户端能否在给定协议下用某个传输。
+ * 客户端能否忠实表达「协议 + 传输 + 伪装头」这个组合（后端 `clientmatrix.Supports` 的镜像）。
+ *
+ * 与能力表是两层：能力表说「这类东西认不认」，这里说「这个**具体组合**行不行」。
+ * 例外规则必须逐条对齐后端，否则面板上会出现「选得出来、保存被拒」的选项：
+ *   - mihomo 的 xhttp 只给 vless；
+ *   - mihomo 的 trojan 没有 HTTP 伪装；
+ *   - sing-box 表达不了 tcp + HTTP 伪装，也没有 xhttp / 未知传输。
+ *
+ * 返回 `{ ok, reason }`，reason 与后端跳过统计同一套字符串。
+ * 未知客户端一律放行（与后端同口径：宁可输出也不静默丢弃）。
+ */
+export function supports(client, { protocol, transport, headerType } = {}) {
+  const proto = String(protocol || '').trim().toLowerCase()
+  let t = String(transport || '').trim().toLowerCase()
+  if (t === '') t = 'tcp' // 空传输按 tcp 处理（与后端一致）
+  const header = String(headerType || '').trim().toLowerCase()
+
+  if (client === 'clash') {
+    if (t === 'xhttp' && proto !== 'vless') return { ok: false, reason: 'clash-xhttp' }
+    if (proto === 'trojan' && t === 'tcp' && header === 'http') {
+      return { ok: false, reason: 'clash-trojan-tcphttp' }
+    }
+    return { ok: true, reason: '' }
+  }
+  if (client === 'singbox') {
+    if (t === 'tcp' && header === 'http') return { ok: false, reason: 'singbox-tcphttp' }
+    if (!SINGBOX_TRANSPORTS.has(t)) {
+      return { ok: false, reason: t === 'xhttp' ? 'xhttp' : 'singbox-transport' }
+    }
+    return { ok: true, reason: '' }
+  }
+  // Xray 裸内核与未知客户端：不拦
+  return { ok: true, reason: '' }
+}
+
+/**
+ * 单个客户端能否在给定协议下用某个传输（能力表 + 例外规则的合成判定）。
  *
  * 除能力表外还要看例外规则：mihomo 的 xhttp 只给 vless，
  * 所以「vless + xhttp + clash」成立，「trojan + xhttp + clash」不成立。
@@ -188,11 +227,9 @@ export function transportsFor(targets, protocol) {
 export function transportAllowed(client, protocol, transport) {
   const cap = CLIENT_CAPABILITIES[client]
   if (!cap) return true
-  const proto = String(protocol || '').trim().toLowerCase()
   const t = String(transport || '').trim().toLowerCase()
   if (!cap.transports.includes(t)) return false
-  if (client === 'clash' && t === 'xhttp' && proto !== 'vless') return false
-  return true
+  return supports(client, { protocol, transport }).ok
 }
 
 /** 空目标展开成三个客户端。 */
