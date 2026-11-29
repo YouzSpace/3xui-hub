@@ -310,7 +310,7 @@ func (s *relaySQLStore) RelayTunnelDelete(ctx context.Context, id uint64) error 
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	res, err := tx.ExecContext(ctx, `DELETE FROM relay_tunnels WHERE id = ?`, id)
 	if err != nil {
@@ -533,7 +533,7 @@ func (s *relaySQLStore) RelayForwardSetPorts(ctx context.Context, forwardID uint
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM relay_forward_ports WHERE forward_id = ?`, forwardID); err != nil {
 		return fmt.Errorf("清空入口端口失败: %w", err)
@@ -553,7 +553,7 @@ func (s *relaySQLStore) RelayForwardDelete(ctx context.Context, id uint64) error
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	res, err := tx.ExecContext(ctx, `DELETE FROM relay_forwards WHERE id = ?`, id)
 	if err != nil {

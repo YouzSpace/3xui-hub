@@ -272,14 +272,14 @@ func TestRelay01TunnelCRUD(t *testing.T) {
 	}
 
 	// 重名必须拒绝
-	status, resp = relay01Do(t, e, http.MethodPost, "/admin-api/relay/tunnels",
+	_, resp = relay01Do(t, e, http.MethodPost, "/admin-api/relay/tunnels",
 		`{"name":"香港中转"}`)
 	if resp.Code == 0 {
 		t.Fatalf("重名应当被拒绝，却成功了")
 	}
 
 	// 非法协议
-	status, resp = relay01Do(t, e, http.MethodPost, "/admin-api/relay/tunnels",
+	_, resp = relay01Do(t, e, http.MethodPost, "/admin-api/relay/tunnels",
 		`{"name":"坏协议","protocol":"quic"}`)
 	if resp.Code == 0 {
 		t.Fatalf("非法协议应当被拒绝")
@@ -350,7 +350,7 @@ func TestRelay02SetPortsReplaces(t *testing.T) {
 	}
 
 	// 整体替换成 1 个（换节点和端口）
-	upd := fmt.Sprintf(`{"ports":[{"node_id":2,"port":20002}]}`)
+	upd := `{"ports":[{"node_id":2,"port":20002}]}`
 	status, resp = relay01Do(t, e, http.MethodPut,
 		fmt.Sprintf("/admin-api/relay/forwards/%d", fw.ID), upd)
 	if status != http.StatusOK || resp.Code != 0 {
