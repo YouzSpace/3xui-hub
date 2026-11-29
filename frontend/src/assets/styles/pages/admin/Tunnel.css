@@ -1,0 +1,302 @@
+/* 隧道页（线路管理）+ 弹窗 / 展开区。页面根类 .tn，组件类由同一目录的
+   TunnelFormModal / TunnelDeleteModal / TunnelForwardsPanel 共用（各自 scoped，
+   同一份 CSS 文件多处引用没问题，Tailwind content 只扫 vue/js/css，类名都在模板里）。 */
+
+.tn {
+  max-width: 1280px;
+}
+
+.tn-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.tn-title {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: var(--font-bold);
+}
+
+.tn-lead {
+  margin: var(--space-1) 0 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
+
+.tn-link {
+  color: var(--accent);
+  text-decoration: none;
+}
+.tn-link:hover {
+  text-decoration: underline;
+}
+
+.tn-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+  flex-wrap: wrap;
+}
+/* 搜索框 / 状态筛选定宽：Input 的根是 .ch-input-wrap（width:100%），
+   类挂在 Input 组件上会落在内层 <input> 上，所以两条选择器都写。 */
+.tn-search,
+.tn-search.ch-input {
+  width: 260px;
+}
+.tn-filter {
+  width: 140px;
+}
+.tn-count {
+  margin-left: auto;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+/* 窄屏：标题区换行、工具条占满，表格交给 .tn-table-wrap 横向滚动 */
+@media (max-width: 767px) {
+  .tn-head {
+    flex-direction: column;
+  }
+  .tn-search,
+  .tn-search.ch-input {
+    width: 100%;
+  }
+  .tn-filter {
+    flex: 1;
+  }
+  .tn-count {
+    margin-left: 0;
+  }
+}
+
+.tn-table-wrap {
+  overflow-x: auto;
+}
+
+/* 表格数字列统一等宽数字，方便纵向对比 */
+.tn-table-wrap .mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-sm);
+}
+
+.tn-col-name {
+  min-width: 150px;
+}
+.tn-row {
+  cursor: pointer;
+}
+.tn-name {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-weight: var(--font-medium);
+}
+.tn-sub {
+  display: block;
+  margin-left: 20px;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+.tn-col-act {
+  width: 96px;
+}
+/* nowrap 是表格单元格默认值：这里只给流量列定最小宽度，避免数字换行 */
+.tn-flow-cell {
+  min-width: 150px;
+}
+/* 入口节点可能有好几个：超长省略，完整值放 title（表格单元格是 nowrap，必须显式给 overflow） */
+.tn-entry-cell {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 协议徽标：颜色区分（颜色仍走 token，深色模式下也成立） */
+.tn-proto {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: var(--font-semibold);
+}
+.tn-proto--tls {
+  color: var(--success);
+  border-color: var(--success);
+  background: var(--success-muted);
+}
+.tn-proto--ws {
+  color: var(--info);
+  border-color: var(--info);
+  background: var(--info-muted);
+}
+.tn-proto--mtls {
+  color: var(--warning);
+  border-color: var(--warning);
+  background: var(--warning-muted);
+}
+
+.tn-expand > td {
+  background: var(--bg-elevated);
+  padding: var(--space-3) var(--space-4);
+}
+
+/* ===== 展开区（转发规则，只读）===== */
+.tn-rules-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+.tn-rules-title {
+  font-size: var(--text-sm);
+  font-weight: var(--font-medium);
+  color: var(--text-primary);
+}
+.tn-rules-state {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  padding: var(--space-2) 0;
+}
+.tn-rules-state--err {
+  color: var(--danger);
+}
+.tn-rules-table {
+  font-size: var(--text-sm);
+}
+.tn-rules-table .mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-xs);
+}
+
+/* ===== 表单弹窗 ===== */
+.tn-form {
+  gap: var(--space-3);
+}
+.tn-required {
+  color: var(--danger);
+  font-style: normal;
+}
+.tn-hint {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+.tn-hint--block {
+  display: block;
+  margin-top: calc(-1 * var(--space-2));
+}
+.tn-error {
+  color: var(--danger);
+  font-size: var(--text-xs);
+}
+.tn-error--block {
+  display: block;
+  margin-top: calc(-1 * var(--space-2));
+}
+
+/* 协议三选一卡片 */
+.tn-protocols {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+.tn-protocol {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-2) var(--space-3);
+  text-align: left;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: border-color var(--duration-fast) var(--ease-out), background-color var(--duration-fast) var(--ease-out);
+}
+.tn-protocol:hover {
+  border-color: var(--border-strong);
+}
+.tn-protocol.is-active {
+  border-color: var(--accent);
+  background: var(--accent-muted);
+  color: var(--text-primary);
+}
+.tn-protocol-name {
+  font-family: var(--font-mono);
+  font-weight: var(--font-semibold);
+  font-size: var(--text-sm);
+}
+.tn-protocol-desc {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+/* 探测目标：Host 占满，端口固定宽 */
+.tn-probe {
+  display: grid;
+  grid-template-columns: 1fr 120px;
+  gap: var(--space-2);
+}
+.tn-probe-host,
+.tn-probe-port {
+  min-width: 0;
+}
+
+/* 弹窗里的两列布局（倍率 / 排序）。注意不要叫 .tn-row：那个类名已经被表格行占用，
+   同名的第二条规则会把 display:grid 加到 <tr> 上，整张表会塌掉。 */
+.tn-form-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-3);
+}
+
+/* ===== 删除确认 ===== */
+.tn-del {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+.tn-del-lead {
+  margin: 0;
+}
+.tn-del-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--danger-muted);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-md);
+  color: var(--danger);
+}
+.tn-del-warn > :deep(svg),
+.tn-del-warn > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.tn-del-count {
+  margin: 0;
+}
+.tn-del-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}

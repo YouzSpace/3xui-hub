@@ -106,6 +106,20 @@ export const adminApi = {
   refreshThirdParty: (id) => client.post(`/admin-api/nodes/third-party/${id}/refresh`, {}, { timeout: 60000 }),
   setThirdPartyEnabled: (enabled) => client.put('/admin-api/nodes/third-party/switch', { enabled }),
 
+  // 中转（隧道 = 线路，转发 = 挂在线路上的规则）
+  // 后端见 server/internal/handler/admin/relay_domain.go；字段口径见 relay_models.go。
+  // 删除线路会级联删掉它下面的所有规则与入口端口，二次确认由页面负责。
+  listTunnels: () => client.get('/admin-api/relay/tunnels'),
+  getTunnel: (id) => client.get(`/admin-api/relay/tunnels/${id}`),
+  createTunnel: (data) => client.post('/admin-api/relay/tunnels', data),
+  updateTunnel: (id, data) => client.put(`/admin-api/relay/tunnels/${id}`, data),
+  deleteTunnel: (id) => client.delete(`/admin-api/relay/tunnels/${id}`),
+  // 规则列表：params.tunnel_id 传入即只返回该线路下的规则（隧道页展开时用）。
+  listForwards: (params, config) => client.get('/admin-api/relay/forwards', { params, ...config }),
+  getForward: (id) => client.get(`/admin-api/relay/forwards/${id}`),
+  createForward: (data) => client.post('/admin-api/relay/forwards', data),
+  updateForward: (id, data) => client.put(`/admin-api/relay/forwards/${id}`, data),
+  deleteForward: (id) => client.delete(`/admin-api/relay/forwards/${id}`),
 
   // 套餐
   // 分页同 listUsers；params 传 { all: 1 } 时后端显式返回全量（套餐选择器用）。
