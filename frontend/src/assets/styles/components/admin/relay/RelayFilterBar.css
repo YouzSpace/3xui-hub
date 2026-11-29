@@ -1,0 +1,63 @@
+/* 中转页筛选条：胶囊筛选 + 右侧汇总。 */
+
+.rl-filterbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.rl-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.rl-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 3px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-full);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+.rl-pill:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+.rl-pill strong {
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.rl-pill.active {
+  border-color: var(--accent);
+  background: var(--accent-muted);
+  color: var(--accent);
+}
+.rl-pill.active strong {
+  color: var(--accent);
+}
+.rl-pill--warn.active {
+  border-color: var(--warning);
+  background: var(--warning-muted);
+  color: var(--warning);
+}
+.rl-pill--warn.active strong {
+  color: var(--warning);
+}
+
+.rl-filter-summary {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
