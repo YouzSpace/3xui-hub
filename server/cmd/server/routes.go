@@ -278,6 +278,7 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	// 三张表初始为空 → 没有配置任何中转，与升级前行为一致。
 	relayDomain := admin.NewRelayDomain(admin.RelayDeps{
 		Store:  admin.NewRelaySQLStore(db),
+		Nodes:  nodeStore,
 		Logger: logger,
 	})
 	relayDomain.Register(adminGroup)
