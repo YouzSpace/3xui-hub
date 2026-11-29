@@ -3,6 +3,7 @@
  * Admin 服务器（节点）管理：服务器列表 + 详情弹窗（10 个操作）+ 创建/编辑 Modal。
  * 列表分页：每页 50 条，页码走 ?page=（刷新/切页回来不丢页）。
  * 搜索 / 状态筛选 / 排序在**当前全部服务器**上做（筛选生效时走 all=1 取全量，避免只筛当前页）。
+ * 列表有两种视图：默认卡片，可切回原表格；选择记 localStorage。
  */
 import { ref, computed, watch, onMounted, onActivated, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -27,6 +28,28 @@ const route = useRoute()
 const router = useRouter()
 const nodes = ref([])
 const testingId = ref(null)
+
+// ── 视图切换（卡片 / 表格）──────────────────────────────────────
+// 默认卡片；表格视图是原有实现，原样保留给习惯表格式浏览的管理员。
+// localStorage 读写都包 try：隐私模式下会直接抛错，读不到就退回默认值。
+const VIEW_KEY = 'admin_servers_view'
+const VIEW_MODES = ['cards', 'table']
+const readViewMode = () => {
+  try {
+    const v = localStorage.getItem(VIEW_KEY)
+    return VIEW_MODES.includes(v) ? v : 'cards'
+  } catch (e) {
+    return 'cards'
+  }
+}
+const viewMode = ref(readViewMode())
+watch(viewMode, (v) => {
+  try {
+    localStorage.setItem(VIEW_KEY, v)
+  } catch (e) {
+    /* 存不了只丢「记住上次选择」，不影响页面 */
+  }
+})
 
 const { page, loading, loadError, pagination, hasPrev, hasNext, prev, next, fetchPage } = usePagedList()
 
@@ -513,8 +536,6 @@ watch(() => route.query.q, (v) => {
   if (q !== searchQuery.value) searchQuery.value = q
 })
 
-onUnmounted(() => clearTimeout(searchTimer))
-
 // 有没有任何启用中的入站：xray 节点看 xray_inbounds、3x-ui 节点看 node_inbounds，
 // 后端 present 已统一成 {协议: [id...]} 形状，这里只数长度（仪表盘统计也复用它）
 const hasInbounds = (row) => Object.values(row?.inbounds || {}).some((arr) => Array.isArray(arr) && arr.length > 0)
@@ -971,8 +992,86 @@ const fmtSpeed = (v) => {
   return `${(v / 1048576).toFixed(2)} MB/s`
 }
 
+// ── 卡片视图的取值口径 ─────────────────────────────────────────
+// 卡片只展示接口真给的字段：缺磁盘 / 配额 / 延迟数据就不渲染对应块，
+// 用 0 填充会把「没上报」伪装成「占用 0%」，管理员据此判断会出错。
+const cardStatusDot = (n) => {
+  if (n?.status === 'online') return 'is-online'
+  if (n?.status === 'offline') return 'is-offline'
+  return 'is-unknown'
+}
+const cardStatusText = (n) => {
+  if (n?.status === 'online') return '在线'
+  if (n?.status === 'offline') return '离线'
+  return n?.status === 'maintenance' ? '维护中' : String(n?.status || '未知')
+}
+
+/** 指标值：百分比取整并夹到 0-100；没上报返回 null（调用方显示「—」）。 */
+const cardPct = (v) => {
+  if (v == null) return null
+  const num = Number(v)
+  if (!Number.isFinite(num)) return null
+  return Math.round(Math.max(0, Math.min(100, num)))
+}
+
+/** 进度条配色阈值（对齐 ）：<65 正常 / 65-85 警告 / ≥85 危险。 */
+const cardBarTone = (pct) => {
+  if (pct == null) return 'is-empty'
+  if (pct >= 85) return 'is-danger'
+  if (pct >= 65) return 'is-warning'
+  return 'is-normal'
+}
+
+/** 第二行的地址串：IPv4 / IPv6 都有时用「host / v6」，都没有就不显示。 */
+const cardAddress = (n) => {
+  const parts = [n?.host, n?.host_v6].filter((v) => v != null && String(v).trim() !== '')
+  return parts.length ? parts.join(' / ') : ''
+}
+
+/** 第二行的内核版本：xray 看内核版本，3x-ui 面板看面板驱动版本。 */
+const cardKernelText = (n) =>
+  n?.driver_type === 'xray' ? n.xray_version || '内核未上报' : n.driver_version || '—'
+
+/** 卡片右上角只放地区：字段缺失（后端还没补）时同样显示「—」，与表格列口径一致。 */
+const cardRegionText = (n) => regionText(n)
+
+/** 连接数：agent 没上报就是「—」，不写成 0。 */
+const cardConns = (n) => {
+  const v = n?.agent?.conns
+  return Number.isFinite(Number(v)) ? String(Number(v)) : '—'
+}
+
+/** 数据滞后：只有 >60s 才值得提示（与表格里那颗「滞后」角标同一阈值）。 */
+const cardLagText = (n) => {
+  const lag = Number(n?.lag_seconds)
+  return Number.isFinite(lag) && lag > 60 ? `滞后 ${Math.round(lag)}s` : ''
+}
+
+/** 骨架屏行数：取当前页大小估算，加载时占位高度不至于突然跳一大截。 */
+const skeletonRows = computed(() => Math.min(pagination.value.per_page || 50, 6))
+
+/**
+ * 卡片上的 CPU / 内存两项，数值 + 阈值色 + 进度宽度一次算好。
+ * 有 n.agent 用 n.agent，没有才退回旧的 n.metrics —— 两条数据源合并成一个口径，
+ * 模板里不用再写 `a ?? b` 三遍，也不会出现「数值取自 agent、进度条取自 metrics」的错位。
+ */
+const cardMetrics = (n) =>
+  [
+    { key: 'cpu', label: 'CPU' },
+    { key: 'mem', label: '内存' },
+  ].map((m) => {
+    const pct = cardPct(n?.agent?.[m.key] ?? n?.metrics?.[m.key])
+    return {
+      ...m,
+      pct,
+      text: pct == null ? '—' : `${pct}%`,
+      tone: cardBarTone(pct),
+    }
+  })
+
 onMounted(() => { load(); loadRegions(); loadMonthTraffic() })
 onActivated(() => { load(); loadRegions(); loadMonthTraffic() })
+onUnmounted(() => clearTimeout(searchTimer))
 </script>
 
 <template>
@@ -989,10 +1088,117 @@ onActivated(() => { load(); loadRegions(); loadMonthTraffic() })
           <Icon name="key" :size="16" /> 证书
         </Button>
         <Button variant="primary" size="sm" @click="openCreate"><Icon name="plus" :size="16" /> 新建服务器</Button>
+        <!-- 视图切换：分段按钮，图标 + 文字，窄屏只留图标（title / aria-label 仍可读屏） -->
+        <div class="an-viewswitch" role="group" aria-label="视图模式">
+          <button
+            type="button"
+            class="an-vbtn"
+            :class="{ active: viewMode === 'cards' }"
+            title="卡片视图"
+            aria-label="卡片视图"
+            data-test="view-cards"
+            @click="viewMode = 'cards'"
+          >
+            <Icon name="layers" :size="16" /><span class="an-vbtn-text">卡片</span>
+          </button>
+          <button
+            type="button"
+            class="an-vbtn"
+            :class="{ active: viewMode === 'table' }"
+            title="表格视图"
+            aria-label="表格视图"
+            data-test="view-table"
+            @click="viewMode = 'table'"
+          >
+            <Icon name="menu" :size="16" /><span class="an-vbtn-text">表格</span>
+          </button>
+        </div>
       </div>
     </div>
 
-    <Card :padding="false">
+    <!-- 错误 / 加载 / 空态提到视图外面：卡片和表格共用一套，切视图不会丢掉重试入口 -->
+    <div v-if="loadError" class="an-error" data-test="server-error">
+      加载失败：{{ loadError }}
+      <Button variant="secondary" size="sm" @click="load">重试</Button>
+    </div>
+    <Card v-else-if="!displayNodes.length" :padding="false">
+      <div class="ch-empty">
+        <!-- 卡片视图下每张卡约 104px 高，骨架按视图给两种形状，加载完不会明显跳一下 -->
+        <Skeleton v-if="loading" :rows="skeletonRows" :height="viewMode === 'cards' ? '104px' : '40px'" />
+        <template v-else>{{ isFiltering ? '没有匹配的服务器' : '暂无服务器' }}</template>
+      </div>
+    </Card>
+
+    <!-- ── 卡片视图（默认，对齐 ）：只展示接口真给的字段 ── -->
+    <template v-if="viewMode === 'cards'">
+      <div v-if="!loadError && displayNodes.length" class="an-cards" data-test="server-cards">
+        <article
+          v-for="n in displayNodes"
+          :key="n.id"
+          class="an-card"
+          data-test="server-card"
+          role="button"
+          tabindex="0"
+          @click="openDetail(n)"
+          @keydown.enter.prevent="openDetail(n)"
+        >
+          <!-- 头部：状态点 + 名称 + xray 标签；右侧地区 -->
+          <div class="an-card-head">
+            <span class="an-card-name">
+              <span class="an-dot" :class="cardStatusDot(n)" :title="cardStatusText(n)" aria-hidden="true"></span>
+              <span class="an-card-title" :title="n.name">{{ n.name }}</span>
+              <Badge v-if="n.driver_type === 'xray'" variant="info">xray</Badge>
+            </span>
+            <span class="an-card-region">{{ cardRegionText(n) }}</span>
+          </div>
+
+          <!-- 第二行：地址 · 内核版本 · agent 版本（版本落后沿用 rowAgentOutdated 口径） -->
+          <div class="an-card-meta">
+            <span v-if="cardAddress(n)" class="an-card-addr mono" :title="cardAddress(n)">{{ cardAddress(n) }}</span>
+            <span>{{ cardKernelText(n) }}</span>
+            <span
+              v-if="n.driver_type === 'xray'"
+              :class="['an-agent-ver', { 'is-outdated': rowAgentOutdated(n) }]"
+              :title="rowAgentTitle(n)"
+            >agent {{ n.agent_version || '未上报' }}</span>
+          </div>
+
+          <!-- 指标区：CPU / 内存两列（后端没有磁盘数据，不做第三列假指标）。
+               cardMetrics(n) 一份数据同时给数值和进度条，避免模板里重复算三遍。 -->
+          <div class="an-card-metrics">
+            <div v-for="m in cardMetrics(n)" :key="m.key" class="an-metric">
+              <div class="an-metric-head">
+                <span class="an-metric-label">{{ m.label }}</span>
+                <span class="an-metric-value" :class="m.tone">{{ m.text }}</span>
+              </div>
+              <div class="an-bar">
+                <div class="an-bar-fill" :class="m.tone" :style="{ width: `${m.pct ?? 0}%` }"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 流量行：本月流量 + 连接数 + 数据滞后 -->
+          <div class="an-card-foot">
+            <span class="an-card-traffic">本月 {{ trafficText(n) }}</span>
+            <span class="an-card-sub">
+              <span>连接 {{ cardConns(n) }}</span>
+              <span v-if="cardLagText(n)">{{ cardLagText(n) }}</span>
+            </span>
+          </div>
+
+          <!-- 操作：沿用现有方法，卡片本身也整卡可点（进详情） -->
+          <div class="an-card-actions" @click.stop>
+            <Button variant="ghost" size="sm" :loading="testingId === n.id" title="测试连接" @click="test(n)"><Icon name="activity" :size="14" /></Button>
+            <Button variant="ghost" size="sm" title="详情" data-test="card-detail" @click="openDetail(n)"><Icon name="server" :size="14" /></Button>
+            <Button variant="ghost" size="sm" title="编辑" @click="openEdit(n)"><Icon name="edit" :size="14" /></Button>
+            <Button variant="ghost" size="sm" title="删除" @click="remove(n)"><Icon name="trash" :size="14" /></Button>
+          </div>
+        </article>
+      </div>
+    </template>
+
+    <!-- ── 表格视图（原有实现，原样保留） ── -->
+    <Card v-else-if="!loadError && displayNodes.length" :padding="false">
       <div class="an-table-wrap">
         <table class="ch-table">
           <thead>
@@ -1329,7 +1535,7 @@ onActivated(() => { load(); loadRegions(); loadMonthTraffic() })
       </template>
     </Modal>
 
-    <!-- ── 服务器详情弹窗（属性区 + 10 个操作）── -->
+    <!-- ── 服务器详情弹窗（对齐 ：属性区 + 10 个操作）── -->
     <ServerDetailModal
       v-model="detailOpen"
       :node="detailNode"
