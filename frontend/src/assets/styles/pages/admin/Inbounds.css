@@ -287,6 +287,124 @@
   transform: translateX(14px);
 }
 
+/* ── 中转 / 分享弹窗（InboundRelayModal / InboundShareModal） ──
+   两个弹窗都是页面级组件，scoped 样式挂在这里与 Inbounds.css 共用一套 token。 */
+.ibm-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+/* 已挂的中转：一条规则一行，左侧名称/入口 → 落地，右侧启停/删除 */
+.ibm-relay {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+}
+.ibm-relay-main {
+  min-width: 0;
+}
+.ibm-relay-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.ibm-relay-name {
+  font-size: var(--text-sm);
+  font-weight: var(--font-medium);
+  color: var(--text-primary);
+}
+.ibm-relay-meta {
+  margin: 2px 0 0;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+/* 分享弹窗：左参数表 + 右二维码，窄屏上下堆叠 */
+.ibs-share {
+  display: flex;
+  gap: var(--space-4);
+  align-items: flex-start;
+}
+.ibs-share-params {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ibs-row {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 4px 0;
+  border-bottom: 1px dashed var(--border-subtle);
+  font-size: var(--text-xs);
+}
+.ibs-label {
+  flex: none;
+  color: var(--text-muted);
+}
+.ibs-value {
+  text-align: right;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+.ibs-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+.ibs-share-qr {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+.ibs-qr-canvas {
+  width: 180px;
+  height: 180px;
+  border-radius: var(--radius-md);
+  background: #fff;
+}
+.ibs-json summary {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+/* JSON 片段：自带底/边距，不依赖 XrayInbounds.css 的 .an-textarea
+   （节点页不一定加载那份样式）。pre 默认 nowrap，长路径/公钥会撑出横向滚动。 */
+.ibs-json-text {
+  margin: var(--space-2) 0 0;
+  padding: var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+@media (max-width: 767px) {
+  .ibs-share {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .ibs-share-qr {
+    align-self: center;
+  }
+}
+
 /* 窄屏：工具栏与按钮换行；卡片单列；列表次要信息让位 */
 @media (max-width: 767px) {
   .ib-toolbar {
