@@ -9,8 +9,8 @@ export const useAdminStore = defineStore('admin', () => {
   const loggedIn = ref(false)
   const admin = ref(null)
 
-  const login = async (username, password, otp) => {
-    const data = await adminApi.login(username, password, otp)
+  const login = async (username, password, otp, turnstileToken) => {
+    const data = await adminApi.login(username, password, otp, turnstileToken)
     admin.value = data.admin
     loggedIn.value = true
     return data

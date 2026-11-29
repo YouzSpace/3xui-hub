@@ -6,13 +6,15 @@ import client from './client'
 export const userApi = {
   login: (token) => client.post('/api/login', { token }).then((r) => r),
   loginEmail: (email, password) => client.post('/api/login-email', { email, password }).then((r) => r),
-  register: (email, password, captcha, emailCode) => {
+  register: (email, password, captcha, emailCode, turnstileToken) => {
     const data = { email, password }
     if (emailCode) {
       data.email_code = emailCode
     } else {
       data.captcha = captcha
     }
+    // 人机验证 token：图形码模式下后端会用它替代图形码；邮箱模式下后端不看（发码时已校验过）
+    if (turnstileToken) data.turnstile_token = turnstileToken
     return client.post('/api/register', data).then((r) => r)
   },
   captchaUrl: () => `/api/captcha?t=${Date.now()}`,
@@ -25,7 +27,8 @@ export const userApi = {
   plans: () => client.get('/api/plans'),
 
   // 邮箱验证
-  sendEmailVerifyCode: (email) => client.post('/api/email-verify/send', { email }).then((r) => r),
+  sendEmailVerifyCode: (email, turnstileToken) =>
+    client.post('/api/email-verify/send', { email, turnstile_token: turnstileToken || '' }).then((r) => r),
 
   // 找回密码（邮箱验证码）
   sendResetCode: (email) => client.post('/api/password-reset/send', { email }).then((r) => r),

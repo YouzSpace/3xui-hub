@@ -7,6 +7,7 @@ import { useRouter } from 'vue-router'
 import Input from '@/components/ui/Input.vue'
 import Icon from '@/components/ui/Icon.vue'
 import ThemeToggle from '@/components/ui/ThemeToggle.vue'
+import Turnstile from '@/components/ui/Turnstile.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useSiteConfigStore } from '@/stores/siteConfig'
 import { userApi } from '@/api/user'
@@ -34,6 +35,12 @@ const emailCodeCountdown = ref(0)
 const emailError = ref('')
 let emailCodeTimer = null
 
+// 人机验证（Cloudflare Turnstile）。siteKey 由后端下发，没配就不渲染、也不校验。
+// token 一次性 + 5 分钟过期，所以每次提交失败都要 reset 换新的。
+const turnstileToken = ref('')
+const turnstileRef = ref(null)
+const turnstileSiteKey = computed(() => siteConfig.turnstileSiteKey)
+
 // 用户改了邮箱就清掉旧的域名错误——否则改对了红字还挂着，自相矛盾
 watch(email, () => { emailError.value = '' })
 
@@ -50,6 +57,9 @@ const onRegister = async () => {
   
   if (useEmailVerify.value) {
     if (!emailCode.value.trim()) { toast.error('请输入邮箱验证码'); return }
+  } else if (turnstileSiteKey.value) {
+    // 开了人机验证就用它替代图形码
+    if (!turnstileToken.value) { toast.error('请先完成人机验证'); return }
   } else {
     if (!captcha.value.trim()) { toast.error('请输入验证码'); return }
   }
@@ -62,7 +72,7 @@ const onRegister = async () => {
       await auth.registerWithEmailVerify(fullEmail, password.value, emailCode.value.trim())
     } else {
       // 图形码验证注册
-      await auth.register(fullEmail, password.value, captcha.value.trim())
+      await auth.register(fullEmail, password.value, captcha.value.trim(), turnstileToken.value)
     }
     await auth.fetchMe()
     toast.success('注册成功')
@@ -78,17 +88,21 @@ const onRegister = async () => {
       refreshCaptcha()
       captcha.value = ''
     }
+    // token 是一次性的：失败后必须换新的，否则下一次提交会被判 timeout-or-duplicate
+    if (turnstileSiteKey.value) turnstileRef.value?.reset()
   } finally { loading.value = false }
 }
 
 const sendEmailCode = async () => {
   if (!email.value.trim()) { toast.error('请输入邮箱'); return }
   if (!useEmailVerify.value) { toast.error('未启用邮箱验证'); return }
+  // 人机验证在发信之前：没过就不发（后端也会再校验一次，前端这层只是为了不白等）
+  if (turnstileSiteKey.value && !turnstileToken.value) { toast.error('请先完成人机验证'); return }
   // 重发前清掉上一次的错误：用户改了邮箱后旧红字不该继续挂着
   emailError.value = ''
   emailCodeSending.value = true
   try {
-    await userApi.sendEmailVerifyCode(email.value.trim())
+    await userApi.sendEmailVerifyCode(email.value.trim(), turnstileToken.value)
     emailCodeSent.value = true
     emailCodeCountdown.value = 60
     emailCodeTimer = setInterval(() => {
@@ -140,9 +154,16 @@ const sendEmailCode = async () => {
         </label>
         <label class="reg-field"><span>密码</span><Input v-model="password" type="password" placeholder="至少 6 位" :disabled="loading" /></label>
         <label class="reg-field"><span>确认密码</span><Input v-model="confirmPassword" type="password" placeholder="再次输入密码" :disabled="loading" /></label>
+        <!-- 图形码模式：配了人机验证就整块换成人机验证，不叠两层 -->
         <label v-if="!useEmailVerify" class="reg-field">
-          <span>验证码</span>
-          <div class="reg-captcha-row">
+          <span>{{ turnstileSiteKey ? '人机验证' : '验证码' }}</span>
+          <Turnstile
+            v-if="turnstileSiteKey"
+            ref="turnstileRef"
+            v-model="turnstileToken"
+            :site-key="turnstileSiteKey"
+          />
+          <div v-else class="reg-captcha-row">
             <Input v-model="captcha" placeholder="输入验证码" :disabled="loading" class="reg-captcha-input" />
             <img :src="captchaSrc" class="reg-captcha-img" alt="验证码" @click="refreshCaptcha" />
           </div>
@@ -152,6 +173,13 @@ const sendEmailCode = async () => {
             <span>邮箱验证码</span>
             <span class="reg-field-tip">收不到邮箱？检查垃圾箱</span>
           </div>
+          <!-- 发信前必须先过人机验证 -->
+          <Turnstile
+            v-if="turnstileSiteKey"
+            ref="turnstileRef"
+            v-model="turnstileToken"
+            :site-key="turnstileSiteKey"
+          />
           <div class="reg-captcha-row">
             <Input v-model="emailCode" placeholder="输入邮箱验证码" :disabled="loading" class="reg-captcha-input" />
             <button type="button" class="reg-send-code-btn" :disabled="emailCodeSending || emailCodeCountdown > 0" @click="sendEmailCode">

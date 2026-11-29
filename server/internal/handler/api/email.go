@@ -92,6 +92,14 @@ func (h *Handler) handleEmailVerifySend(c *gin.Context) {
 		failStatus(c, rateTooOftenMsg, 429, http.StatusTooManyRequests)
 		return
 	}
+	// 人机验证：挡在限流之后、真正发信之前。
+	// 用户明确要求「不发码就不发信」——这里不过就直接结束，不消耗 SMTP 额度。
+	turnstileToken, _ := input["turnstile_token"].(string)
+	if !h.turnstileGate(c, turnstileToken) {
+		fail(c, "请先完成人机验证", 400)
+		return
+	}
+
 	// 放行即记数（与 /api/password-reset/send 共享同一套计数）。
 	if err := h.recordCodeSend(ctx, email, ip, limits); err != nil {
 		h.logger.Printf("email-verify/send 记数失败: %v", err)

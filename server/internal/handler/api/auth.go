@@ -246,13 +246,23 @@ func (h *Handler) handleRegister(c *gin.Context) {
 			h.logger.Printf("register 删除邮箱验证码失败: %v", err)
 		}
 	} else {
-		// 图形验证码：PHP 从 session 读，Go 从签名 cookie 读（见 session.go 的说明）。
-		stored, ok := verifyCaptcha(h.captchaSecret, captchaCookieValue(c), h.now().Unix())
-		if !ok || phpStrToLower(captcha) != phpStrToLower(stored) {
-			fail(c, "验证码错误", 400)
-			return
+		// 图形码模式。开了人机验证就用 Turnstile 替代图形码：
+		// 两者都是「证明你是人」，叠着让用户填两遍没有意义。
+		if enabled, _ := h.turnstileEnabled(ctx); enabled {
+			turnstileToken, _ := input["turnstile_token"].(string)
+			if !h.turnstileGate(c, turnstileToken) {
+				fail(c, "请先完成人机验证", 400)
+				return
+			}
+		} else {
+			// 图形验证码：PHP 从 session 读，Go 从签名 cookie 读（见 session.go 的说明）。
+			stored, ok := verifyCaptcha(h.captchaSecret, captchaCookieValue(c), h.now().Unix())
+			if !ok || phpStrToLower(captcha) != phpStrToLower(stored) {
+				fail(c, "验证码错误", 400)
+				return
+			}
+			clearCaptchaCookie(c)
 		}
-		clearCaptchaCookie(c)
 	}
 
 	exists, err := h.store.EmailExists(ctx, email)
