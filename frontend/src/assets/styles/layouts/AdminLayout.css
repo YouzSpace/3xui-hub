@@ -353,8 +353,10 @@ html.dark .al-sidebar {
   display: none;
 }
 
+/* 桌面端不提供折叠：侧栏固定展开。折叠态样式和状态都还在，
+   只在窄屏（抽屉模式）之外不渲染这个按钮。 */
 .al-collapse-btn {
-  display: inline-flex;
+  display: none;
   align-items: center;
   justify-content: center;
   /* 一行布局：折叠按钮靠右，不再独占整行 */
@@ -427,12 +429,12 @@ html.dark .al-sidebar {
     left: 0;
     top: 0;
     z-index: 900;
-    width: 256px;
+    width: 232px;
     transform: translateX(-100%);
     transition: transform var(--duration-base) var(--ease-out);
   }
   .al-sidebar--collapsed {
-    width: 256px;
+    width: 232px;
   }
   .al-sidebar--open {
     transform: translateX(0);

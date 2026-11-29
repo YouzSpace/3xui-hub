@@ -405,18 +405,114 @@
   }
 }
 
-/* 窄屏：工具栏与按钮换行；卡片单列；列表次要信息让位 */
+/* 窄屏（≤768px）：工具栏重排、按钮只留图标、卡片单列、表格横向滚动。
+   以下全部是移动端规则，桌面端布局不动。
+   注：卡片内部元素由挂了本文件的卡片组件命中；列表行 / 表格在子组件里，
+   这里的规则要用 :deep() 才够得着，否则写了不生效。 */
 @media (max-width: 767px) {
+  /* 页头：描述字号降到 12px、行高 1.5，给下面的工具栏留空间 */
+  .an-head .ch-desc {
+    font-size: 12px;
+    line-height: 1.5;
+  }
+  /* 「刷新 / 新建入站」移动端只留图标（title 保留悬停/无障碍提示），触控不小于 36px */
+  .ib-btn-label {
+    display: none;
+  }
+  .ib-head-actions .ch-btn {
+    min-width: 36px;
+    min-height: 36px;
+    justify-content: center;
+  }
+
+  /* 工具栏竖排：搜索独占一行，筛选两列网格，视图切换靠右一行 */
   .ib-toolbar {
     flex-direction: column;
     align-items: stretch;
   }
-  .ib-viewswitch {
-    margin-left: 0;
-    align-self: flex-start;
+  .ib-search {
+    flex: none;
+    width: 100%;
+    min-width: 0;
+  }
+  .ib-filters {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
   }
   .ib-filters :deep(.ib-filter) {
     width: 100%;
+  }
+  /* 「清除筛选」独占一行、左对齐，和筛选下拉分开 */
+  .ib-filters > .ch-btn {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+  .ib-viewswitch {
+    margin-left: 0;
+    align-self: flex-end;
+  }
+  /* 视图切换只留图标，触控不小于 32px */
+  .ib-vbtn {
+    min-width: 32px;
+    min-height: 32px;
+    padding: 6px;
+    justify-content: center;
+  }
+  .ib-vbtn-text {
+    display: none;
+  }
+
+  /* 状态计数：横向滚动代替换行挤压；滚动条藏掉不占高度 */
+  .ib-statusbar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .ib-statusbar::-webkit-scrollbar {
+    display: none;
+  }
+  .ib-statusbar > .an-summary-chip {
+    flex: none;
+  }
+
+  /* 批量条：全选 + 计数一行，操作按钮换到第二行横向滚动 */
+  .ib-bulk-actions {
+    flex: 1 0 100%;
+    margin-left: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .ib-bulk-actions::-webkit-scrollbar {
+    display: none;
+  }
+  .ib-bulk-actions > .ch-btn {
+    flex: none;
+  }
+
+  /* 卡片：单列铺满，内边距收到 12px */
+  .ib-cards {
+    grid-template-columns: 1fr;
+  }
+  .ib-card {
+    padding: 12px;
+  }
+
+  /* 表格：横向滚动 + 最小宽度，保证列不被压扁 */
+  :deep(.an-table-wrap) {
+    overflow-x: auto;
+  }
+  :deep(.an-table) {
+    min-width: 720px;
+  }
+
+  /* 列表：保持单列，行高收到 40px（上边距/下边距各 4px + 32px 行内容） */
+  :deep(.ib-listrow) {
+    min-height: 40px;
+    padding-top: 4px;
+    padding-bottom: 4px;
   }
   .ib-listtarget {
     display: none;
@@ -424,5 +520,12 @@
   .ib-listname {
     max-width: none;
     flex: 1;
+  }
+}
+
+/* 小屏（≤480px）：两列筛选也挤，退成单列 */
+@media (max-width: 480px) {
+  .ib-filters {
+    grid-template-columns: 1fr;
   }
 }

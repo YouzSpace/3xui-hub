@@ -479,11 +479,11 @@ const selectedIdsForTable = computed({
       </p>
     </div>
     <div class="ib-head-actions">
-      <Button variant="ghost" size="sm" :loading="loading" @click="reload">
-        <Icon name="refresh" :size="16" /> 刷新
+      <Button variant="ghost" size="sm" title="刷新" :loading="loading" @click="reload">
+        <Icon name="refresh" :size="16" /> <span class="ib-btn-label">刷新</span>
       </Button>
-      <Button variant="primary" size="sm" :disabled="!canCreate" @click="openCreate">
-        <Icon name="plus" :size="16" /> 新建入站
+      <Button variant="primary" size="sm" title="新建入站" :disabled="!canCreate" @click="openCreate">
+        <Icon name="plus" :size="16" /> <span class="ib-btn-label">新建入站</span>
       </Button>
     </div>
   </div>
@@ -514,7 +514,7 @@ const selectedIdsForTable = computed({
           title="卡片"
           @click="viewMode = 'cards'"
         >
-          <Icon name="layers" :size="15" /> 卡片
+          <Icon name="layers" :size="15" /> <span class="ib-vbtn-text">卡片</span>
         </button>
         <button
           type="button"
@@ -523,7 +523,7 @@ const selectedIdsForTable = computed({
           title="表格"
           @click="viewMode = 'table'"
         >
-          <Icon name="menu" :size="15" /> 表格
+          <Icon name="menu" :size="15" /> <span class="ib-vbtn-text">表格</span>
         </button>
         <button
           type="button"
@@ -532,7 +532,7 @@ const selectedIdsForTable = computed({
           title="紧凑列表"
           @click="viewMode = 'list'"
         >
-          <Icon name="inbox" :size="15" /> 列表
+          <Icon name="inbox" :size="15" /> <span class="ib-vbtn-text">列表</span>
         </button>
       </div>
     </div>
