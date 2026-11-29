@@ -67,6 +67,7 @@ var alertDDL = []string{
 		host varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
 		capacity int DEFAULT NULL,
 		region_id bigint unsigned DEFAULT NULL,
+		client_targets json DEFAULT NULL,
 		created_at timestamp NULL DEFAULT NULL,
 		updated_at timestamp NULL DEFAULT NULL,
 		PRIMARY KEY (id),

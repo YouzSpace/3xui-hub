@@ -637,6 +637,7 @@ CREATE TABLE `xray_inbounds` (
   `listen` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '0.0.0.0',
   `client_host` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '订阅链接里给客户端用的地址（CDN 域名等）；空 = 用节点地址',
   `region_id` bigint unsigned DEFAULT NULL COMMENT '归属地区 id，NULL=跟随节点地区',
+  `client_targets` json DEFAULT NULL COMMENT '下发客户端（JSON 数组），NULL=公共组全量下发',
   `settings` json DEFAULT NULL,
   `stream_settings` json DEFAULT NULL,
   `sniffing` json DEFAULT NULL,
