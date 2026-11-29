@@ -438,7 +438,7 @@
   .ib-filters {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 8px;
+    gap: 10px;
   }
   .ib-filters :deep(.ib-filter) {
     width: 100%;

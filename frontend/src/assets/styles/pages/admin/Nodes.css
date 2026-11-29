@@ -372,7 +372,8 @@
   .an-head-actions {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--space-2);
+    /* 10px：8px 在手机上一排控件贴太近，看着糊成一块 */
+    gap: 10px;
     width: 100%;
   }
   .an-search,
@@ -385,7 +386,7 @@
   /* 「证书」「新建服务器」「视图切换」跨两列：新建是主操作，位置固定、整行可点 */
   .an-head-actions > :deep(button.ch-btn) {
     grid-column: 1 / -1;
-    min-height: 36px;
+    min-height: 42px;
   }
   .an-viewswitch {
     grid-column: 1 / -1;
