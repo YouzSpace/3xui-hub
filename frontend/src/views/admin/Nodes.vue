@@ -1,9 +1,11 @@
 <script setup>
 /**
- * Admin 节点管理：表格 + 创建/编辑 Modal + 测试连接 + 删除。
+ * Admin 服务器（节点）管理：服务器列表 + 详情弹窗（10 个操作）+ 创建/编辑 Modal。
  * 列表分页：每页 50 条，页码走 ?page=（刷新/切页回来不丢页）。
+ * 搜索 / 状态筛选 / 排序在**当前全部服务器**上做（筛选生效时走 all=1 取全量，避免只筛当前页）。
  */
-import { ref, computed, watch, onMounted, onActivated } from 'vue'
+import { ref, computed, watch, onMounted, onActivated, onUnmounted } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import Card from '@/components/ui/Card.vue'
 import Button from '@/components/ui/Button.vue'
 import Badge from '@/components/ui/Badge.vue'
@@ -14,15 +16,168 @@ import Icon from '@/components/ui/Icon.vue'
 import CopyButton from '@/components/ui/CopyButton.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import Pagination from '@/components/ui/Pagination.vue'
+import ServerDetailModal from '@/components/admin/ServerDetailModal.vue'
 import { adminApi } from '@/api/admin'
 import { useToast } from '@/components/ui/Toast.vue'
 import { usePagedList } from '@/composables/usePagedList'
+import { formatBytes, relativeTime } from '@/utils/format'
 
 const toast = useToast()
+const route = useRoute()
+const router = useRouter()
 const nodes = ref([])
 const testingId = ref(null)
 
 const { page, loading, loadError, pagination, hasPrev, hasNext, prev, next, fetchPage } = usePagedList()
+
+// ── 搜索 / 状态筛选 / 排序 ─────────────────────────────────────
+// 搜索词也写进 ?q=（刷新回来不丢）；后端节点列表不支持 search，筛选时改取全量 all=1
+// 在前端过滤 —— 只在当前页过滤会把「第 2 页的命中」藏起来。
+const searchQuery = ref(String(route.query.q ?? ''))
+const statusFilter = ref('all')
+const sortKey = ref('default')
+const allNodes = ref([])
+
+const statusFilterOptions = [
+  { label: '全部状态', value: 'all' },
+  { label: '在线', value: 'online' },
+  { label: '离线', value: 'offline' },
+]
+const sortOptions = [
+  { label: '默认顺序', value: 'default' },
+  { label: '按名称', value: 'name' },
+  { label: '按在线状态', value: 'online' },
+  { label: '按到期时间（后端待接入）', value: 'expiry' },
+]
+
+const isFiltering = computed(() => Boolean(searchQuery.value.trim()) || statusFilter.value !== 'all')
+
+/** 名称 / 主机（含 IPv6）是否命中搜索词（不区分大小写）。 */
+const matchesSearch = (n, q) => {
+  const needle = q.toLowerCase()
+  return [n.name, n.host, n.host_v6].some((v) => String(v ?? '').toLowerCase().includes(needle))
+}
+
+/** 当前要渲染的行：筛选（仅在过滤模式）+ 排序。默认顺序沿用后端（id 倒序）。 */
+const displayNodes = computed(() => {
+  let list = isFiltering.value ? allNodes.value : nodes.value
+  if (isFiltering.value) {
+    const q = searchQuery.value.trim()
+    list = list.filter((n) => {
+      if (statusFilter.value !== 'all' && n.status !== statusFilter.value) return false
+      return !q || matchesSearch(n, q)
+    })
+  }
+  if (sortKey.value === 'name') {
+    return [...list].sort((a, b) => String(a.name).localeCompare(String(b.name), 'zh-Hans-CN'))
+  }
+  if (sortKey.value === 'online') {
+    // 在线优先；同状态保持原顺序（Array.prototype.sort 稳定）
+    return [...list].sort((a, b) => (b.status === 'online' ? 1 : 0) - (a.status === 'online' ? 1 : 0))
+  }
+  if (sortKey.value === 'expiry') {
+    // 后端还没有到期时间字段：所有行并列，保持原顺序（不编日期）
+    return [...list]
+  }
+  return list
+})
+
+// ── 本月流量（GET /admin-api/monitor/summary?window=month）──────
+// 只读汇总，取不到就是空表：列表「流量」列显示「—」，不编 0。
+const monthByNode = ref({})
+
+const loadMonthTraffic = async () => {
+  try {
+    const res = await adminApi.monitorSummary('month')
+    const map = {}
+    for (const row of res?.nodes || []) map[row.id] = row
+    monthByNode.value = map
+  } catch (e) {
+    monthByNode.value = {}
+  }
+}
+
+const monthOf = (n) => {
+  const m = monthByNode.value[n?.id]
+  if (!m) return null
+  const up = Number(m.up)
+  const down = Number(m.down)
+  const total = Number(m.total ?? (Number.isFinite(up) ? up : 0) + (Number.isFinite(down) ? down : 0))
+  return Number.isFinite(total) && total >= 0 ? total : null
+}
+const trafficText = (n) => {
+  const v = monthOf(n)
+  return v == null ? '—' : formatBytes(v)
+}
+
+// ── 服务器详情弹窗 ─────────────────────────────────────────────
+const detailOpen = ref(false)
+const detailNode = ref(null) // 列表行（先渲染，详情回来后用 detail 覆盖展示）
+const detailData = ref(null) // GET /nodes/:node（full）
+const detailLoading = ref(false)
+
+const openDetail = async (n) => {
+  detailNode.value = n
+  detailData.value = null
+  detailOpen.value = true
+  await loadDetail(n)
+}
+
+const loadDetail = async (n) => {
+  if (!n?.id) return
+  detailLoading.value = true
+  try {
+    const d = await adminApi.getNode(n.id)
+    if (detailNode.value?.id === n.id) detailData.value = d
+  } catch (e) {
+    // 详情拉取失败：弹窗仍展示列表行，按钮该禁用的仍禁用，不假装拿到数据
+    detailData.value = null
+  } finally {
+    detailLoading.value = false
+  }
+}
+
+/** 详情弹窗的「本月流量」：优先用列表接口的汇总，没有就退到详情 metrics 快照。 */
+const detailMonth = computed(() => {
+  const id = detailNode.value?.id
+  if (id == null) return null
+  const m = monthByNode.value[id]
+  if (!m) return null
+  return { up: m.up, down: m.down, total: m.total }
+})
+
+/** 详情弹窗里的操作分发：真正落库的动作都在页面这一层做。 */
+const onDetailAction = async (key) => {
+  const n = detailData.value || detailNode.value
+  if (!n) return
+  if (key === 'edit') {
+    detailOpen.value = false
+    await openEdit(n)
+    return
+  }
+  if (key === 'tune') {
+    openTune(n)
+    return
+  }
+  if (key === 'test') {
+    await test(n)
+    await loadDetail(n)
+    return
+  }
+  if (key === 'upgrade') {
+    await upgradeAgentFor(n)
+    return
+  }
+  if (key === 'delete') {
+    detailOpen.value = false
+    await remove(n)
+    return
+  }
+  if (key === 'billing') {
+    openBilling(n)
+    return
+  }
+}
 
 const modalOpen = ref(false)
 const editing = ref(null)
@@ -251,9 +406,54 @@ const parsePanelUrl = () => {
 }
 
 const load = async () => {
+  // 过滤态要扫「全部服务器」：分页只给了当前页，第 2 页的命中会搜不到。
+  if (isFiltering.value) {
+    loading.value = true
+    loadError.value = ''
+    try {
+      const list = await adminApi.listNodes({ all: 1 })
+      allNodes.value = Array.isArray(list) ? list : []
+    } catch (e) {
+      allNodes.value = []
+      loadError.value = e?.message || '请求失败，请检查网络后重试'
+    } finally {
+      loading.value = false
+    }
+    return
+  }
   const res = await fetchPage((params, config) => adminApi.listNodes(params, config))
   if (res) nodes.value = res
 }
+
+// 搜索词 / 状态筛选变化：过滤态下重拉全量，页码拨回第 1 页（过滤结果不翻页）
+let searchTimer = null
+watch([searchQuery, statusFilter], () => {
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => {
+    const q = searchQuery.value.trim()
+    if (page.value !== 1) {
+      // 回第 1 页由 watch(page, load) 触发加载；带上 ?q= 方便分享/刷新
+      const query = { ...route.query, page: undefined }
+      if (q) query.q = q
+      else delete query.q
+      router.push({ query })
+    } else {
+      const query = { ...route.query }
+      if (q) query.q = q
+      else delete query.q
+      router.replace({ query })
+      load()
+    }
+  }, 300)
+})
+
+// URL 里的 ?q= 回填搜索框（刷新 / 分享链接回来时词还在）
+watch(() => route.query.q, (v) => {
+  const q = v || ''
+  if (q !== searchQuery.value) searchQuery.value = q
+})
+
+onUnmounted(() => clearTimeout(searchTimer))
 
 // 有没有任何启用中的入站：xray 节点看 xray_inbounds、3x-ui 节点看 node_inbounds，
 // 后端 present 已统一成 {协议: [id...]} 形状，这里只数长度（仪表盘统计也复用它）
@@ -419,6 +619,77 @@ const test = async (n) => {
   } finally {
     testingId.value = null
   }
+}
+
+// ── 服务器详情弹窗发起的 agent 升级（列表行上的编辑弹窗是另一套，见 upgradeAgent）──
+const upgradeAgentFor = async (n) => {
+  upgradingAgent.value = true
+  try {
+    const res = await adminApi.upgradeNodeAgent(n.id)
+    toast.success(res?.message || '已下发升级指令')
+    await loadDetail(n) // agent_upgrade_pending 变 true，按钮随之禁用
+    await load()
+  } catch (e) {
+    toast.error(e.message || '下发失败')
+  } finally {
+    upgradingAgent.value = false
+  }
+}
+
+// ── 调优弹窗（POST /nodes/:node/sysctl，profile = bbr / conntrack）──
+// 面板不自己改内核参数：只把白名单 profile 入队成一条指令，同步等回执。
+// 回执里的 applied 是 agent 读 /proc/sys 得到的**实际生效值**，原样透给管理员。
+const tuneOpen = ref(false)
+const tuneNode = ref(null)
+const tuneProfile = ref('bbr')
+const tuneSaving = ref(false)
+
+const tuneProfileOptions = [
+  { label: '开启 BBR（TCP 拥塞控制 + fq 队列）', value: 'bbr' },
+  { label: '提高 conntrack 连接上限', value: 'conntrack' },
+]
+
+const openTune = (n) => {
+  tuneNode.value = n
+  tuneProfile.value = 'bbr'
+  tuneOpen.value = true
+}
+
+const applyTune = async () => {
+  const n = tuneNode.value
+  if (!n) return
+  tuneSaving.value = true
+  try {
+    const res = await adminApi.sysctlApply(n.id, { profile: tuneProfile.value })
+    if (res?.pending) {
+      toast.error(res.message || '节点未及时回执（可能离线），稍后重试')
+      return
+    }
+    if (res?.error) {
+      toast.error(res.error)
+      return
+    }
+    const applied = res?.result?.applied || {}
+    const pairs = Object.keys(applied).map((k) => `${k}=${applied[k]}`)
+    toast.success(pairs.length ? `已应用（实际生效：${pairs.join('，')}）` : '已下发调优指令')
+    tuneOpen.value = false
+    await loadDetail(n)
+  } catch (e) {
+    toast.error(e.message || '调优下发失败')
+  } finally {
+    tuneSaving.value = false
+  }
+}
+
+// ── 价格与到期弹窗 ─────────────────────────────────────────────
+// 后端 nodes 表还没有到期时间 / 价格字段（见 schema.sql），这里只读展示现状并写明待接入；
+// 不给编辑入口、不发任何请求，避免「能点但存不进库」的假功能。
+const billingOpen = ref(false)
+const billingNode = ref(null)
+
+const openBilling = (n) => {
+  billingNode.value = n
+  billingOpen.value = true
 }
 
 // agent 自升级：只入队指令，节点取走后自己下载→校验→替换→重启（不断流，见 agent/upgrade.go）
@@ -623,6 +894,15 @@ const isCertExpired = (c) => {
 
 const statusVariant = (s) => ({ online: 'success', offline: 'danger', maintenance: 'warning' }[s] || 'info')
 
+/** 「在线」列：在线看心跳 / 最近检测时间，离线明说 agent 没连上。 */
+const onlineText = (n) => {
+  if (n.status === 'online') {
+    return n.last_check_at ? `在线 · ${relativeTime(n.last_check_at)}` : '在线'
+  }
+  if (n.status === 'maintenance') return '维护中'
+  return n.driver_type === 'xray' ? '离线 · agent 未连接' : '离线'
+}
+
 // 速率格式化（监控快照用）
 const fmtSpeed = (v) => {
   v = Number(v) || 0
@@ -631,15 +911,18 @@ const fmtSpeed = (v) => {
   return `${(v / 1048576).toFixed(2)} MB/s`
 }
 
-onMounted(() => { load(); loadRegions() })
-onActivated(() => { load(); loadRegions() })
+onMounted(() => { load(); loadRegions(); loadMonthTraffic() })
+onActivated(() => { load(); loadRegions(); loadMonthTraffic() })
 </script>
 
 <template>
   <div class="an">
     <div class="an-head">
-      <h1 class="ch-page-title">节点服务器</h1>
+      <h1 class="ch-page-title">服务器</h1>
       <div class="an-head-actions">
+        <Input v-model="searchQuery" placeholder="搜索名称 / IP..." class="an-search" data-test="server-search" />
+        <Select v-model="statusFilter" :options="statusFilterOptions" size="sm" wrapper-class="an-filter" />
+        <Select v-model="sortKey" :options="sortOptions" size="sm" wrapper-class="an-filter" />
         <Button variant="secondary" size="sm" @click="openCerts">
           <Icon name="key" :size="16" /> 证书
         </Button>
@@ -652,72 +935,65 @@ onActivated(() => { load(); loadRegions() })
         <table class="ch-table">
           <thead>
             <tr>
-              <th>名称</th>
-              <th>主机</th>
-              <th>地区</th>
               <th>状态</th>
-              <th>延迟</th>
-              <th>VLESS</th>
-              <th>Trojan</th>
-              <th>HY2</th>
-              <th>绑定用户 / 容量</th>
-              <th>配置来源</th>
+              <th>名称 / 地区</th>
+              <th>IP</th>
+              <th>版本</th>
+              <th>在线</th>
+              <th>流量</th>
+              <th>到期</th>
               <th>操作</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="n in nodes" :key="n.id">
-              <td>
-                {{ n.name }}
-                <Badge v-if="n.driver_type === 'xray'" variant="info">xray</Badge>
-              </td>
-              <td class="mono">{{ n.driver_type === 'xray' ? (n.host || '—') : `${n.host}:${n.port}` }}</td>
-              <td class="an-region">{{ regionText(n) }}</td>
-              <td>
+            <tr v-for="n in displayNodes" :key="n.id" data-test="server-row" @click="openDetail(n)">
+              <td class="an-status-cell">
                 <Badge v-if="n.driver_type === 'xray' && !hasInbounds(n)" variant="warning" dot>未建入站</Badge>
-                <Badge v-else :variant="statusVariant(n.status)" dot>{{ n.status }}</Badge>
+                <Badge v-else :variant="statusVariant(n.status)" dot>{{ n.status === 'online' ? '在线' : n.status === 'offline' ? '离线' : n.status }}</Badge>
                 <span v-if="n.driver_type === 'xray' && n.lag_seconds > 60" class="an-muted"> 滞后 {{ n.lag_seconds }}s</span>
-                <div v-if="n.driver_type === 'xray' && n.agent" class="an-metrics">
-                  CPU {{ n.agent.cpu != null ? Math.round(n.agent.cpu) + '%' : '—' }} · 内存
-                  {{ n.agent.mem != null ? Math.round(n.agent.mem) + '%' : '—' }} · 连接 {{ n.agent.conns ?? 0 }}
-                  <!-- agent 版本：只有 xray 节点有；落后于面板 manifest 时标黄 -->
-                  <span
-                    :class="['an-agent-ver', { 'is-outdated': rowAgentOutdated(n) }]"
-                    :title="rowAgentTitle(n)"
-                  > · agent {{ n.agent_version || '未上报' }}</span>
-                </div>
-                <!-- 还没上报指标（agent 刚开始跑/刚上线）时，agent 版本仍要能看见 -->
-                <div v-else-if="n.driver_type === 'xray'" class="an-metrics">
-                  <span
-                    :class="['an-agent-ver', { 'is-outdated': rowAgentOutdated(n) }]"
-                    :title="rowAgentTitle(n)"
-                  >agent {{ n.agent_version || '未上报' }}</span>
-                </div>
               </td>
-              <td class="mono">{{ n.latency > 0 ? `${n.latency}ms` : '—' }}</td>
-              <td class="mono">{{ n.inbounds?.vless?.join(', ') || '—' }}</td>
-              <td class="mono">{{ n.inbounds?.trojan?.join(', ') || '—' }}</td>
-              <td class="mono">{{ n.inbounds?.hysteria?.join(', ') || '—' }}</td>
-              <td class="an-binding">{{ bindingText(n) }}</td>
-              <td class="an-source">{{ sourceText(n) }}</td>
-              <td>
-                <div class="ch-actions">
-                  <Button variant="ghost" size="sm" :loading="testingId === n.id" @click="test(n)"><Icon name="activity" :size="14" /></Button>
-                  <Button variant="ghost" size="sm" @click="openEdit(n)"><Icon name="edit" :size="14" /></Button>
-                  <Button variant="ghost" size="sm" @click="remove(n)"><Icon name="trash" :size="14" /></Button>
+              <td class="an-name-cell">
+                <span class="an-name">{{ n.name }}</span>
+                <Badge v-if="n.driver_type === 'xray'" variant="info">xray</Badge>
+                <span class="an-region">{{ regionText(n) }}</span>
+              </td>
+              <td class="mono an-ip">{{ n.host || '—' }}<template v-if="n.host_v6"> / {{ n.host_v6 }}</template></td>
+              <td class="mono an-version">
+                <span class="an-version-kernel">{{ n.driver_type === 'xray' ? (n.xray_version || '内核未上报') : (n.driver_version || '—') }}</span>
+                <span
+                  v-if="n.driver_type === 'xray'"
+                  :class="['an-agent-ver', { 'is-outdated': rowAgentOutdated(n) }]"
+                  :title="rowAgentTitle(n)"
+                >agent {{ n.agent_version || '未上报' }}</span>
+              </td>
+              <td class="an-online-cell">
+                <span class="an-online">{{ onlineText(n) }}</span>
+                <span v-if="n.driver_type === 'xray' && (n.agent || n.metrics)" class="an-metrics">
+                  CPU {{ (n.agent?.cpu ?? n.metrics?.cpu) != null ? Math.round(n.agent?.cpu ?? n.metrics?.cpu) + '%' : '—' }} · 内存
+                  {{ (n.agent?.mem ?? n.metrics?.mem) != null ? Math.round(n.agent?.mem ?? n.metrics?.mem) + '%' : '—' }} · 连接 {{ n.agent?.conns ?? '—' }}
+                </span>
+              </td>
+              <td class="mono an-traffic">{{ trafficText(n) }}</td>
+              <td class="an-expiry">后端待接入</td>
+              <td @click.stop>
+                <div class="ch-actions an-actions">
+                  <Button variant="ghost" size="sm" :loading="testingId === n.id" title="测试连接" @click="test(n)"><Icon name="activity" :size="14" /></Button>
+                  <Button variant="ghost" size="sm" title="详情" data-test="row-detail" @click="openDetail(n)"><Icon name="server" :size="14" /></Button>
+                  <Button variant="ghost" size="sm" title="编辑" @click="openEdit(n)"><Icon name="edit" :size="14" /></Button>
+                  <Button variant="ghost" size="sm" title="删除" @click="remove(n)"><Icon name="trash" :size="14" /></Button>
                 </div>
               </td>
             </tr>
             <tr v-if="loadError">
-              <td colspan="11" class="ch-empty">
+              <td colspan="8" class="ch-empty">
                 加载失败：{{ loadError }}
                 <Button variant="secondary" size="sm" @click="load">重试</Button>
               </td>
             </tr>
-            <tr v-else-if="!nodes.length">
-              <td colspan="11" class="ch-empty">
+            <tr v-else-if="!displayNodes.length">
+              <td colspan="8" class="ch-empty">
                 <Skeleton v-if="loading" :rows="5" height="32px" />
-                <template v-else>暂无服务器</template>
+                <template v-else>{{ isFiltering ? '没有匹配的服务器' : '暂无服务器' }}</template>
               </td>
             </tr>
           </tbody>
@@ -725,7 +1001,9 @@ onActivated(() => { load(); loadRegions() })
       </div>
     </Card>
 
+    <!-- 过滤态（搜索 / 状态筛选）已经取出全部服务器在前端过滤，分页无意义 -->
     <Pagination
+      v-if="!isFiltering"
       :page="pagination.current_page"
       :last-page="pagination.last_page"
       :total="pagination.total"
@@ -986,6 +1264,55 @@ onActivated(() => { load(); loadRegions() })
       <template #footer>
         <Button variant="secondary" size="sm" :disabled="certDeletingId" @click="certConfirmOpen = false">取消</Button>
         <Button variant="danger" size="sm" :loading="!!certDeletingId" @click="doDeleteCert">确认删除</Button>
+      </template>
+    </Modal>
+
+    <!-- ── 服务器详情弹窗（对齐 FLYX：属性区 + 10 个操作）── -->
+    <ServerDetailModal
+      v-model="detailOpen"
+      :node="detailNode"
+      :detail="detailData"
+      :loading="detailLoading"
+      :month="detailMonth"
+      :region-text="regionText(detailData || detailNode)"
+      :binding-text="bindingText(detailData || detailNode)"
+      :source-text="sourceText(detailData || detailNode)"
+      @action="onDetailAction"
+      @refresh="loadDetail(detailNode)"
+    />
+
+    <!-- ── 调优（POST /nodes/:node/sysctl）：只下发白名单 profile，回执里是实际生效值 ── -->
+    <Modal v-model="tuneOpen" title="系统调优" width="480px">
+      <div class="ch-form">
+        <p class="an-hint">
+          参数写入节点 <code>/etc/sysctl.d/99-controlhub-tuning.conf</code> 并立即生效（不重启）。
+          回执显示的是节点读回的实际生效值；只影响系统 TCP，HY2 的 QUIC 拥塞控制另在入站表单里。
+        </p>
+        <label class="an-field">
+          <span>调优项</span>
+          <Select v-model="tuneProfile" :options="tuneProfileOptions" />
+        </label>
+        <p class="an-muted">服务器：{{ tuneNode?.name }}</p>
+      </div>
+      <template #footer>
+        <Button variant="secondary" size="sm" @click="tuneOpen = false">取消</Button>
+        <Button variant="primary" size="sm" :loading="tuneSaving" @click="applyTune">下发</Button>
+      </template>
+    </Modal>
+
+    <!-- ── 价格与到期：后端还没有这两个字段，只读展示 + 明写待接入 ── -->
+    <Modal v-model="billingOpen" title="价格与到期" width="460px">
+      <div class="ch-form">
+        <p class="an-line">服务器：{{ billingNode?.name }}</p>
+        <p class="an-line">到期时间：后端待接入</p>
+        <p class="an-line">续费价格：后端待接入</p>
+        <p class="an-hint">
+          当前后端服务器表只有基础连接信息，还没有到期时间 / 价格字段。
+          接入后这里会显示续费周期与金额，并在列表里标出即将到期的服务器。
+        </p>
+      </div>
+      <template #footer>
+        <Button variant="secondary" size="sm" @click="billingOpen = false">关闭</Button>
       </template>
     </Modal>
   </div>
