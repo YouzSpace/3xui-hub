@@ -93,10 +93,314 @@
 .an-filter {
   width: 112px;
 }
+
+/* ── 视图切换（卡片 / 表格）──────────────────────────────────
+   与 Inbounds 的 .ib-viewswitch 同一套观感：分段按钮、选中项用 accent-muted。
+   放在工具栏最右，靠 margin-left:auto 把它推到行尾。 */
+.an-viewswitch {
+  display: inline-flex;
+  flex: none;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  margin-left: auto;
+}
+.an-vbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 36px; /* 触控最小高度，窄屏也不低于这个值 */
+  padding: 0 10px;
+  border: none;
+  border-left: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
+}
+.an-vbtn:first-child {
+  border-left: none;
+}
+.an-vbtn:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+.an-vbtn.active {
+  background: var(--accent-muted);
+  color: var(--accent);
+  font-weight: var(--font-medium);
+}
+.an-vbtn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* ── 卡片视图（对齐  的结构，字段只取接口真给的）────────── */
+
+/* 网格：桌面 3 列 / 中等屏 2 列 / 手机 1 列。
+   1024-1279 之间仍给 2 列：卡片内部是「标签 + 数值 + 进度条」，3 列会被压得过窄。 */
+.an-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+@media (max-width: 1279px) {
+  .an-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 @media (max-width: 767px) {
+  .an-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.an-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xl);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: border-color var(--duration-fast) var(--ease-out), box-shadow var(--duration-fast) var(--ease-out);
+}
+.an-card:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-sm);
+}
+.an-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.an-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.an-card-name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  flex: 1;
+}
+.an-card-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-sm);
+  font-weight: var(--font-medium);
+}
+.an-card-region {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+/* 状态点：在线绿 / 离线灰 / 其余红（异常状态要能一眼看出来） */
+.an-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-full);
+}
+.an-dot.is-online {
+  background: var(--success);
+}
+.an-dot.is-offline {
+  background: var(--text-muted);
+}
+.an-dot.is-unknown {
+  background: var(--danger);
+}
+
+/* 第二行：等宽字体、次要色，地址过长时省略（title 里给完整值） */
+.an-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+.an-card-addr {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  flex: 1 1 120px;
+}
+
+/* agent 版本角标：默认低调；落后于面板版本时标黄（与 NodeMonitor 的 .nm-agent 同口径）。
+   表格视图里这个类原来没有样式，这里补上后表格也跟着有「落后标黄」。 */
+.an-agent-ver {
+  flex: none;
+  color: var(--text-muted);
+  cursor: help;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.an-agent-ver.is-outdated {
+  color: var(--warning);
+}
+
+/* 指标两列：标签在左、数值在右，下面 6px 细进度条 */
+.an-card-metrics {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-3);
+}
+.an-metric {
+  min-width: 0;
+}
+.an-metric-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: 4px;
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+.an-metric-label {
+  color: var(--text-muted);
+}
+.an-metric-value {
+  font-weight: var(--font-medium);
+  color: var(--text-primary);
+}
+/* 进度条：高度固定 6px，圆角全满；宽度由模板按百分比给 */
+.an-bar {
+  height: 6px;
+  overflow: hidden;
+  border-radius: var(--radius-full);
+  background: var(--bg-hover);
+}
+.an-bar-fill {
+  height: 100%;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+  transition: width var(--duration-base) var(--ease-out);
+}
+/* 阈值配色：<65 正常 / 65-85 警告 / ≥85 危险；没数据时透明（轨道仍显示） */
+.an-bar-fill.is-warning {
+  background: var(--warning);
+}
+.an-bar-fill.is-danger {
+  background: var(--danger);
+}
+.an-bar-fill.is-empty {
+  background: transparent;
+}
+.an-metric-value.is-warning {
+  color: var(--warning);
+}
+.an-metric-value.is-danger {
+  color: var(--danger);
+}
+
+/* 流量行 + 操作按钮：同一行两端对齐 */
+.an-card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+.an-card-traffic {
+  color: var(--text-secondary);
+}
+.an-card-sub {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-muted);
+}
+
+.an-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-1);
+}
+
+/* 加载失败条：卡片 / 表格共用，重试按钮跟在同一行 */
+.an-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+/* ── 移动端（<768px）────────────────────────────────────────
+   目标：单手能操作。搜索框独占一行，筛选两列排布，按钮不低于 36px。 */
+@media (max-width: 767px) {
+  /* 标题区：标题一行、工具栏一行；字号降到 18px 给内容留空间 */
+  .an-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-2);
+  }
+  .an-head :deep(.ch-page-title) {
+    font-size: var(--text-lg);
+  }
+  /* 工具栏换成两列网格：搜索 / 按钮 / 切换按钮各自跨两列，下拉两两并排 */
+  .an-head-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-2);
+    width: 100%;
+  }
   .an-search,
   .an-filter {
     width: 100%;
+  }
+  .an-head-actions > :deep(.an-search) {
+    grid-column: 1 / -1;
+  }
+  /* 「证书」「新建服务器」「视图切换」跨两列：新建是主操作，位置固定、整行可点 */
+  .an-head-actions > :deep(button.ch-btn) {
+    grid-column: 1 / -1;
+    min-height: 36px;
+  }
+  .an-viewswitch {
+    grid-column: 1 / -1;
+    margin-left: 0;
+  }
+  .an-vbtn {
+    flex: 1;
+    justify-content: center;
+  }
+  /* 卡片单列铺满时内边距略收紧，窄屏多留出一点内容宽度 */
+  .an-card {
+    padding: var(--space-3);
+  }
+  .an-error {
+    padding: var(--space-2) var(--space-3);
   }
 }
 
