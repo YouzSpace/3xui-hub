@@ -148,9 +148,6 @@ func (d *MailDomain) mailSave(c *gin.Context) {
 	v.field("rate_login_max_attempts", "nullable", "integer", "min:0")
 	v.field("rate_login_lock_seconds", "nullable", "integer", "min:0")
 	v.field("rate_register_ip_hourly", "nullable", "integer", "min:0")
-	v.field("turnstile_enabled", "nullable", "boolean")
-	v.field("turnstile_site_key", "nullable", "string", "max:255")
-	v.field("turnstile_secret_key", "nullable", "string", "max:255")
 	if !v.passes() {
 		if err := v.storeFailure(); err != nil {
 			d.failServer(c, "校验邮件配置", err)
