@@ -23,6 +23,9 @@ import { relayApi } from '@/api/relay'
 import { adminApi } from '@/api/admin'
 import { useToast } from '@/components/ui/Toast.vue'
 import RelayViewSwitch from '@/components/admin/relay/RelayViewSwitch.vue'
+// 隧道 / 规则两个 tab 直接复用已完成的两个页面（embedded 模式隐藏它们的页面标题）。
+import TunnelPanel from '@/views/admin/Tunnel.vue'
+import ForwardPanel from '@/views/admin/Forward.vue'
 import RelayFilterBar from '@/components/admin/relay/RelayFilterBar.vue'
 import RelayLineItem from '@/components/admin/relay/RelayLineItem.vue'
 import RelayGroupCard from '@/components/admin/relay/RelayGroupCard.vue'
@@ -59,6 +62,30 @@ const writePref = (key, value) => {
 const VIEW_KEY = 'relay-lines-view-mode'
 const VIEW_MODES = ['flow', 'byEntry', 'byLanding']
 const viewMode = ref(readPref(VIEW_KEY, VIEW_MODES, 'flow'))
+
+// ── 顶层 tab（对齐 FLYX 的「中转」页：线路 / 隧道 / 规则 / 质量）──
+// 之前把这三块拆成了三个导航项，是理解错了 FLYX 的信息架构：
+// 它的「中转」是一个页面 + 四个 tab，隧道和规则是这里的子视图。
+const TAB_KEY = 'relay-active-tab'
+const TABS = [
+  { key: 'lines', label: '线路' },
+  { key: 'tunnel', label: '隧道' },
+  { key: 'forward', label: '规则' },
+  { key: 'quality', label: '质量' },
+]
+const TAB_KEYS = TABS.map((t) => t.key)
+// 支持 ?tab=tunnel 直达（旧菜单/收藏夹里可能还是老链接）
+const initialTab = (() => {
+  try {
+    const q = new URLSearchParams(window.location.search).get('tab')
+    if (q && TAB_KEYS.includes(q)) return q
+  } catch {
+    /* 非浏览器环境（测试）走默认值 */
+  }
+  return readPref(TAB_KEY, TAB_KEYS, 'lines')
+})()
+const activeTab = ref(initialTab)
+watch(activeTab, (v) => writePref(TAB_KEY, v))
 watch(viewMode, (v) => writePref(VIEW_KEY, v))
 
 const SORT_KEY = 'relay-lines-sort-mode'
@@ -198,6 +225,38 @@ const goForward = () => router.push({ path: '/admin/forward' })
       </div>
     </div>
 
+    <!-- 四个 tab：线路（链路总览）/ 隧道（线路配置）/ 规则（转发规则）/ 质量（线路质量） -->
+    <div class="rl-tabs" role="tablist" aria-label="中转视图">
+      <button
+        v-for="t in TABS"
+        :key="t.key"
+        type="button"
+        role="tab"
+        class="rl-tab"
+        :class="{ 'is-active': activeTab === t.key }"
+        :aria-selected="activeTab === t.key"
+        :data-test="`relay-tab-${t.key}`"
+        @click="activeTab = t.key"
+      >
+        {{ t.label }}
+      </button>
+    </div>
+
+    <!-- 隧道 / 规则：复用独立页面，embedded 隐藏它们的页面级标题 -->
+    <TunnelPanel v-if="activeTab === 'tunnel'" embedded />
+    <ForwardPanel v-else-if="activeTab === 'forward'" embedded />
+
+    <!-- 质量：线路质量探测，后端还没有数据源，明确说明而不是画假曲线 -->
+    <Card v-else-if="activeTab === 'quality'" class="rl-quality">
+      <h2 class="rl-quality-title">线路质量</h2>
+      <p class="rl-quality-desc">
+        这里会展示每条线路的延迟、丢包和可用率趋势。后端还没有质量探测接口
+        （需要在入口节点定时探测落地地址并把结果入库），所以暂时留空。
+      </p>
+      <p class="rl-quality-desc">现在能做的：在「线路」tab 里点「测延迟」查看链路是否连通。</p>
+    </Card>
+
+    <template v-else>
     <p v-if="loadError" class="rl-warn">{{ loadError }}</p>
 
     <!-- 工具栏：搜索 / 排序 / 三视角（未中转视图下只留搜索） -->
@@ -298,6 +357,7 @@ const goForward = () => router.push({ path: '/admin/forward' })
         @probe="probe"
       />
     </div>
+    </template>
   </div>
 </template>
 

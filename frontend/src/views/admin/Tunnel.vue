@@ -14,6 +14,10 @@
  * 所以这里不用 usePagedList，筛选/排序都在前端做。
  */
 import { ref, computed, onMounted, onActivated } from 'vue'
+
+// embedded：作为「中转」页的 tab 内容渲染时，隐藏页面级标题与说明（只留操作按钮），
+// 避免出现两层标题 —— 对齐 FLYX 的「一个标题 + 内嵌 tab」结构。
+const props = defineProps({ embedded: { type: Boolean, default: false } })
 import Card from '@/components/ui/Card.vue'
 import Button from '@/components/ui/Button.vue'
 import Badge from '@/components/ui/Badge.vue'
@@ -194,12 +198,10 @@ const flowText = (t) => `↑ ${formatBytes(t.out_flow || 0)} / ↓ ${formatBytes
   <div class="tn">
     <div class="tn-head">
       <div>
-        <h1 class="tn-title">隧道</h1>
-        <p class="tn-lead">
-          线路本身：在这里配置协议、引擎和流量倍率；转发规则在
-          <router-link to="/admin/forward" class="tn-link">「转发」页</router-link>
-          挂到线路上，链路总览见
-          <router-link to="/admin/relay" class="tn-link">「中转」页</router-link>。
+        <h1 v-if="!props.embedded" class="tn-title">隧道</h1>
+        <p v-if="!props.embedded" class="tn-lead">
+          线路本身：在这里配置协议、引擎和流量倍率；转发规则在「规则」tab
+          挂到线路上，链路总览见「线路」tab。
         </p>
       </div>
       <Button variant="primary" size="sm" data-test="tunnel-create" @click="openCreate">

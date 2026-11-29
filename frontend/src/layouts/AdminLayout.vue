@@ -77,10 +77,6 @@ const groups = [
       { to: '/admin/inbounds', name: 'admin-inbounds', label: '节点', icon: 'activity' },
       // 中转：链路编排（对齐 FLYX 的「中转」）
       { to: '/admin/relay', name: 'admin-relay', label: '中转', icon: 'layers' },
-      // 转发：转发规则（落地目标 + 入口端口），对齐 FLYX 的「转发」
-      { to: '/admin/forward', name: 'admin-forward', label: '转发', icon: 'refresh' },
-      // 隧道：线路管理（协议/引擎/倍率），对齐 FLYX 的「隧道」
-      { to: '/admin/tunnel', name: 'admin-tunnel', label: '隧道', icon: 'activity' },
       { to: '/admin/regions', name: 'admin-regions', label: '地区与调度', icon: 'server' },
       { to: '/admin/migrations', name: 'admin-migrations', label: '迁移历史', icon: 'refresh' },
       { to: '/admin/nodes/multiplier', name: 'admin-node-multipliers', label: '流量倍率', icon: 'traffic' },

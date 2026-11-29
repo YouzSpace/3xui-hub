@@ -16,6 +16,9 @@
  *   - 没有限速档位（speed_id / ip_speed_id）的查询接口，弹窗里不做设置。
  */
 import { ref, computed, onMounted } from 'vue'
+
+// embedded：作为「中转」页的 tab 内容渲染时，隐藏页面级标题与说明。
+const props = defineProps({ embedded: { type: Boolean, default: false } })
 import Card from '@/components/ui/Card.vue'
 import Button from '@/components/ui/Button.vue'
 import Icon from '@/components/ui/Icon.vue'
@@ -392,8 +395,8 @@ const tableRows = computed(() => filtered.value)
   <div class="fw">
     <div class="fw-head">
       <div>
-        <h1 class="ch-page-title">转发</h1>
-        <p class="ch-desc">把入口端口的流量经线路转发到落地地址；入口端口挂在具体节点上。</p>
+        <h1 v-if="!props.embedded" class="ch-page-title">转发</h1>
+        <p v-if="!props.embedded" class="ch-desc">把入口端口的流量经线路转发到落地地址；入口端口挂在具体节点上。</p>
       </div>
       <div class="fw-head-actions">
         <Button variant="ghost" size="sm" :loading="loading" @click="load">
