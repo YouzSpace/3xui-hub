@@ -3,19 +3,29 @@
  *
  * 这些函数决定「入站表单里能选出什么」：算错了管理员就会配出连不上的节点，
  * 或者反过来被藏掉了本来能用的选项。所以每条规则两侧都要钉死。
+ *
+ * 最后一组（fixture 一致性）是**前后端防分叉锁**：后端把能力表与判定结果导出到
+ * server/internal/clientmatrix/testdata/clientmatrix.json，这里逐项比对镜像，
+ * 任何一侧单独改动都会红。
  */
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, it, expect } from 'vitest'
 import {
   CLIENT_CAPABILITIES,
   CLIENT_OPTIONS,
   DISPATCHABLE_PROTOCOLS,
+  DISPATCHABLE_SECURITIES,
   MLKEM_MIN_VERSION,
   allowsClient,
   isPublicGroup,
   normalizeTargets,
+  protocolSecurities,
   protocolsFor,
   realityVerdict,
   securitiesFor,
+  supports,
   targetsLabel,
   transportAllowed,
   transportsFor,
@@ -204,6 +214,91 @@ describe('securitiesFor', () => {
       expect(cap.securities).toBeTruthy()
       // reality 不能从 sing-box 行里删掉：老内核的节点它是能连的
       expect(cap.securities).toContain('reality')
+    }
+  })
+})
+
+// ─────────────────────────────────────────────────────────────
+// 前后端防分叉锁：对着后端导出的 fixture 逐项比对
+//
+// fixture 由后端生成（真源）：
+//   cd server && go test ./internal/clientmatrix/ -update-clientmatrix
+// 这里比的是镜像是否还与真源一致。红了先看报错说哪一项，再去改
+// src/composables/clientMatrix.js（不要改 fixture 来迁就前端）。
+// ─────────────────────────────────────────────────────────────
+
+const FIXTURE_PATH = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../../../../server/internal/clientmatrix/testdata/clientmatrix.json',
+)
+
+const fixture = JSON.parse(fs.readFileSync(FIXTURE_PATH, 'utf8'))
+
+describe('与后端 fixture 一致（防分叉）', () => {
+  it('客户端清单与顺序一致', () => {
+    expect(fixture.clients.map((c) => c.client)).toEqual(CLIENT_OPTIONS.map((o) => o.value))
+  })
+
+  it('每个客户端的协议 / 传输 / 安全层逐项一致', () => {
+    for (const row of fixture.clients) {
+      const cap = CLIENT_CAPABILITIES[row.client]
+      expect(cap, `前端缺 ${row.client} 这一行`).toBeTruthy()
+      expect(cap.protocols, `${row.client}.protocols`).toEqual(row.protocols)
+      expect(cap.transports, `${row.client}.transports`).toEqual(row.transports)
+      expect(cap.securities, `${row.client}.securities`).toEqual(row.securities)
+    }
+    // 反向：前端不能有后端没有的客户端
+    expect(Object.keys(CLIENT_CAPABILITIES).sort()).toEqual(
+      fixture.clients.map((c) => c.client).sort(),
+    )
+  })
+
+  it('label 一致（面板文案同源）', () => {
+    for (const row of fixture.clients) {
+      const opt = CLIENT_OPTIONS.find((o) => o.value === row.client)
+      expect(opt.label).toBe(row.label)
+    }
+  })
+
+  it('可下发协议 / 安全层的基准顺序一致', () => {
+    expect(DISPATCHABLE_PROTOCOLS).toEqual(fixture.dispatchableProtocols)
+    expect(DISPATCHABLE_SECURITIES).toEqual(fixture.dispatchableSecurities)
+  })
+
+  it('ML-KEM 版本门槛一致', () => {
+    expect(MLKEM_MIN_VERSION).toBe(fixture.mlkemMinVersion)
+  })
+
+  it('协议级安全层约束逐协议一致', () => {
+    for (const [proto, list] of Object.entries(fixture.protocolSecurities)) {
+      expect(protocolSecurities(proto), `protocolSecurities(${proto})`).toEqual(list)
+    }
+    // 反向：前端不能给后端没定义的协议编造约束（返回 null 表示不裁剪）
+    for (const proto of Object.keys(fixture.protocolSecurities)) {
+      expect(protocolSecurities(proto)).not.toBeNull()
+    }
+  })
+
+  it('REALITY 版本判定逐取样点一致', () => {
+    expect(fixture.realityVerdicts.length).toBeGreaterThan(0)
+    for (const c of fixture.realityVerdicts) {
+      const got = realityVerdict(c.client, c.version)
+      expect(got.ok, `realityVerdict(${c.client}, ${c.version || '空'}).ok`).toBe(c.ok)
+      expect(got.reason, `realityVerdict(${c.client}, ${c.version || '空'}).reason`).toBe(c.reason)
+    }
+  })
+
+  it('Supports 判定网格逐格一致（含例外规则）', () => {
+    expect(fixture.supportVerdicts.length).toBeGreaterThan(0)
+    for (const c of fixture.supportVerdicts) {
+      const got = supports(c.client, {
+        protocol: c.protocol,
+        transport: c.transport,
+        headerType: c.headerType,
+      })
+      const where = `${c.client} ${c.protocol}+${c.transport || '空'} header=${c.headerType || '空'}`
+      expect(got.ok, `${where} ok`).toBe(c.ok)
+      expect(got.reason, `${where} reason`).toBe(c.reason)
     }
   })
 })
