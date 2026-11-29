@@ -1,11 +1,11 @@
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import Card from '@/components/ui/Card.vue'
 import Input from '@/components/ui/Input.vue'
 import Button from '@/components/ui/Button.vue'
 import Icon from '@/components/ui/Icon.vue'
-import Turnstile from '@/components/ui/Turnstile.vue'
+import CaptchaWidget from '@/components/ui/CaptchaWidget.vue'
 import { useAdminStore } from '@/stores/admin'
 import { adminApi } from '@/api/admin'
 import { useSiteConfigStore } from '@/stores/siteConfig'
@@ -23,15 +23,28 @@ const needOtp = ref(false)
 const loading = ref(false)
 
 // 人机验证：登录页未鉴权，配置走 /admin-api/login-config（只回开关 + site_key）
-const turnstileToken = ref('')
-const turnstileRef = ref(null)
+// 人机验证：provider 由 login-config 下发，没配就不渲染
+const captchaToken = ref('')
+const captchaRef = ref(null)
+const captchaProvider = ref('')
+const captchaFallback = ref('')
 const turnstileSiteKey = ref('')
+const capEndpoint = ref('')
+const capSiteKey = ref('')
+
+// 人机验证还在算（ALTCHA 默认 1~4 秒），这期间点登录只会弹「请先完成人机验证」，
+// 看起来像故障。直接禁用按钮并改文案，算完自动恢复。
+const captchaPending = computed(() => !!captchaProvider.value && !captchaToken.value)
 
 onMounted(async () => {
   try {
     const cfg = await adminApi.loginConfig()
-    if (cfg && cfg.turnstile_enabled && cfg.turnstile_site_key) {
-      turnstileSiteKey.value = cfg.turnstile_site_key
+    if (cfg) {
+      captchaProvider.value = cfg.provider || ''
+      captchaFallback.value = cfg.fallback || ''
+      turnstileSiteKey.value = cfg.turnstile_site_key || ''
+      capEndpoint.value = cfg.cap_endpoint || ''
+      capSiteKey.value = cfg.cap_site_key || ''
     }
   } catch (e) {
     // 读不到就当没开，不影响登录
@@ -39,13 +52,13 @@ onMounted(async () => {
 })
 
 const onSubmit = async () => {
-  if (turnstileSiteKey.value && !turnstileToken.value) {
+  if (captchaProvider.value && !captchaToken.value) {
     toast.error('请先完成人机验证')
     return
   }
   loading.value = true
   try {
-    await admin.login(username.value.trim(), password.value, otp.value.trim(), turnstileToken.value)
+    await admin.login(username.value.trim(), password.value, otp.value.trim(), captchaToken.value)
     toast.success('登录成功')
     router.push('/admin')
   } catch (e) {
@@ -53,8 +66,10 @@ const onSubmit = async () => {
       needOtp.value = true
     }
     toast.error(e.message || '登录失败')
-    // token 一次性：失败后换新的，否则下次会被判 timeout-or-duplicate
-    if (turnstileSiteKey.value) turnstileRef.value?.reset()
+    // payload 是一次性的（后端验过就作废）：失败后必须换新的。
+    // 这里原来写的是 turnstileRef 且只在有 turnstileSiteKey 时触发，
+    // 换成多服务商后就漏了 ALTCHA，表现是「输错密码一次，之后每次都说请先完成人机验证」。
+    if (captchaProvider.value) captchaRef.value?.reset()
   } finally {
     loading.value = false
   }
@@ -86,11 +101,27 @@ const onSubmit = async () => {
           <Input v-model="otp" mono placeholder="6位动态验证码" maxlength="6" :disabled="loading" />
         </template>
         <!-- 人机验证：后台配了才渲染，没配完全不出现 -->
-        <template v-if="turnstileSiteKey">
+        <template v-if="captchaProvider">
           <label class="al-label">人机验证</label>
-          <Turnstile ref="turnstileRef" v-model="turnstileToken" :site-key="turnstileSiteKey" />
+          <CaptchaWidget
+            ref="captchaRef"
+            v-model="captchaToken"
+            :provider="captchaProvider"
+            :fallback="captchaFallback"
+            :turnstile-site-key="turnstileSiteKey"
+            :cap-endpoint="capEndpoint"
+            :cap-site-key="capSiteKey"
+          />
         </template>
-        <Button type="submit" variant="primary" :loading="loading" class="al-login-btn">登录</Button>
+        <Button
+          type="submit"
+          variant="primary"
+          :loading="loading"
+          :disabled="captchaPending"
+          class="al-login-btn"
+        >
+          {{ captchaPending ? '验证中…' : '登录' }}
+        </Button>
       </form>
     </Card>
   </div>

@@ -1,16 +1,23 @@
 package admin
 
-// 人机验证（/admin-api/captcha）：目前接 Cloudflare Turnstile。
+// 人机验证（/admin-api/captcha）：支持多服务商。
 //
-// 独立成一个域而不是塞进邮件设置：后面要接 hCaptcha / reCAPTCHA / 自建滑块，
-// 那些 key 跟 SMTP 一点关系没有，混在同一个表单里迟早要拆。
+// 独立成一个域而不是塞进邮件设置：这些 key 跟 SMTP 一点关系没有，
+// 而且服务商会不断增加（Turnstile / ALTCHA / Cap / 以后可能还有别的）。
 //
 // 键设计：
-//   captcha_provider    当前启用的服务商（turnstile；留空=不启用）
-//   turnstile_site_key  公开 key，前端渲染 widget 用
-//   turnstile_secret   服务端校验用，加密存（和 smtp_password 同一套 Crypt 实现）
+//   captcha_provider     当前启用：'' = 不启用 / turnstile / altcha / cap
+//   captcha_fallback     备用服务商：主服务商加载或校验失败时自动切到它，同样取值
+//   turnstile_site_key   公开 key，前端渲染 widget 用
+//   turnstile_secret     服务端校验用，加密存（和 smtp_password 同一套 Crypt）
+//   altcha_hmac_key      ALTCHA 验签密钥，加密存（泄露就等于能伪造通过）
+//   altcha_max_number    难度上限：浏览器从 0 试到它为止，平均试一半（越大越抗刷也越慢）
+//   altcha_ttl_minutes   challenge 有效期（分钟），过期 payload 直接作废
+//   cap_endpoint         Cap 服务 API 地址，形如 http://127.0.0.1:3000/cap
+//   cap_site_key         Cap widget 用的公开标识
 
 import (
+	"strconv"
 	"strings"
 
 	lcrypto "controlhub-server/internal/crypto"
@@ -22,8 +29,28 @@ import (
 // provider 单独一列：以后加新厂商时老配置不用迁移，改这一列即可切换。
 var captchaConfigKeys = []string{
 	"captcha_provider",
+	"captcha_fallback",
 	"turnstile_site_key",
 	"turnstile_secret",
+	"altcha_hmac_key",
+	"altcha_max_number",
+	"altcha_ttl_minutes",
+	"cap_endpoint",
+	"cap_site_key",
+}
+
+// captchaSecretKeys 是需要加密存储的键（其余按明文存）。
+var captchaSecretKeys = map[string]bool{
+	"turnstile_secret": true,
+	"altcha_hmac_key":  true,
+}
+
+// captchaProviders 是允许的 provider 值：空 = 不启用。
+var captchaProviders = map[string]bool{
+	"":          true,
+	"turnstile": true,
+	"altcha":    true,
+	"cap":       true,
 }
 
 // CaptchaDomain 是人机验证配置的 HTTP 入口。
@@ -69,9 +96,19 @@ func (d *CaptchaDomain) show(c *gin.Context) {
 		return
 	}
 	out := &jsObj{}
+	// 没设过的键回默认值，让管理员看到「当前实际生效」的数字，而不是空白
+	captchaDefaults := map[string]string{
+		"altcha_max_number": "1000000",
+		"altcha_ttl_minutes": "10",
+	}
 	for _, k := range captchaConfigKeys {
 		v := cfg[k]
-		if k == "turnstile_secret" && v != "" {
+		if v == "" {
+			if dv, ok := captchaDefaults[k]; ok {
+				v = dv
+			}
+		}
+		if captchaSecretKeys[k] && v != "" {
 			v = d.decrypt(v)
 		}
 		out.put(k, v)
@@ -86,9 +123,15 @@ func (d *CaptchaDomain) show(c *gin.Context) {
 func (d *CaptchaDomain) save(c *gin.Context) {
 	data := jsonInput(c)
 	v := newValidator(ctxOf(c), data)
-	v.field("captcha_provider", "nullable", "string", "in:,turnstile")
+	v.field("captcha_provider", "nullable", "string", "max:32")
+	v.field("captcha_fallback", "nullable", "string", "max:32")
 	v.field("turnstile_site_key", "nullable", "string", "max:255")
 	v.field("turnstile_secret", "nullable", "string", "max:255")
+	v.field("altcha_hmac_key", "nullable", "string", "max:255")
+	v.field("altcha_max_number", "nullable", "integer")
+	v.field("altcha_ttl_minutes", "nullable", "integer")
+	v.field("cap_endpoint", "nullable", "string", "max:255")
+	v.field("cap_site_key", "nullable", "string", "max:255")
 	if !v.passes() {
 		if err := v.storeFailure(); err != nil {
 			d.fail(c, "校验人机验证配置失败", 500)
@@ -98,21 +141,56 @@ func (d *CaptchaDomain) save(c *gin.Context) {
 		return
 	}
 
-	kv := map[string]string{}
+	provider, _ := data["captcha_provider"].(string)
+	provider = strings.TrimSpace(provider)
+	if !captchaProviders[provider] {
+		d.fail(c, "不支持的人机验证服务商", 422)
+		return
+	}
+
+	fallback, _ := data["captcha_fallback"].(string)
+	fallback = strings.TrimSpace(fallback)
+	if !captchaProviders[fallback] {
+		d.fail(c, "不支持的备用服务商", 422)
+		return
+	}
+	if fallback == provider && fallback != "" {
+		d.fail(c, "备用服务商不能和主服务商相同", 422)
+		return
+	}
+
+	kv := map[string]string{"captcha_provider": provider, "captcha_fallback": fallback}
+
+	// 难度和有效期的范围：太小等于没防护，太大会把正常用户挡在门外
+	if n, ok := intInput(data, "altcha_max_number"); ok && n != 0 {
+		if n < 10000 || n > 10000000 {
+			d.fail(c, "ALTCHA 难度需要在 10000 ~ 10000000 之间", 422)
+			return
+		}
+	}
+	if n, ok := intInput(data, "altcha_ttl_minutes"); ok && n != 0 {
+		if n < 1 || n > 60 {
+			d.fail(c, "ALTCHA 有效期需要在 1 ~ 60 分钟之间", 422)
+			return
+		}
+	}
 	for _, k := range captchaConfigKeys {
+		if k == "captcha_provider" || k == "captcha_fallback" {
+			continue
+		}
 		raw, exists := data[k]
 		if !exists {
 			continue
 		}
 		s, _ := raw.(string)
 		s = strings.TrimSpace(s)
-		if k == "turnstile_secret" {
+		if captchaSecretKeys[k] {
 			if s == "" {
 				continue // 空 = 不改，保留库里原值
 			}
 			enc, err := lcrypto.EncryptString(s, d.appKey)
 			if err != nil {
-				d.fail(c, "加密 secret 失败", 500)
+				d.fail(c, "加密密钥失败", 500)
 				return
 			}
 			kv[k] = enc
@@ -121,13 +199,14 @@ func (d *CaptchaDomain) save(c *gin.Context) {
 		kv[k] = s
 	}
 
-	// 启用 turnstile 时必须两个 key 都在（否则前端渲染出永远过不了的 widget）
-	if kv["captcha_provider"] == "turnstile" {
-		existing, _ := d.store.MailConfigMany(ctxOf(c), []string{"turnstile_site_key", "turnstile_secret"})
-		siteKey := firstNonEmpty(kv["turnstile_site_key"], existing["turnstile_site_key"])
-		secret := firstNonEmpty(kv["turnstile_secret"], existing["turnstile_secret"])
-		if siteKey == "" || secret == "" {
-			d.fail(c, "启用 Turnstile 需要同时填 Site Key 和 Secret Key", 422)
+	// 启用某服务商时把必要项校验齐（secret 传空表示不改，要从库里补）
+	if msg := d.checkRequired(c, provider, kv); msg != "" {
+		d.fail(c, msg, 422)
+		return
+	}
+	if fallback != "" {
+		if msg := d.checkRequired(c, fallback, kv); msg != "" {
+			d.fail(c, "备用服务商配置不全："+msg, 422)
 			return
 		}
 	}
@@ -137,6 +216,40 @@ func (d *CaptchaDomain) save(c *gin.Context) {
 		return
 	}
 	d.ok(c, nil)
+}
+
+// checkRequired 检查「启用该 provider 时缺不缺必填项」。
+// secret 传空表示「不改」，所以要拿库里的值一起判断。
+func (d *CaptchaDomain) checkRequired(c *gin.Context, provider string, kv map[string]string) string {
+	if provider == "" {
+		return ""
+	}
+	existing, _ := d.store.MailConfigMany(ctxOf(c), captchaConfigKeys)
+	merged := func(k string) string {
+		if v, ok := kv[k]; ok && v != "" {
+			return v
+		}
+		return existing[k]
+	}
+
+	switch provider {
+	case "turnstile":
+		if merged("turnstile_site_key") == "" {
+			return "启用 Turnstile 需要填 Site Key"
+		}
+		if merged("turnstile_secret") == "" {
+			return "启用 Turnstile 需要填 Secret Key"
+		}
+	case "altcha":
+		if merged("altcha_hmac_key") == "" {
+			return "启用 ALTCHA 需要填 HMAC Key"
+		}
+	case "cap":
+		if merged("cap_endpoint") == "" {
+			return "启用 Cap 需要填服务地址（例如 http://127.0.0.1:3000/cap）"
+		}
+	}
+	return ""
 }
 
 func (d *CaptchaDomain) decrypt(encrypted string) string {
@@ -150,10 +263,29 @@ func (d *CaptchaDomain) decrypt(encrypted string) string {
 	return plain
 }
 
-func firstNonEmpty(a, b string) string {
-	if strings.TrimSpace(a) != "" {
-		return a
+// intInput 从 JSON 输入里取整数。前端可能传数字也可能传字符串（表单输入框），两种都认。
+func intInput(data map[string]any, key string) (int64, bool) {
+	raw, ok := data[key]
+	if !ok || raw == nil {
+		return 0, false
 	}
-	return b
+	switch v := raw.(type) {
+	case float64:
+		return int64(v), true
+	case int64:
+		return v, true
+	case int:
+		return int64(v), true
+	case string:
+		t := strings.TrimSpace(v)
+		if t == "" {
+			return 0, false
+		}
+		n, err := strconv.ParseInt(t, 10, 64)
+		if err != nil {
+			return 0, false
+		}
+		return n, true
+	}
+	return 0, false
 }
-
