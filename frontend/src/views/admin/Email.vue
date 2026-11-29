@@ -67,30 +67,6 @@
       </div>
     </Card>
 
-    <!-- 人机验证：和上面「邮箱验证 / 图形验证码」是叠加关系，不是二选一。
-         开了以后：发邮箱验证码前必须先过、图形码模式直接替代图形码、管理员登录也要过。 -->
-    <Card class="email-card">
-      <template #header><h2>人机验证（Cloudflare Turnstile）</h2></template>
-      <div class="email-switch-row">
-        <span class="email-switch-label">启用人机验证</span>
-        <label class="email-switch">
-          <input v-model="form.turnstile_enabled" type="checkbox" class="email-switch-input" />
-          <span class="email-switch-slider"></span>
-        </label>
-        <span class="email-switch-hint">{{ form.turnstile_enabled ? '已启用' : '未启用' }}</span>
-      </div>
-      <template v-if="form.turnstile_enabled">
-        <label class="email-label">Site Key（公开，前端可见）</label>
-        <Input v-model="form.turnstile_site_key" placeholder="0x4AAAAAAA..." />
-        <label class="email-label">Secret Key（保密，只在服务端用）</label>
-        <Input v-model="form.turnstile_secret_key" type="password" placeholder="0x4AAAAAAA..." />
-        <p class="email-hint">
-          <Badge variant="info">提示</Badge>
-          在 Cloudflare 后台 Turnstile 页面创建站点后获得，三项缺一不生效。
-          启用后：发邮箱验证码前必须先过人机验证；图形码模式下人机验证直接替代图形码；管理员登录也要过。
-        </p>
-      </template>
-    </Card>
 
       <!-- 其余卡片（发送测试/SMTP/模板/批量发信）两栏均分，归「设置」Tab，仍受邮箱验证开关控制 -->
       <template v-if="form.register_email_verify">
@@ -751,10 +727,6 @@ const form = ref({
   // 注册邮箱域名策略：白名单空=不限制；黑名单空=未启用（黑名单优先于白名单）
   register_email_allowed_domains: '',
   register_email_blocked_domains: '',
-  // Cloudflare Turnstile 人机验证：三项齐全才生效。secret 只在服务端用。
-  turnstile_enabled: false,
-  turnstile_site_key: '',
-  turnstile_secret_key: '',
   // 验证码发信用哪个账号：'pool' = 走账号池自动挑号（默认账号优先）；数字串 = 指定池账号 id
   verify_mail_sender: 'pool',
   email_template: '',

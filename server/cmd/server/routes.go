@@ -187,6 +187,7 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 
 	// 管理端认证（login 在 AdminAuth 之外）
 	adminAuth := admin.NewAdminAuthRoutes(app, db)
+	adminAuth.SetAppKey(cfg.AppKey)
 	adminAuth.RegisterLogin(r) // POST /admin-api/login
 	adminAuth.RegisterAuthed(adminGroup)
 
@@ -201,6 +202,10 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 		Logger: logger,
 	})
 	mailDomain.Register(adminGroup)
+
+	// 人机验证配置独立成域：key 跟 SMTP 无关，后面接 hCaptcha/reCAPTCHA 都往这里加。
+	captchaStore := admin.NewMailSQLStoreWithKey(db, cfg.AppKey)
+	admin.NewCaptchaDomain(admin.CaptchaDeps{Store: captchaStore, AppKey: cfg.AppKey}).Register(adminGroup)
 
 	// 验证码发信（注册 / 找回密码）统一走账号池：把邮件域注入给 api 侧的发信器。
 	// 必须在 mailDomain 构造之后、apiHandler 已存在之后调用（两处都在本函数内，顺序安全）。

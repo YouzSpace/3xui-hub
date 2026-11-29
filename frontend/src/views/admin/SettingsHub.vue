@@ -13,6 +13,7 @@ import AuditLogs from '@/views/admin/AuditLogs.vue'
 import Backup from '@/views/admin/Backup.vue'
 import Domains from '@/views/admin/Domains.vue'
 import Email from '@/views/admin/Email.vue'
+import Captcha from '@/views/admin/Captcha.vue'
 import Payments from '@/views/admin/Payments.vue'
 import Settings from '@/views/admin/Settings.vue'
 import SystemStatus from '@/views/admin/SystemStatus.vue'
@@ -26,6 +27,7 @@ const tabs = [
   { key: 'payments', label: '支付', comp: markRaw(Payments) },
   { key: 'app', label: 'App 版本', comp: markRaw(AppVersion) },
   { key: 'email', label: '邮箱', comp: markRaw(Email) },
+  { key: 'captcha', label: '人机验证', comp: markRaw(Captcha) },
   { key: 'telegram', label: 'Telegram', comp: markRaw(TelegramBot) },
   { key: 'backup', label: '数据备份', comp: markRaw(Backup) },
 ]
