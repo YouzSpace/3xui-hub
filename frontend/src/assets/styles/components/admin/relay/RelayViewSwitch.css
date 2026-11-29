@@ -1,0 +1,47 @@
+/* 中转页视角切换（链路流 / 按入口 / 按落地）。颜色、间距走 token。 */
+
+.rl-viewswitch {
+  display: inline-flex;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.rl-vbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 6px 10px;
+  border: none;
+  border-left: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+.rl-vbtn:first-child {
+  border-left: none;
+}
+.rl-vbtn:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+.rl-vbtn.active {
+  background: var(--accent-muted);
+  color: var(--accent);
+  font-weight: var(--font-medium);
+}
+
+@media (max-width: 767px) {
+  .rl-viewswitch {
+    align-self: stretch;
+  }
+  .rl-vbtn {
+    flex: 1;
+    justify-content: center;
+  }
+}
