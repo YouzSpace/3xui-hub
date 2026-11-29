@@ -44,6 +44,9 @@ const SPARK_WINDOW_SEC = 180
 const nodes = ref([])
 const regions = ref([])
 const loading = ref(true)
+// 请求中标记：和 loading 分开。loading 只负责首屏骨架屏，
+// 用它做防重入会让「首屏还没回来时轮询直接跳过」，时序一抖就少拉一轮。
+let inFlight = false
 const failed = ref(false)
 const lastSuccessAt = ref(0)
 /** 「节点一览」默认折叠（用户定稿）：标题右侧三角按钮展开；只折叠不告警。 */
@@ -175,6 +178,8 @@ function pushSample() {
 }
 
 async function load() {
+  if (inFlight) return
+  inFlight = true
   try {
     // 节点列表每次轮询都要；24h 汇总则降频取（见 SUMMARY_MS）——它是全表聚合，
     // 跟着 5 秒轮询跑等于每 5 秒对全部节点重算一次 24h，纯属白压数据库。
@@ -196,6 +201,7 @@ async function load() {
     // 失败保留上一次数据，只把状态标成「数据中断」—— 不要把页面清空成 0
     failed.value = true
   } finally {
+    inFlight = false
     loading.value = false
   }
 }
@@ -213,7 +219,7 @@ function startTimers() {
     pollTimer = setTimeout(async () => {
       // 标签页不可见时不打接口（数据本来也没人看）
       if (!document.hidden) {
-        if (!loading.value) await load()
+        await load()
         backoff = failed.value ? Math.min(backoff * 2, 60000) : POLL_MS
       }
       schedule()
