@@ -40,22 +40,6 @@ const NODE1 = [
   },
 ]
 
-const TUNNELS = [
-  { id: 7, name: '香港-中转', protocol: 'tls', status: 1, entry_nodes: [9], entry_names: ['中转-01'] },
-]
-
-const FORWARDS = [
-  {
-    id: 31,
-    tunnel_id: 7,
-    tunnel_name: '香港-中转',
-    name: 'vless-443 中转',
-    remote_addr: 'hk.example.com:443',
-    status: 1,
-    ports: [{ id: 1, node_id: 9, port: 20001, in_ip: '' }],
-  },
-]
-
 beforeEach(() => {
   localStorage.clear()
   vi.clearAllMocks()
@@ -66,8 +50,6 @@ beforeEach(() => {
   adminApi.listXrayCertificates = vi.fn(() => Promise.resolve({ certificates: [] }))
   adminApi.listRegions = vi.fn(() => Promise.resolve({ regions: [] }))
   adminApi.listXrayCertificatesPem = vi.fn(() => Promise.resolve({}))
-  adminApi.listRelayTunnels = vi.fn(() => Promise.resolve(TUNNELS))
-  adminApi.listRelayForwards = vi.fn(() => Promise.resolve(FORWARDS))
 })
 
 const mounted = []
