@@ -1,11 +1,11 @@
 package admin
 
-// 管理端登录的人机验证（Cloudflare Turnstile）。
+// 管理端登录的人机验证。支持多服务商：Turnstile / ALTCHA / Cap。
 //
 // 设计取舍：
-//   - 没配 secret 或没启用 → 直接放行（老部署不受影响，功能是加法）
-//   - token 为空 → 拒绝（只要开了就必须过）
-//   - CF 不可达 → 放行 + 打日志（登录是核心链路，CF 挂了不能把管理员关在门外）
+//   - provider 为空或必填项不全 → 直接放行（老部署不受影响，功能是加法）
+//   - payload 为空 → 拒绝（只要开了就必须过）
+//   - 第三方服务不可达 → 放行 + 打日志（登录是核心链路，不能把管理员关在门外）
 
 import (
 	"context"
@@ -18,40 +18,81 @@ import (
 	"controlhub-server/internal/httpx"
 )
 
-// turnstileGate 读取站点配置并校验 token。返回 true 表示可以继续。
-func (h *AdminAuthRoutes) turnstileGate(c *gin.Context, token string) bool {
+// captchaGate 读取站点配置并按 provider 校验 payload。返回 true 表示可以继续。
+func (h *AdminAuthRoutes) captchaGate(c *gin.Context, payload string) bool {
 	if h.db == nil {
 		return true
 	}
 
 	ctx := c.Request.Context()
-	values := h.readTurnstileConfig(ctx)
+	values := h.readCaptchaConfig(ctx, captchaGateKeys)
+	provider := strings.TrimSpace(values["captcha_provider"])
 
-	if strings.TrimSpace(values["captcha_provider"]) != "turnstile" {
-		return true
-	}
-	// secret 是加密存的（和 smtp_password 同一套 Crypt），这里解出来
-	secret := h.decryptCaptchaSecret(values["turnstile_secret"])
-	if secret == "" {
-		// 开了 provider 却没 secret：当作没启用，避免把所有人挡在外面
+	ok, reason := h.verifyCaptchaPayload(provider, payload, values, c.ClientIP())
+	if ok {
 		return true
 	}
 
-	ok, reason := httpx.VerifyTurnstile(secret, token, c.ClientIP())
-	if !ok {
-		log.Printf("管理端登录未过人机验证: ip=%s reason=%s", c.ClientIP(), reason)
+	// 主服务商没通过，试备用（前端 widget 挂了会切到备用，payload 格式一致）
+	fallback := strings.TrimSpace(values["captcha_fallback"])
+	if fallback != "" && fallback != provider {
+		if fbOk, fbReason := h.verifyCaptchaPayload(fallback, payload, values, c.ClientIP()); fbOk {
+			return true
+		} else {
+			reason += " / 备用 " + fallback + ": " + fbReason
+		}
 	}
-	return ok
+
+	log.Printf("管理端登录未过人机验证: provider=%s ip=%s reason=%s", provider, c.ClientIP(), reason)
+	return false
 }
 
-// readTurnstileConfig 一次取出三个键。查询失败按「没配置」处理（放行）。
-func (h *AdminAuthRoutes) readTurnstileConfig(ctx context.Context) map[string]string {
+// captchaGateKeys 是登录链路要读的键（公开值不在其中）。
+var captchaGateKeys = []string{
+	"captcha_provider",
+	"captcha_fallback",
+	"turnstile_secret",
+	"altcha_hmac_key",
+	"cap_endpoint",
+}
+
+// verifyCaptchaPayload 按 provider 分发。未启用或配置不全时放行。
+func (h *AdminAuthRoutes) verifyCaptchaPayload(provider, payload string, values map[string]string, ip string) (bool, string) {
+	switch provider {
+	case "turnstile":
+		secret := h.decryptCaptchaSecret(values["turnstile_secret"])
+		if secret == "" {
+			return true, "turnstile-secret-missing"
+		}
+		return httpx.VerifyTurnstile(secret, payload, ip)
+	case "altcha":
+		key := h.decryptCaptchaSecret(values["altcha_hmac_key"])
+		if key == "" {
+			return true, "altcha-key-missing"
+		}
+		return httpx.VerifyALTCHA(payload, key)
+	case "cap":
+		endpoint := strings.TrimSpace(values["cap_endpoint"])
+		if endpoint == "" {
+			return true, "cap-endpoint-missing"
+		}
+		return httpx.VerifyCap(endpoint, payload)
+	}
+	return true, "not-enabled"
+}
+
+// readCaptchaConfig 一次取出指定键。查询失败按「没配置」处理（放行）。
+func (h *AdminAuthRoutes) readCaptchaConfig(ctx context.Context, keys []string) map[string]string {
 	out := map[string]string{}
-	if h.db == nil {
+	if h.db == nil || len(keys) == 0 {
 		return out
 	}
+	quoted := make([]string, 0, len(keys))
+	for _, k := range keys {
+		quoted = append(quoted, "'"+k+"'")
+	}
 	rows, err := h.db.QueryContext(ctx,
-		"SELECT `key`, value FROM site_configs WHERE `key` IN ('captcha_provider','turnstile_site_key','turnstile_secret')")
+		"SELECT `key`, value FROM site_configs WHERE `key` IN ("+strings.Join(quoted, ",")+")")
 	if err != nil {
 		return out
 	}
@@ -83,23 +124,46 @@ func (h *AdminAuthRoutes) decryptCaptchaSecret(encrypted string) string {
 }
 
 // LoginConfig 是 GET /admin-api/login-config 的响应（登录页在未登录时读）。
-// 只出开关和 site_key，secret 永不下发。
+//
+// 只出「启用哪个 provider」和它的公开值（site_key / endpoint），任何 secret 都不出现。
 func (h *AdminAuthRoutes) LoginConfig(c *gin.Context) {
-	values := h.readTurnstileConfig(c.Request.Context())
-	enabled := false
-	siteKey := ""
-	// 三项齐全才算启用：只开开关没配 key，登录页会渲染一个永远过不了的 widget
-	if strings.TrimSpace(values["captcha_provider"]) == "turnstile" &&
-		strings.TrimSpace(values["turnstile_site_key"]) != "" &&
-		strings.TrimSpace(values["turnstile_secret"]) != "" {
-		enabled = true
-		siteKey = values["turnstile_site_key"]
+	values := h.readCaptchaConfig(c.Request.Context(), []string{
+		"captcha_provider",
+		"captcha_fallback",
+		"turnstile_site_key", "turnstile_secret",
+		"altcha_hmac_key",
+		"cap_endpoint", "cap_site_key",
+	})
+	provider := strings.TrimSpace(values["captcha_provider"])
+
+	// 必填项不全时降级成「不启用」，避免登录页渲染一个永远过不了的 widget
+	switch provider {
+	case "turnstile":
+		if strings.TrimSpace(values["turnstile_site_key"]) == "" || strings.TrimSpace(values["turnstile_secret"]) == "" {
+			provider = ""
+		}
+	case "altcha":
+		if strings.TrimSpace(values["altcha_hmac_key"]) == "" {
+			provider = ""
+		}
+	case "cap":
+		if strings.TrimSpace(values["cap_endpoint"]) == "" {
+			provider = ""
+		}
+	default:
+		provider = ""
 	}
+
 	c.JSON(200, gin.H{
 		"code": 0,
 		"data": gin.H{
-			"turnstile_enabled":  enabled,
-			"turnstile_site_key": siteKey,
+			"provider":           provider,
+			"fallback":           values["captcha_fallback"],
+			"turnstile_site_key": values["turnstile_site_key"],
+			"cap_endpoint":       values["cap_endpoint"],
+			"cap_site_key":       values["cap_site_key"],
+			// 兼容老前端：旧版登录页读的是这两个字段
+			"turnstile_enabled": provider == "turnstile",
 		},
 	})
 }

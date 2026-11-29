@@ -248,9 +248,9 @@ func (h *Handler) handleRegister(c *gin.Context) {
 	} else {
 		// 图形码模式。开了人机验证就用 Turnstile 替代图形码：
 		// 两者都是「证明你是人」，叠着让用户填两遍没有意义。
-		if enabled, _ := h.turnstileEnabled(ctx); enabled {
+		if h.captchaEnabled(ctx) {
 			turnstileToken, _ := input["turnstile_token"].(string)
-			if !h.turnstileGate(c, turnstileToken) {
+			if !h.captchaGate(c, turnstileToken) {
 				fail(c, "请先完成人机验证", 400)
 				return
 			}
