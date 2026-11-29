@@ -87,10 +87,11 @@
 /* ===== 服务器页：搜索 / 筛选 / 排序 + 新列表列 ===== */
 
 .an-search {
-  width: 220px;
+  width: 180px;
 }
+/* 4 个筛选/排序下拉在 1280px 以下与搜索框同一行放不下时折行 */
 .an-filter {
-  width: 130px;
+  width: 112px;
 }
 @media (max-width: 767px) {
   .an-search,
