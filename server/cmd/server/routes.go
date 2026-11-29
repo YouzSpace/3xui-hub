@@ -274,6 +274,14 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	})
 	regionDomain.Register(adminGroup)
 
+	// 中转域（线路 / 转发规则 / 入口端口）：对齐 FLYX 三视角所需的数据层。
+	// 三张表初始为空 → 没有配置任何中转，与升级前行为一致。
+	relayDomain := admin.NewRelayDomain(admin.RelayDeps{
+		Store:  admin.NewRelaySQLStore(db),
+		Logger: logger,
+	})
+	relayDomain.Register(adminGroup)
+
 	// 配置模板（#地区功能-19）：标准入站/出站/路由模板 CRUD + 一键套用到 xray 节点。
 	admin.NewXrayTemplateDomain(admin.XrayTemplateDeps{DB: db, AppKey: cfg.AppKey, Logger: logger}).Register(adminGroup)
 
