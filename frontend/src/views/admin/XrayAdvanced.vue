@@ -11,7 +11,6 @@
  */
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import XrayInbounds from './XrayInbounds.vue'
 import XrayOutbounds from './XrayOutbounds.vue'
 import XrayRouting from './XrayRouting.vue'
 import XrayWarp from './XrayWarp.vue'
@@ -21,7 +20,9 @@ const route = useRoute()
 const router = useRouter()
 
 const tabs = [
-  { key: 'inbounds', label: '入站', comp: XrayInbounds },
+  // 入站已提成一级「节点」页（三视图 + 五维筛选 + 排序）：这里不再保留第二份，
+  // 只留一个迁移引导，避免同一份入站维护两套交互。
+  { key: 'inbounds', label: '入站', comp: null },
   { key: 'outbounds', label: '出站', comp: XrayOutbounds },
   { key: 'routing', label: '路由', comp: XrayRouting },
   { key: 'warp', label: 'WARP', comp: XrayWarp },
@@ -35,6 +36,8 @@ const active = computed(() => {
 })
 
 const current = computed(() => tabs.find((t) => t.key === active.value)?.comp)
+// 入站 tab 已迁移到「节点」页：保留 tab 但只给引导，不再渲染第二份入站管理。
+const movedToInbounds = computed(() => active.value === 'inbounds')
 
 const switchTab = (key) => {
   if (key === active.value) return
@@ -60,7 +63,15 @@ const switchTab = (key) => {
       </button>
     </div>
 
-    <component :is="current" :key="active" />
+    <div v-if="movedToInbounds" class="xa-moved">
+      <h2 class="xa-moved-title">入站已迁移到「节点」</h2>
+      <p class="xa-moved-desc">
+        入站管理现在是侧栏独立的一级页面：三视图（卡片 / 表格 / 列表）、按服务器 / 地区 / 协议 /
+        是否中转 / 运行状态筛选，以及按名称 / 端口排序都在那里。
+      </p>
+      <router-link to="/admin/inbounds" class="xa-moved-link">前往「节点」页</router-link>
+    </div>
+    <component :is="current" v-else :key="active" />
   </div>
 </template>
 
