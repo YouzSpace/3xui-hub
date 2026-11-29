@@ -201,7 +201,7 @@ func (s *regionSQLStore) RegionNodeCount(ctx context.Context, id uint64) (int64,
 
 // regionNodeQuery 是「地区节点 / 未归属节点」共用的列与统计口径。
 const regionNodeQuery = `
-	SELECT n.id, n.name, n.host, n.driver_type, n.status, n.capacity, n.region_id,
+	SELECT n.id, n.name, n.host, n.driver_type, n.status, n.capacity, n.region_id, n.dispatch_mode,
 	       (SELECT COUNT(*) FROM user_nodes un WHERE un.node_id = n.id) AS bound_users
 	FROM nodes n`
 
@@ -294,7 +294,7 @@ func (s *regionSQLStore) queryRegionNodes(ctx context.Context, query string, arg
 			regionID sql.NullInt64
 		)
 		if err := rows.Scan(&n.ID, &n.Name, &n.Host, &n.DriverType, &n.Status,
-			&capacity, &regionID, &n.BoundUsers); err != nil {
+			&capacity, &regionID, &n.DispatchMode, &n.BoundUsers); err != nil {
 			return nil, err
 		}
 		if capacity.Valid {
