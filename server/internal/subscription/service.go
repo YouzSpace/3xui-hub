@@ -86,6 +86,7 @@ const (
 	skipSingboxTransport   = clientmatrix.ReasonSingboxTransport   // sing-box 不认识的其它传输
 	skipClashXhttp         = clientmatrix.ReasonClashXhttp         // mihomo 的 xhttp 仅 vless 支持
 	skipClashTrojanTCPHTTP = clientmatrix.ReasonClashTrojanTCPHTTP // mihomo 的 trojan 没有 HTTP 伪装
+	skipSingboxReality     = clientmatrix.ReasonSingboxRealityMLKEM // sing-box 连不上 ≥26.9.8 的 REALITY
 )
 
 // skippedReasonOrder 是原因的输出顺序（固定，保证日志与统计稳定）。
@@ -93,8 +94,10 @@ var skippedReasonOrder = []string{
 	skipSingboxXhttp,
 	skipSingboxTCPHTTP,
 	skipSingboxTransport,
+	skipSingboxReality,
 	skipClashXhttp,
 	skipClashTrojanTCPHTTP,
+	clientmatrix.ReasonClientTarget,
 }
 
 // skipStats 累积一次渲染中被跳过的节点数（按原因分组）。
@@ -192,6 +195,7 @@ func (s *Service) Generate(ctx context.Context, user *User, format Format) (stri
 // generate 是真正的生成实现：与 Generate 同口径，额外报告本次渲染是否残缺。
 func (s *Service) generate(ctx context.Context, user *User, format Format) (generateOutcome, error) {
 	st := &renderStats{}
+	skipped := newSkipStats()
 
 	cfg, err := s.loadSiteConfigs(ctx)
 	if err != nil {
@@ -207,7 +211,7 @@ func (s *Service) generate(ctx context.Context, user *User, format Format) (gene
 		return generateOutcome{}, err
 	}
 
-	links, err := s.getLinks(ctx, user, plan, cfg, st)
+	links, err := s.getLinks(ctx, user, plan, cfg, st, format, skipped)
 	if err != nil {
 		return generateOutcome{}, err
 	}
@@ -227,22 +231,22 @@ func (s *Service) generate(ctx context.Context, user *User, format Format) (gene
 				Code:    404,
 			}
 		}
-		return generateOutcome{partial: partial}, nil
+		return generateOutcome{partial: partial, skipped: skipped}, nil
 	}
 
 	switch format {
 	case FormatClash:
-		skipped := newSkipStats()
 		body := s.generateClash(user, plan, links, cfg, skipped)
 		s.logSkipped(format, skipped)
 		return generateOutcome{body: body, partial: partial, skipped: skipped}, nil
 	case FormatSingbox:
-		skipped := newSkipStats()
 		body := s.generateSingbox(user, plan, links, cfg, skipped)
 		s.logSkipped(format, skipped)
 		return generateOutcome{body: body, partial: partial, skipped: skipped}, nil
 	default:
-		return generateOutcome{body: s.generateBase64(user, plan, links, cfg), partial: partial}, nil
+		body := s.generateBase64(user, plan, links, cfg)
+		s.logSkipped(format, skipped)
+		return generateOutcome{body: body, partial: partial, skipped: skipped}, nil
 	}
 }
 
@@ -305,9 +309,14 @@ func (s *Service) loadPlan(ctx context.Context, user *User) (*Plan, error) {
 // 第三方链接只读本地缓存（后台定时拉取），失败不影响本地订阅。
 //
 // st 累积本节点的取数失败：失败节点照旧被跳过（与 PHP 同口径），但整条渲染因此残缺。
-func (s *Service) getLinks(ctx context.Context, user *User, plan *Plan, cfg *siteConfigReader, st *renderStats) ([]string, error) {
+//
+// format + skipped 用于「按客户端下发过滤」（issue #152）：xray 节点的入站带
+// client_targets，只有目标集合包含本格式对应客户端时才产出链接。3x-ui 节点的入站
+// 在远端面板上、库里没有目标字段，只能在解析阶段按能力表剔除（见 parse.go）。
+func (s *Service) getLinks(ctx context.Context, user *User, plan *Plan, cfg *siteConfigReader, st *renderStats, format Format, skipped *skipStats) ([]string, error) {
 	var links []string
 	email := clientEmail(user.ID)
+	client := ClientForFormat(format)
 
 	if plan == nil || plan.IncludesLocal() {
 		nodes, err := s.repo.SubscribableNodes(ctx, user.Protocol, uint64(user.ID))
@@ -345,14 +354,14 @@ func (s *Service) getLinks(ctx context.Context, user *User, plan *Plan, cfg *sit
 		// 这里用同一套「分批 + 批内并发 + 按批序收集」：并发只影响耗时，不影响顺序 ——
 		// 结果按 batch 内原顺序落位，与 PHP 的 foreach ($batch as $entry) 一致。
 		for _, batch := range chunkEntries(concurrent, s.concurrency()) {
-			nodeLinks := s.fetchBatchConcurrently(ctx, batch, user, plan, email, cfg, st)
+			nodeLinks := s.fetchBatchConcurrently(ctx, batch, user, plan, email, cfg, st, client, skipped)
 			for _, perNode := range nodeLinks {
 				links = appendUnique(links, perNode...)
 			}
 		}
 
 		for _, entry := range sequential {
-			nodeLinks, err := s.fetchNodeLinks(ctx, entry.node, entry.inboundIDs, user, plan, email, cfg)
+			nodeLinks, err := s.fetchNodeLinks(ctx, entry.node, entry.inboundIDs, user, plan, email, cfg, client, skipped)
 			if err != nil {
 				// 单节点取数失败照旧只跳过该节点（日志已在 fetchNodeLinks 里记），
 				// 但本次渲染残缺 → 不能进缓存。
@@ -408,7 +417,7 @@ func chunkEntries(items []nodeEntry, size int) [][]nodeEntry {
 //
 // 单节点失败只丢该节点（PHP 侧 report 后 continue），不影响同批其它节点；
 // 但仍要把本次渲染标记为残缺 —— 残缺结果不能进缓存。
-func (s *Service) fetchBatchConcurrently(ctx context.Context, batch []nodeEntry, user *User, plan *Plan, email string, cfg *siteConfigReader, st *renderStats) [][]string {
+func (s *Service) fetchBatchConcurrently(ctx context.Context, batch []nodeEntry, user *User, plan *Plan, email string, cfg *siteConfigReader, st *renderStats, client clientmatrix.Client, skipped *skipStats) [][]string {
 	results := make([][]string, len(batch))
 	var wg sync.WaitGroup
 
@@ -417,7 +426,7 @@ func (s *Service) fetchBatchConcurrently(ctx context.Context, batch []nodeEntry,
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			nodeLinks, err := s.fetchNodeLinks(ctx, entry.node, entry.inboundIDs, user, plan, email, cfg)
+			nodeLinks, err := s.fetchNodeLinks(ctx, entry.node, entry.inboundIDs, user, plan, email, cfg, client, skipped)
 			if err != nil {
 				results[i] = nil // 与单节点失败同口径：该节点不产出链接
 				st.markFailed()
@@ -435,11 +444,11 @@ func (s *Service) fetchBatchConcurrently(ctx context.Context, batch []nodeEntry,
 //
 // 返回 error 表示该节点本次取数失败（含请求取消/超时）：链接不可信，调用方只丢该节点，
 // 并把本次渲染标记为残缺。日志在这里统一记（带节点 id/名称），调用方不必重复打。
-func (s *Service) fetchNodeLinks(ctx context.Context, node Node, inboundIDs []int64, user *User, plan *Plan, email string, cfg *siteConfigReader) ([]string, error) {
+func (s *Service) fetchNodeLinks(ctx context.Context, node Node, inboundIDs []int64, user *User, plan *Plan, email string, cfg *siteConfigReader, client clientmatrix.Client, skipped *skipStats) ([]string, error) {
 	var raw []string
 
 	if node.IsXray() {
-		uris, err := xraySubscriptionURIs(node, user, plan, ctx, s.repo)
+		uris, err := xraySubscriptionURIs(node, user, plan, ctx, s.repo, client, skipped)
 		if err != nil {
 			// 取入站失败不是「该节点没有入站」：必须留痕，否则用户看到订阅少节点却无从追查。
 			s.logf("[sub] 节点 %d/%s 取入站失败%s: %v", node.ID, node.Name, contextErrHint(err), err)
@@ -473,7 +482,10 @@ func (s *Service) fetchNodeLinks(ctx context.Context, node Node, inboundIDs []in
 // plan 非空且限了地区时，只输出「有效地区命中套餐地区」的入站（#入站级分组）：
 // 有效地区 = COALESCE(入站地区, 节点地区)，与 planregion.InboundNodeFilter 同一口径。
 // 节点没有任何命中入站 → 该节点一条链接都不产出（调用方已按 SQL 过滤掉整台，这里兜底）。
-func xraySubscriptionURIs(node Node, user *User, plan *Plan, ctx context.Context, repo Repository) ([]string, error) {
+//
+// client 非空时按入站的 client_targets 过滤（issue #152）：目标集合不含该客户端就跳过，
+// 并计入 skipped。**空 client_targets = 公共组 = 三个客户端都发**，老数据不受影响。
+func xraySubscriptionURIs(node Node, user *User, plan *Plan, ctx context.Context, repo Repository, client clientmatrix.Client, skipped *skipStats) ([]string, error) {
 	host := phpTrim(node.Host)
 	hostV6 := node.HostV6()
 	// issue #88：只配了 host_v6、没配 host 的节点仍然可以有 v6 入口的链接，
@@ -492,6 +504,20 @@ func xraySubscriptionURIs(node Node, user *User, plan *Plan, ctx context.Context
 		if !inboundRegionAllowed(inbound, node, plan) {
 			continue
 		}
+		// 下发客户端过滤：入站指定了目标、且不含当前格式对应的客户端 → 该客户端看不到这条。
+		// 这一步放在地址解析之前：被排除的入站不该因为「地址解析失败」再记一次跳过。
+		if !clientmatrix.Allows(inbound.ClientTargets, client) {
+			skipped.add(clientmatrix.ReasonClientTarget)
+			continue
+		}
+		// REALITY 的版本闸门（issue #152 §2.2 闸门 B）：sing-box 对内核 ≥26.9.8 的
+		// REALITY 节点基本连不上（发不出 X25519MLKEM768 key share），与其下发一条
+		// 连不上的节点，不如按「能力缺口」跳过并如实计数。
+		// 老内核（<26.9.8）三家都能连，这里不拦。
+		if v := clientmatrix.RealityVerdict(client, node.XrayVersion()); !v.Supported && inboundSecurityIsReality(inbound) {
+			skipped.add(v.Reason)
+			continue
+		}
 		// 用户全协议通用：节点上启用的每个入站都出一条链接，不按 users.protocol 过滤。
 		inboundHost := strings.TrimSpace(inbound.ClientHost)
 		if inboundHost == "" {
@@ -506,6 +532,29 @@ func xraySubscriptionURIs(node Node, user *User, plan *Plan, ctx context.Context
 	}
 	// PHP 侧 XrayDriver::getClientLinks 返回后还要过一遍 sanitizeLinks（过滤空串、去重）。
 	return sanitizeLinks(uris), nil
+}
+
+// inboundSecurityIsReality 判断入站的安全层是不是 REALITY（读 streamSettings.security）。
+//
+// 解析失败按 false 处理：一条坏配置不该被当成 REALITY 而额外跳过。
+func inboundSecurityIsReality(inbound XrayInbound) bool {
+	stream := decodeJSONAny(inbound.StreamSettings)
+	return phpString(jsonField(stream, "security")) == "reality"
+}
+
+// ClientForFormat 把订阅格式映射成客户端名（issue #152 的矩阵行）。
+//
+// 三种格式与三个客户端一一对应：base64 给 Xray 裸内核，clash 给 mihomo，singbox 给 sing-box。
+// 这个映射是全链路唯一的：入站 client_targets、订阅过滤、跳过统计都用它。
+func ClientForFormat(format Format) clientmatrix.Client {
+	switch format {
+	case FormatClash:
+		return clientmatrix.Clash
+	case FormatSingbox:
+		return clientmatrix.SingBox
+	default:
+		return clientmatrix.Xray
+	}
 }
 
 // effectiveRegion 是入站的有效地区：入站自己的归属优先，否则跟随节点。

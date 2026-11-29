@@ -42,6 +42,7 @@ CREATE TABLE user_nodes (
 CREATE TABLE nodes (
   id bigint unsigned NOT NULL AUTO_INCREMENT,
   region_id bigint unsigned DEFAULT NULL,
+		client_targets json DEFAULT NULL,
   dispatch_mode varchar(16) NOT NULL DEFAULT 'inherit',
   PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

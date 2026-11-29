@@ -6,6 +6,7 @@ package admin
 import (
 	"strings"
 
+	"controlhub-server/internal/clientmatrix"
 	"controlhub-server/internal/driver/xray"
 
 	"github.com/gin-gonic/gin"
@@ -315,6 +316,33 @@ func (d *NodeDomain) buildInboundInput(c *gin.Context, node *NodeRecord, input m
 		}
 	}
 
+	// 下发客户端（issue #152）：
+	//   - 不带字段 = 保持原值；
+	//   - 空数组   = 公共组（三家都发，清空限制）；
+	//   - 非空     = 只发给列出的客户端，且必须都在矩阵里。
+	//
+	// 这里还要校验「协议/传输 与所选客户端是否相容」：前端下拉已经按交集收窄，
+	// 但直接调 API 的调用方绕得过 —— 让非法组合落库等于把问题推到用户拉订阅时。
+	//
+	// **老数据豁免**：存量入站可能是「公共组 + xhttp」这种今天不推荐的组合
+	// （升级前根本没有客户端维度）。管理员只改备注也要能保存，所以当「协议/传输/目标
+	// 三者都没变」时跳过相容性校验 —— 不因为一次无关编辑把人挡在门外。
+	if raw, present := input["client_targets"]; present {
+		targets := clientTargetsInput(raw)
+		if !clientTargetsValid(targets) {
+			d.fail(c, "下发客户端取值非法（只认 xray / clash / singbox）", 500)
+			return XrayInboundInput{}, false
+		}
+		if !legacyComboUnchanged(existing, targets, protocol, network) {
+			if msg := checkClientCompat(targets, protocol, network); msg != "" {
+				d.fail(c, msg, 500)
+				return XrayInboundInput{}, false
+			}
+		}
+		in.ClientTargetsSet = true
+		in.ClientTargets = clientmatrix.Normalize(targets)
+	}
+
 	if v, present := input["enabled"]; present {
 		b := inputBool(v)
 		in.Enabled = &b
@@ -324,6 +352,134 @@ func (d *NodeDomain) buildInboundInput(c *gin.Context, node *NodeRecord, input m
 		in.Sort = &n
 	}
 	return in, true
+}
+
+// ---- 下发客户端（issue #152）----
+
+// legacyComboUnchanged 判断本次提交是否「原样保存一条老入站」。
+//
+// 存量入站可能是升级前就存在的「公共组 + xhttp」这类组合（那时根本没有客户端维度）。
+// 管理员改个备注、调个端口时，协议/传输/目标三者都没变 —— 这种提交必须放行，
+// 否则一次无关编辑就把人挡在门外，等于逼他改掉一个本来在跑着的配置。
+//
+// 判据刻意从严：只有「编辑已有入站」且「三项全部与库中一致」才豁免。
+// 只要动过其中任何一项，就走正常的相容性校验。
+func legacyComboUnchanged(existing *XrayInboundRecord, targets []string, protocol, network string) bool {
+	if existing == nil {
+		return false
+	}
+	if existing.Protocol != protocol {
+		return false
+	}
+	// 库里的传输层：wireguard 这类没有 streamSettings.network，按 tcp 兜底比较。
+	prevNetwork := "tcp"
+	if stream, err := parseOrderedJS(existing.StreamSettings); err == nil {
+		if v := jsonGetString(stream, "network"); v != "" {
+			prevNetwork = v
+		}
+	}
+	if prevNetwork != network {
+		return false
+	}
+	return sameTargets(existing.ClientTargets, clientmatrix.Normalize(targets))
+}
+
+// sameTargets 判断两组下发客户端是否等价（都归一化后逐项比较）。
+func sameTargets(a, b []string) bool {
+	x, y := clientmatrix.Normalize(a), clientmatrix.Normalize(b)
+	if len(x) != len(y) {
+		return false
+	}
+	for i := range x {
+		if x[i] != y[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// clientTargetsInput 把负载里的 client_targets 读成字符串列表。
+//
+// 接受两种写法：JSON 数组，或单个字符串（表单只选一个客户端时容易这么传）。
+// 非数组非字符串一律按空处理 —— 空 = 公共组，是安全侧的默认值。
+func clientTargetsInput(raw any) []string {
+	switch v := raw.(type) {
+	case nil:
+		return nil
+	case string:
+		if strings.TrimSpace(v) == "" {
+			return nil
+		}
+		return []string{v}
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	case jsArr:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+// clientTargetsValid 判断每个取值都是合法客户端名（空列表合法 = 公共组）。
+func clientTargetsValid(targets []string) bool {
+	for _, t := range targets {
+		if !clientmatrix.IsClient(t) {
+			return false
+		}
+	}
+	return true
+}
+
+// checkClientCompat 校验「协议 + 传输」是否被所选客户端共同支持，返回报错文案（空 = 通过）。
+//
+// 与前端下拉交集用同一张表（clientmatrix），所以前端能选的这里一定通过；
+// 直接调 API 传非法组合时在这里被拦下，不会落库变成用户侧的一条死节点。
+func checkClientCompat(targets []string, protocol, network string) string {
+	// HY2 的传输层是它自己的 QUIC 协议栈，不是可选的 V2Ray 传输：
+	// 三家内核全支持 HY2，这里一律放行，绝不能让「公共组」把 HY2 判成不支持。
+	if clientmatrix.IsHysteriaTransport(protocol, network) {
+		return ""
+	}
+	if len(clientmatrix.Normalize(targets)) == 0 {
+		// 公共组：三家都支持才叫公共组。xhttp 这类只有部分客户端认的传输，
+		// 公共组不该出现 —— 否则「公共」到 sing-box 用户手里就静默消失了。
+		if !clientmatrix.Supports(clientmatrix.SingBox, clientmatrix.Node{Protocol: protocol, Transport: network}).Supported {
+			return "公共组（不限客户端）只能用三家都支持的组合：" + clientmatrixUnsupportedHint(protocol, network)
+		}
+		return ""
+	}
+	for _, t := range targets {
+		c := clientmatrix.Client(strings.ToLower(strings.TrimSpace(t)))
+		if v := clientmatrix.Supports(c, clientmatrix.Node{Protocol: protocol, Transport: network}); !v.Supported {
+			return clientmatrix.ClientLabel(c) + " 不支持 " + protocol + " + " + network + " 传输"
+		}
+	}
+	return ""
+}
+
+// clientmatrixUnsupportedHint 给公共组的报错补一句「该组合只有哪些客户端支持」。
+func clientmatrixUnsupportedHint(protocol, network string) string {
+	ok := []string{}
+	for _, c := range clientmatrix.AllClients {
+		if clientmatrix.Supports(c, clientmatrix.Node{Protocol: protocol, Transport: network}).Supported {
+			ok = append(ok, clientmatrix.ClientLabel(c))
+		}
+	}
+	if len(ok) == 0 {
+		return protocol + " + " + network + " 没有任何客户端支持"
+	}
+	return protocol + " + " + network + " 只有 " + strings.Join(ok, " / ") + " 支持，请改为只发给它们"
 }
 
 // ---- hysteria 的 TLS 证书自动引用 ----

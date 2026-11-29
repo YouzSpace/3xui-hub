@@ -41,6 +41,7 @@ var region03SchemaDDL = []string{
 		status varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'offline',
 		traffic_multiplier decimal(6,2) DEFAULT NULL,
 		region_id bigint unsigned DEFAULT NULL,
+		client_targets json DEFAULT NULL,
 		dispatch_mode varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'inherit',
 		PRIMARY KEY (id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
@@ -59,6 +60,7 @@ var region03SchemaDDL = []string{
 		id bigint unsigned NOT NULL AUTO_INCREMENT,
 		node_id bigint unsigned NOT NULL,
 		region_id bigint unsigned DEFAULT NULL,
+		client_targets json DEFAULT NULL,
 		tag varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
 		remark varchar(128) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
 		protocol varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL,

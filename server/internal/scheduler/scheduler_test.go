@@ -67,6 +67,7 @@ var testSchemaDDL = []string{
 		cpu decimal(5,2) DEFAULT NULL,
 		mem decimal(5,2) DEFAULT NULL,
 		region_id bigint unsigned DEFAULT NULL,
+		client_targets json DEFAULT NULL,
 		capacity int DEFAULT NULL,
 		created_at timestamp NULL DEFAULT NULL,
 		updated_at timestamp NULL DEFAULT NULL,
