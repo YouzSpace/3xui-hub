@@ -79,14 +79,6 @@ var grid = fixtureGrid{
 // realityVersions 是版本闸门的取样点：老内核 / 门槛边界 / 新内核 / 坏输入。
 var realityVersions = []string{"", "bad", "26.7.28", "26.9.7", "26.9.8", "v26.10.1"}
 
-type supportCase struct {
-	Client     string `json:"client"`
-	Protocol   string `json:"protocol"`
-	Transport  string `json:"transport"`
-	HeaderType string `json:"headerType"`
-	Reason     string `json:"reason"`
-}
-
 // supportKey / realityKey 是 fixture 里的键格式。
 func supportKey(client, protocol, transport, header string) string {
 	return client + "|" + protocol + "|" + transport + "|" + header
