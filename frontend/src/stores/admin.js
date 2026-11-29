@@ -32,8 +32,14 @@ export const useAdminStore = defineStore('admin', () => {
       loggedIn.value = true
       return true
     } catch (e) {
-      loggedIn.value = false
-      return false
+      // 只有 401/403 才算真的没登录。超时、后端重启、网关 5xx 不能判定登出，
+      // 否则管理员刷新一次就被踢回登录页（和用户端同一个坑）。
+      const status = e && e.code
+      if (status === 401 || status === 403) {
+        loggedIn.value = false
+        return false
+      }
+      return loggedIn.value
     }
   }
 
