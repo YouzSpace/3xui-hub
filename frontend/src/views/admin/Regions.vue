@@ -59,10 +59,6 @@ const driverLabel = (t) => (t === '3xui' ? '3x-ui' : (t || '—'))
 const regionName = (id) => regions.value.find((r) => r.id === id)?.name || ''
 const capText = (v) => (v == null || v === 0 ? '不限' : v)
 
-// 分发模式（nodes.dispatch_mode）：老数据没有这个字段 = 跟随，表格里显示「跟随」。
-const DISPATCH_LABEL = { inherit: '跟随', group: '组内', full: '全量' }
-const dispatchLabel = (n) => DISPATCH_LABEL[n?.dispatch_mode] || DISPATCH_LABEL.inherit
-
 // ===== 总览 =====
 const sumBy = (key) => regions.value.reduce((acc, r) => acc + (num(r[key]) ?? 0), 0)
 const totalNodes = computed(() => num(overview.value?.node_total) ?? nodesAll.value.length)
@@ -517,46 +513,27 @@ const runBackfill = async () => {
 }
 
 // ===== 设置归属 / 容量（未归属块与地区内节点共用）=====
-// 未归属块和每个地区展开后的节点行都走这一个弹窗：改归属（含移出=全量下发）+ 改容量。
+// 未归属块和每个地区展开后的节点行都走这一个弹窗：改归属（含移出=裸机全量下发）+ 改容量。
 // 以前只有未归属块有入口，节点一旦进了地区就改不了归属 / 容量、也移不出去。
+//
+// 组级下发模型：节点**不再单独选分发模式**，下发方式由「组」决定（裸机全量 / 默认组组内跟随 /
+// 严格组按套餐勾选）。所以这里只有「所属地区 + 容量」两项。
 const assignOpen = ref(false)
 const assignNode = ref(null)
 const assignRegionId = ref(null)
-// 打开弹窗时节点本来的归属：选「跟随」= 不动归属，恢复成这个值。
-const assignOriginalRegionId = ref(null)
-const assignMode = ref('inherit')
 const assignCapacity = ref('')
 const assignSaving = ref(false)
 
 const regionOptions = computed(() => [
-  { value: null, label: '不设置（全量下发）' },
+  { value: null, label: '不设置（裸机：全量下发）' },
   ...regions.value.map((r) => ({ value: r.id, label: r.name })),
 ])
-
-// 分发模式三选：跟随 = 老机器行为（默认）；只发组内 = 归组后只发给绑定用户；全量 = 所有人都能看到。
-const dispatchOptions = [
-  { value: 'inherit', label: '跟随' },
-  { value: 'group', label: '只发组内' },
-  { value: 'full', label: '全量' },
-]
-
-// 地区下拉的禁用 / 必选跟着模式走：全量时没有地区可选（清空），跟随和全量都禁用。
-const regionSelectDisabled = computed(() => assignMode.value !== 'group')
-const regionRequired = computed(() => assignMode.value === 'group')
-
-/** 切模式时同步地区：全量清空；跟随回到节点原归属；只发组内让用户自己选。 */
-const onModeChange = () => {
-  if (assignMode.value === 'group') return
-  assignRegionId.value = assignMode.value === 'full' ? null : assignOriginalRegionId.value
-}
 
 const openAssign = (n) => {
   assignNode.value = n
   // 直接取节点自己的归属，不再拿「当前展开的地区」兜底 —— 在展开某地区时点未归属节点的
   // 设置按钮，会被错误填成那个地区，一保存就把机器划进去了。
-  assignOriginalRegionId.value = n.region_id ?? null
   assignRegionId.value = n.region_id ?? null
-  assignMode.value = n?.dispatch_mode === 'group' || n?.dispatch_mode === 'full' ? n.dispatch_mode : 'inherit'
   assignCapacity.value = n.capacity == null ? '' : String(n.capacity)
   assignOpen.value = true
 }
@@ -564,10 +541,6 @@ const openAssign = (n) => {
 const saveAssign = async () => {
   const id = assignNode.value?.id
   if (!id) return
-  if (assignMode.value === 'group' && assignRegionId.value == null) {
-    toast.error('「只发组内」需要选择地区')
-    return
-  }
   const raw = String(assignCapacity.value).trim()
   let capacity = null
   if (raw !== '') {
@@ -579,13 +552,9 @@ const saveAssign = async () => {
   }
   assignSaving.value = true
   try {
-    // 只有「只发组内」提交选中的地区；全量 = 移出地区；跟随 = 保持原归属不动。
-    let nextRegionId = assignOriginalRegionId.value
-    if (assignMode.value === 'group') nextRegionId = assignRegionId.value
-    else if (assignMode.value === 'full') nextRegionId = null
-    await adminApi.setNodeRegion(id, nextRegionId)
+    // 归属直接取表单值（null = 移出地区 = 裸机全量下发）。下发方式由组决定，不再单独提交模式。
+    await adminApi.setNodeRegion(id, assignRegionId.value)
     await adminApi.setNodeCapacity(id, capacity)
-    await adminApi.setNodeDispatchMode(id, assignMode.value)
     toast.success('已保存')
     assignOpen.value = false
     await load()
@@ -764,7 +733,6 @@ onBeforeUnmount(stopPoll)
                         <th>地址</th>
                         <th>驱动</th>
                         <th>状态</th>
-                        <th>分发</th>
                         <th>已绑 / 容量</th>
                         <th>建议容量</th>
                         <th class="rg-col-usage">使用率</th>
@@ -782,7 +750,6 @@ onBeforeUnmount(stopPoll)
                         <td>
                           <Badge :variant="statusVariant(n.status)" dot>{{ n.status || '未知' }}</Badge>
                         </td>
-                        <td>{{ dispatchLabel(n) }}</td>
                         <td class="mono">{{ n.bound_users ?? 0 }} / {{ capText(n.capacity) }}</td>
                         <td class="rg-rec" :title="recReason(n)">
                           <template v-if="suggestOf(n)">
@@ -860,7 +827,6 @@ onBeforeUnmount(stopPoll)
               <th>地址</th>
               <th>驱动</th>
               <th>状态</th>
-              <th>分发</th>
               <th>已绑 / 容量</th>
               <th>建议容量</th>
               <th class="rg-col-usage">使用率</th>
@@ -874,7 +840,6 @@ onBeforeUnmount(stopPoll)
               <td class="mono">{{ n.host || '—' }}</td>
               <td>{{ driverLabel(n.driver_type) }}</td>
               <td><Badge :variant="statusVariant(n.status)" dot>{{ n.status || '未知' }}</Badge></td>
-              <td>{{ dispatchLabel(n) }}</td>
               <td class="mono">{{ n.bound_users ?? 0 }} / {{ capText(n.capacity) }}</td>
               <td class="rg-rec" :title="recReason(n)">
                 <template v-if="suggestOf(n)">
@@ -952,25 +917,15 @@ onBeforeUnmount(stopPoll)
       </template>
     </Modal>
 
-    <!-- 设置归属 / 容量 / 分发模式 -->
+    <!-- 设置归属 / 容量 -->
     <Modal v-model="assignOpen" :title="`设置归属 · ${assignNode?.name || ''}`" width="420px">
       <div class="rg-form">
         <label class="rg-field">
-          <span>分发模式</span>
-          <Select
-            v-model="assignMode"
-            :options="dispatchOptions"
-            data-test="dispatch-select"
-            @change="onModeChange"
-          />
-        </label>
-        <label class="rg-field" :class="{ 'rg-field--required': regionRequired }">
-          <span>所属地区<template v-if="regionRequired">（必选）</template></span>
+          <span>所属地区</span>
           <Select
             v-model="assignRegionId"
             :options="regionOptions"
-            :disabled="regionSelectDisabled"
-            :placeholder="assignMode === 'full' ? '全量：不需要地区' : '不设置（全量下发）'"
+            placeholder="不设置（裸机：全量下发）"
             data-test="region-select"
           />
         </label>
@@ -981,10 +936,11 @@ onBeforeUnmount(stopPoll)
         <p class="rg-muted" data-test="capacity-hint">
           容量是比例权重：按 已绑/容量 决定分配优先级，不是先填满小容量节点。
         </p>
-        <p class="rg-muted" data-test="dispatch-hint">
-          <strong>跟随</strong>：老机器行为，沿用地区归属；
-          <strong>只发组内</strong>：归组后只发给绑定该组的用户（需选地区）；
-          <strong>全量</strong>：所有人可见。
+        <p class="rg-muted">
+          下发方式由<strong>组</strong>决定，节点不再单独选模式：
+          <strong>裸机</strong>（不设地区）所有人可见；
+          <strong>默认组</strong>组内按人头分 1 台；
+          <strong>严格组</strong>要套餐勾了才下发。
           改归属只影响这台节点以后接哪批新用户，已绑定用户的现有访问不变。
         </p>
       </div>
