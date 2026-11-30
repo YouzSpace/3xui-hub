@@ -69,6 +69,15 @@ CREATE TABLE regions (
   UNIQUE KEY regions_name_unique (name)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE xray_inbounds (
+  id bigint unsigned NOT NULL AUTO_INCREMENT,
+  node_id bigint unsigned NOT NULL,
+  region_id bigint unsigned DEFAULT NULL,
+  enabled tinyint(1) NOT NULL DEFAULT 1,
+  PRIMARY KEY (id),
+  KEY idx_node (node_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE nodes (
   id bigint unsigned NOT NULL AUTO_INCREMENT,
   name varchar(255) NOT NULL,

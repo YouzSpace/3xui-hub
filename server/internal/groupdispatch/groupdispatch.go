@@ -102,6 +102,27 @@ type NodeCtx struct {
 	// 但这台机器上挂着「他套餐勾了的严格组」的入站。此时节点必须放行，之后由
 	// InboundVisible 逐入站过滤 —— 否则那个严格组的入口永远看不到（返工说明 2.2）。
 	StrictInboundRegions []int64
+	// DefaultInboundCount 是这台机器上「有效归属不是严格组」的启用入站条数。
+	//
+	// 与 StrictInboundRegions 一起表达「端口归严格组就一律按严格组」：
+	// 机器上的端口若全被严格组占走，它对默认组用户没有任何可用入口 —— 不该再参与
+	// 默认组的均衡（不写 user_nodes）与用户注册（不注入默认用户）。
+	DefaultInboundCount int
+	// HasXrayInbounds 表示这台机器在 xray_inbounds 里有启用入站（用于区分「没有端口」
+	// 和「端口全归严格组」：前者保持老行为不排除，后者要从默认路径摘掉）。
+	HasXrayInbounds bool
+}
+
+// ServesDefaultUsers 判断这台机器对「默认组 / 裸机」用户是否还有可用入口。
+//
+// 规则：端口全部归严格组 → 默认组件（裸机/普通组）不再对它放行；机器上压根没有
+// xray 入站（例如 3x-ui 节点、或刚建还没配端口）→ 保持老行为（返回 true），
+// 否则会把正常机器从默认路径里误摘掉。
+func (n NodeCtx) ServesDefaultUsers() bool {
+	if !n.HasXrayInbounds {
+		return true
+	}
+	return n.DefaultInboundCount > 0
 }
 
 // NodeVisible 判断「按这个勾选范围，这台服务器对该用户是否可见」。
@@ -141,7 +162,10 @@ func (g *Scope) NodeVisible(n NodeCtx, userBoundToNode, userHasBindingInGroup bo
 	}
 
 	// 普通套餐：公共线路，受「本地节点」开关控制。
-	if !g.IncludePublic {
+	//
+	// 但「端口全部归严格组」的机器对默认组用户没有任何可用入口 → 不参与默认路径
+	//（既不注入、也不被分配绑定），一律按严格组处理。
+	if !g.IncludePublic || !n.ServesDefaultUsers() {
 		return false
 	}
 	if n.ExplicitFull || n.RegionID == nil {
@@ -225,10 +249,16 @@ func LoadNodeCtx(ctx context.Context, db *sql.DB, nodeID int64, regionID *int64,
 			return n, err
 		}
 		n.InboundIDs = append(n.InboundIDs, id)
-		if region.Valid && strict && !seen[region.Int64] {
-			seen[region.Int64] = true
-			n.StrictInboundRegions = append(n.StrictInboundRegions, region.Int64)
+		n.HasXrayInbounds = true
+		if region.Valid && strict {
+			if !seen[region.Int64] {
+				seen[region.Int64] = true
+				n.StrictInboundRegions = append(n.StrictInboundRegions, region.Int64)
+			}
+			continue // 归严格组的端口不参与默认组
 		}
+		// 有效归属不是严格组（含跟随节点）→ 它服务默认组用户。
+		n.DefaultInboundCount++
 	}
 	return n, rows.Err()
 }
@@ -388,8 +418,14 @@ func NodeVisibilityFilter(scope *Scope, strictRegions map[int64]bool, userID int
 	// ② 公共线路：只有「普通套餐 + 含本地节点」时才进谓词
 	//
 	// 隔离套餐（AnyGrants）绝不加公共线路；严格组的可见性**不受** include_local 影响。
+	// 「端口全部归严格组」的机器也从公共线路摘掉（它没有可用入口给默认组用户）。
 	if !scope.AnyGrants && scope.IncludePublic {
-		clauses = append(clauses, "n.dispatch_mode = 'full'", "n.region_id IS NULL")
+		serves := `(NOT EXISTS (SELECT 1 FROM xray_inbounds xi0 WHERE xi0.node_id = n.id AND xi0.enabled = 1)
+			OR EXISTS (SELECT 1 FROM xray_inbounds xi1
+			           LEFT JOIN regions r1 ON r1.id = xi1.region_id
+			           WHERE xi1.node_id = n.id AND xi1.enabled = 1
+			             AND (xi1.region_id IS NULL OR COALESCE(r1.strict, 0) = 0)))`
+		clauses = append(clauses, "n.dispatch_mode = 'full' AND "+serves, "n.region_id IS NULL AND "+serves)
 
 		defaultRegionIDs := make([]int64, 0, len(strictRegions))
 		for id, strict := range strictRegions {
@@ -400,7 +436,8 @@ func NodeVisibilityFilter(scope *Scope, strictRegions map[int64]bool, userID int
 		if len(defaultRegionIDs) > 0 {
 			ph, a := idPlaceholders(defaultRegionIDs)
 			// 组内跟随：本组还没绑过 → 全组可见；绑过 → 只可见绑定的那台。
-			clauses = append(clauses, "(n.region_id IN "+ph+
+			// 端口全被严格组占走的机器对默认组用户没有入口 → 从默认组路径摘掉。
+			clauses = append(clauses, "(n.region_id IN "+ph+" AND "+serves+
 				" AND (NOT EXISTS (SELECT 1 FROM user_nodes un0 JOIN nodes n0 ON n0.id = un0.node_id WHERE un0.user_id = ? AND n0.region_id = n.region_id)"+
 				"      OR EXISTS (SELECT 1 FROM user_nodes un WHERE un.user_id = ? AND un.node_id = n.id)))")
 			args = append(args, a...)

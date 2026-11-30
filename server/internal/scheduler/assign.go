@@ -185,6 +185,13 @@ func (s *Scheduler) candidates(ctx context.Context, regionID int64) ([]candidate
 		FROM nodes n
 		LEFT JOIN user_nodes un ON un.node_id = n.id
 		WHERE n.enabled = 1 AND n.status = 'online' AND n.region_id = ?
+		  -- 端口全部归严格组的机器不参与均衡（它没有入口给默认组用户，
+		  -- 分给他只会写一条用不上的绑定、白占容量）。
+		  AND (NOT EXISTS (SELECT 1 FROM xray_inbounds xi0 WHERE xi0.node_id = n.id AND xi0.enabled = 1)
+		       OR EXISTS (SELECT 1 FROM xray_inbounds xi1
+		                  LEFT JOIN regions r1 ON r1.id = xi1.region_id
+		                  WHERE xi1.node_id = n.id AND xi1.enabled = 1
+		                    AND (xi1.region_id IS NULL OR COALESCE(r1.strict, 0) = 0)))
 		GROUP BY n.id, n.capacity
 		ORDER BY n.id`, regionID)
 	if err != nil {
