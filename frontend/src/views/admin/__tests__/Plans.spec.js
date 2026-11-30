@@ -200,4 +200,102 @@ describe('Plans.vue — 保存时的 region_ids', () => {
     expect(payload.region_ids).toBeNull()
   })
 })
+
+/**
+ * 套餐 × 「隔离组（严格组）」（组级下发模型，plans.plan_grants）。
+ *
+ * 守三件事：
+ *  1. 只有 strict=1 的地区出现在这个区块；默认组自动可用、不在这里勾；
+ *  2. 勾整组 → plan_grants.regions 带该组 id；展开后可再勾单台 → plan_grants.nodes；
+ *  3. 一个都不勾 → plan_grants:null（不是空对象），与「只拿裸机 + 默认组」等价。
+ */
+describe('Plans.vue — 隔离组勾选（plan_grants）', () => {
+  const STRICT_REGIONS = [
+    { id: 1, name: '香港', strict: 0 },
+    { id: 11, name: '美国精品', strict: 1 },
+  ]
+  const NODES_11 = [
+    { id: 37, name: 'US2' },
+    { id: 45, name: 'US01' },
+  ]
+
+  beforeEach(() => {
+    adminApi.listRegions = vi.fn(() => Promise.resolve({ regions: STRICT_REGIONS }))
+    adminApi.listRegionNodes = vi.fn(() => Promise.resolve({ nodes: NODES_11 }))
+  })
+
+  const grantsRegionBox = (id) => document.querySelector(`[data-test="grant-region-${id}"]`)
+  const grantsNodeBox = (id) => document.querySelector(`[data-test="grant-node-${id}"]`)
+
+  it('只列严格组，默认组不出现', async () => {
+    const wrapper = await mountPage()
+    const createBtn = wrapper.findAll('.pl-head button').find((b) => b.text().includes('新建套餐'))
+    await createBtn.trigger('click')
+    await flushPromises()
+
+    expect(grantsRegionBox(11)).toBeTruthy()
+    expect(grantsRegionBox(1)).toBeFalsy() // 香港是默认组，不参与套餐勾选
+  })
+
+  it('勾整组 → plan_grants.regions 带该组，nodes 为空', async () => {
+    const wrapper = await mountPage()
+    const createBtn = wrapper.findAll('.pl-head button').find((b) => b.text().includes('新建套餐'))
+    await createBtn.trigger('click')
+    await flushPromises()
+
+    grantsRegionBox(11).click()
+    await flushPromises()
+    await clickFooterButton('保存')
+
+    const payload = adminApi.createPlan.mock.calls[0][0]
+    expect(payload.plan_grants).toEqual({ regions: [11], nodes: [] })
+  })
+
+  it('展开后勾单台 → plan_grants.nodes 带该机器', async () => {
+    const wrapper = await mountPage()
+    const createBtn = wrapper.findAll('.pl-head button').find((b) => b.text().includes('新建套餐'))
+    await createBtn.trigger('click')
+    await flushPromises()
+
+    grantsRegionBox(11).click()
+    await flushPromises()
+    grantsNodeBox(45).click()
+    await flushPromises()
+    await clickFooterButton('保存')
+
+    const payload = adminApi.createPlan.mock.calls[0][0]
+    expect(payload.plan_grants).toEqual({ regions: [11], nodes: [45] })
+  })
+
+  it('取消整组时连带清掉该组的单台勾选', async () => {
+    const wrapper = await mountPage()
+    const createBtn = wrapper.findAll('.pl-head button').find((b) => b.text().includes('新建套餐'))
+    await createBtn.trigger('click')
+    await flushPromises()
+
+    grantsRegionBox(11).click()
+    await flushPromises()
+    grantsNodeBox(45).click()
+    await flushPromises()
+    // 取消整组
+    grantsRegionBox(11).click()
+    await flushPromises()
+    await clickFooterButton('保存')
+
+    const payload = adminApi.createPlan.mock.calls[0][0]
+    // 整组和单台都没了 → 回落成 null
+    expect(payload.plan_grants).toBeNull()
+  })
+
+  it('一个都不勾 → plan_grants:null', async () => {
+    const wrapper = await mountPage()
+    const createBtn = wrapper.findAll('.pl-head button').find((b) => b.text().includes('新建套餐'))
+    await createBtn.trigger('click')
+    await flushPromises()
+    await clickFooterButton('保存')
+
+    const payload = adminApi.createPlan.mock.calls[0][0]
+    expect(payload.plan_grants).toBeNull()
+  })
+})
 
