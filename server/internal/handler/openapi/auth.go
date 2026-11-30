@@ -96,7 +96,7 @@ func (s *Service) decryptSecret(client *Client) (string, error) {
 }
 
 // loadClient 取对接方并做基础校验（存在 / 启用 / IP）。
-func (s *Service) loadClient(ctx context.Context, key, ip string) (*Client, error) {
+func (s *Service) loadClient(ctx context.Context, key, ip, platform string) (*Client, error) {
 	client, err := s.store.FindByKey(ctx, key)
 	if err != nil {
 		return nil, ErrAuthInvalid
@@ -106,6 +106,11 @@ func (s *Service) loadClient(ctx context.Context, key, ip string) (*Client, erro
 	}
 	if !client.IPAllowed(ip) {
 		return nil, ErrAuthIP
+	}
+	// 密钥分平台：通用 OpenAPI 的 key 不能拿去调独角兽接口（反之亦然）。
+	// 这里故意和「密钥不存在」返回同一个错误，避免暴露「这个 key 属于哪个平台」。
+	if platform != "" && client.Platform != platform {
+		return nil, ErrAuthInvalid
 	}
 	return client, nil
 }
@@ -151,7 +156,7 @@ func (s *Service) allow(client *Client) bool {
 // ---- 通用 OpenAPI：Bearer ----
 
 // BearerAuth 通用 API 的认证中间件。
-func (s *Service) BearerAuth() gin.HandlerFunc {
+func (s *Service) BearerAuth(platform string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		raw := strings.TrimSpace(c.GetHeader("Authorization"))
 		token := ""
@@ -163,7 +168,7 @@ func (s *Service) BearerAuth() gin.HandlerFunc {
 			return
 		}
 
-		client, err := s.loadClient(c.Request.Context(), token, c.ClientIP())
+		client, err := s.loadClient(c.Request.Context(), token, c.ClientIP(), platform)
 		if err != nil {
 			s.abortAuth(c, err)
 			return
@@ -185,7 +190,7 @@ func (s *Service) BearerAuth() gin.HandlerFunc {
 //
 // 签名串："{method}\n{path}\n{timestamp}\n{md5(body)}"
 // 其中 path 只取 URL 的路径部分，**不含 query**（对方实现就是这么截的）。
-func (s *Service) HMACAuth() gin.HandlerFunc {
+func (s *Service) HMACAuth(platform string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		key := strings.TrimSpace(c.GetHeader(headerDujiaoKey))
 		tsRaw := strings.TrimSpace(c.GetHeader(headerDujiaoTimestamp))
@@ -207,7 +212,7 @@ func (s *Service) HMACAuth() gin.HandlerFunc {
 			return
 		}
 
-		client, err := s.loadClient(c.Request.Context(), key, c.ClientIP())
+		client, err := s.loadClient(c.Request.Context(), key, c.ClientIP(), platform)
 		if err != nil {
 			s.abortAuth(c, err)
 			return
