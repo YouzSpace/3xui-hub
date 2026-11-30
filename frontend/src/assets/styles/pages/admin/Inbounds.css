@@ -2,17 +2,185 @@
    表格视图直接复用 InboundTable.vue 的 XrayInbounds.css，这里只放卡片/列表视图与工具栏。
    颜色、间距一律走 token，与后台其它页面一致。 */
 
+/* ── 与服务器页共用的页面级类 ──
+   这几个类原来只在模板里写着、从来没有定义（统计 chip / 批量计数 / 分组标题
+   一直是裸文本），补在这里，两边观感才对得上。 */
+
+/* ===== 以下整段照抄服务器页（Nodes.css），节点页不再另起一套尺寸 ===== */
+.an-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--space-4);
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+.an-head-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.an-search {
+  width: 180px;
+}
+.an-filter {
+  width: 112px;
+}
+.an-viewswitch {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  margin-left: auto;
+}
+.an-vbtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out), box-shadow var(--duration-fast) var(--ease-out);
+}
+.an-vbtn.active {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-weight: var(--font-medium);
+  box-shadow: 0 1px 2px hsl(240 5.9% 10% / 0.08);
+}
+.an-vbtn:not(.active):hover {
+  color: var(--text-primary);
+}
+.an-vbtn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* 移动端：照抄服务器页（标题一行、工具栏两列网格、下拉占满、按钮整行 42px） */
+@media (max-width: 767px) {
+  .an-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-2);
+  }
+  .an-head :deep(.ch-page-title) {
+    font-size: var(--text-lg);
+  }
+  .an-head-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    width: 100%;
+  }
+  .an-search,
+  .an-filter {
+    width: 100%;
+  }
+  .an-head-actions > :deep(.an-search) {
+    grid-column: 1 / -1;
+  }
+  .an-head-actions > :deep(button.ch-btn) {
+    grid-column: 1 / -1;
+    min-height: 42px;
+    /* 按钮是 inline-flex，光给 grid-column 不会被拉满，得显式给宽度 */
+    width: 100%;
+  }
+  .an-viewswitch {
+    grid-column: 1 / -1;
+    margin-left: 0;
+  }
+  .an-vbtn {
+    flex: 1;
+    justify-content: center;
+    min-height: 32px;
+  }
+  .an-search input,
+  .an-search .ch-input {
+    font-size: 16px;
+    min-height: 40px;
+  }
+  .ib-card {
+    padding: 12px;
+  }
+}
+
+/* 状态计数：浅灰胶囊 + 数字加粗；数量为 0 时整体弱化 */
+.an-summary-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-full);
+  background: var(--bg-elevated);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+.an-summary-chip strong {
+  color: var(--text-primary);
+  font-weight: var(--font-medium);
+  font-variant-numeric: tabular-nums;
+}
+.an-summary-chip--zero {
+  opacity: 0.55;
+}
+
+/* 批量选择：已选数量 + 清空按钮 */
+.an-bulk-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+.an-bulk-clear {
+  padding: 0 2px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+.an-bulk-clear:hover {
+  color: var(--text-primary);
+}
+
+/* 卡片按服务器分组时的组标题 */
+.an-group-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+.an-group-name {
+  font-size: var(--text-sm);
+  font-weight: var(--font-medium);
+  color: var(--text-primary);
+}
+.an-group-count {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
 .ib-page {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
 }
 
-.ib-head-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
+/* 和服务器页同一个排法：搜索 / 筛选 / 按钮 / 视图全在这一个 flex 容器里。
+   不能给 flex:1 —— basis:0 会让换行后的容器被压成内容最小宽度，
+   六个筛选项就折成三行；服务器页靠内容自然撑开，这里也照做。 */
 
 /* 单台服务器加载失败等「部分成功」提示：是提醒不是错误，用 warning 色 */
 .ib-warn {
@@ -24,78 +192,14 @@
   font-size: var(--text-xs);
 }
 
-/* ── 工具栏 ── */
-.ib-toolbar-card {
-  padding: var(--space-3);
-}
-.ib-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
-.ib-search {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 220px;
-  flex: 1 1 220px;
-  color: var(--text-muted);
-}
-.ib-search :deep(.ch-input) {
-  flex: 1;
-  min-width: 0;
-}
-.ib-filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
-/* 下拉统一一个宽度：六个筛选项排成一行时不至于长短参差 */
-.ib-filters :deep(.ib-filter) {
-  width: 150px;
-}
-/* 视图切换：分段控件，和服务器页同一套观感 */
-.ib-viewswitch {
-  display: inline-flex;
-  gap: 2px;
-  padding: 3px;
-  border-radius: 10px;
-  background: var(--bg-elevated);
-  margin-left: auto;
-}
-.ib-vbtn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  padding: 5px 10px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: var(--text-xs);
-  cursor: pointer;
-  transition: background-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out), box-shadow var(--duration-fast) var(--ease-out);
-}
-.ib-vbtn.active {
-  background: var(--bg-surface);
-  color: var(--text-primary);
-  font-weight: var(--font-medium);
-  box-shadow: 0 1px 2px hsl(240 5.9% 10% / 0.08);
-}
-.ib-vbtn:not(.active):hover {
-  color: var(--text-primary);
-}
+/* 搜索框和服务器页一样是固定宽度、不参与拉伸：
+   之前 flex:1 会把它拉满一整行，把筛选挤到下一行，工具栏凭空多出一层。 */
 
 .ib-statusbar {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-1);
-  margin-top: var(--space-2);
-  padding-top: var(--space-2);
-  border-top: 1px solid var(--border-subtle);
+  align-items: center;
+  gap: var(--space-2);
 }
 
 /* ── 批量操作条 ── */
@@ -131,23 +235,32 @@
 }
 .ib-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-3);
+}
+@media (max-width: 1279px) {
+  .ib-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 767px) {
+  .ib-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .ib-card {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  padding: var(--space-3);
+  padding: 14px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-xl);
   background: var(--bg-surface);
-  box-shadow: var(--shadow-sm);
   transition: border-color var(--duration-fast) var(--ease-out), box-shadow var(--duration-fast) var(--ease-out);
 }
 .ib-card:hover {
   border-color: var(--border-strong);
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--shadow-sm);
 }
 .ib-card--selected {
   border-color: var(--accent);
@@ -410,57 +523,16 @@
    注：卡片内部元素由挂了本文件的卡片组件命中；列表行 / 表格在子组件里，
    这里的规则要用 :deep() 才够得着，否则写了不生效。 */
 @media (max-width: 767px) {
-  /* 页头：描述字号降到 12px、行高 1.5，给下面的工具栏留空间 */
-  .an-head .ch-desc {
-    font-size: 12px;
-    line-height: 1.5;
-  }
-  /* 「刷新 / 新建入站」移动端只留图标（title 保留悬停/无障碍提示），触控不小于 36px */
-  .ib-btn-label {
-    display: none;
-  }
-  .ib-head-actions .ch-btn {
+  .an-head-actions .ch-btn {
     min-width: 36px;
     min-height: 36px;
     justify-content: center;
   }
 
-  /* 工具栏竖排：搜索独占一行，筛选两列网格，视图切换靠右一行 */
-  .ib-toolbar {
-    flex-direction: column;
-    align-items: stretch;
-  }
-  .ib-search {
-    flex: none;
-    width: 100%;
-    min-width: 0;
-  }
-  .ib-filters {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 10px;
-  }
-  .ib-filters :deep(.ib-filter) {
-    width: 100%;
-  }
-  /* 「清除筛选」独占一行、左对齐，和筛选下拉分开 */
-  .ib-filters > .ch-btn {
+        /* 「清除筛选」独占一行、左对齐，和筛选下拉分开 */
+  .an-head-actions > .ch-btn {
     grid-column: 1 / -1;
     justify-self: start;
-  }
-  .ib-viewswitch {
-    margin-left: 0;
-    align-self: flex-end;
-  }
-  /* 视图切换只留图标，触控不小于 32px */
-  .ib-vbtn {
-    min-width: 32px;
-    min-height: 32px;
-    padding: 6px;
-    justify-content: center;
-  }
-  .ib-vbtn-text {
-    display: none;
   }
 
   /* 状态计数：横向滚动代替换行挤压；滚动条藏掉不占高度 */
@@ -508,26 +580,6 @@
     min-width: 720px;
   }
 
-  /* 列表：保持单列，行高收到 40px（上边距/下边距各 4px + 32px 行内容） */
-  :deep(.ib-listrow) {
-    min-height: 40px;
-    padding-top: 4px;
-    padding-bottom: 4px;
-  }
-  .ib-listtarget {
-    display: none;
-  }
-  .ib-listname {
-    max-width: none;
-    flex: 1;
-  }
-}
-
-/* 小屏（≤480px）：两列筛选也挤，退成单列 */
-@media (max-width: 480px) {
-  .ib-filters {
-    grid-template-columns: 1fr;
-  }
 }
 
 /* ── 移动端打磨 ─────────────────────────────────────────────
@@ -541,13 +593,4 @@
   .ib-card:hover {
     box-shadow: none;
   }
-  .ib-search input,
-  .ib-search .ch-input {
-    font-size: 16px;
-    min-height: 40px;
   }
-  .ib-vbtn {
-    min-height: 32px;
-    padding: 5px 8px;
-  }
-}
