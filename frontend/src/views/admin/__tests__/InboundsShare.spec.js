@@ -16,6 +16,11 @@ const { adminApi, toast } = vi.hoisted(() => ({
 
 vi.mock('@/api/admin', () => ({ adminApi }))
 vi.mock('@/components/ui/Toast.vue', () => ({ useToast: () => toast }))
+// 页码来自路由 query（全部服务器模式走后端分页）；本用例只挂单台模式，空 query 即可。
+vi.mock('vue-router', () => ({
+  useRoute: () => ({ query: {} }),
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+}))
 
 import Inbounds from '@/views/admin/Inbounds.vue'
 
@@ -48,7 +53,9 @@ beforeEach(() => {
   adminApi.listXrayInbounds = vi.fn(() => Promise.resolve({ inbounds: NODE1.map((x) => ({ ...x })), hop_supported: true }))
   adminApi.listXrayOutbounds = vi.fn(() => Promise.resolve({ outbounds: [] }))
   adminApi.listXrayCertificates = vi.fn(() => Promise.resolve({ certificates: [] }))
-  adminApi.listRegions = vi.fn(() => Promise.resolve({ regions: [] }))
+  adminApi.listRegions = vi.fn(() =>
+    Promise.resolve({ regions: [{ id: 1, name: '香港' }, { id: 2, name: '日本' }] }),
+  )
   adminApi.listXrayCertificatesPem = vi.fn(() => Promise.resolve({}))
 })
 

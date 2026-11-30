@@ -9,16 +9,23 @@
  *   - 五维筛选：服务器 / 地区 / 协议 / 是否中转 / 运行状态
  *   - 排序：默认 / 名称 / 端口；搜索：名称（tag / 备注）/ 端口
  *   - 批量：全选、启用、停用、删除（启停是逐条改 enabled 的循环，后端没有批量启停接口）
+ *   - 「全部服务器」走后端扁平分页（issue #160）：GET /xray-inbounds?page=&per_page=50，
+ *     不再对每台节点并发拉入站 + 出站；单台模式仍是原来的懒加载 + 缓存。
+ *   - 全部服务器模式下筛选也下推后端（q / protocol / status / region），页码与筛选同步到
+ *     URL：只在当前页过滤会把其它页的命中藏起来，等于功能退化（issue #160 后续）。
+ *     单台模式仍是前端过滤（该节点已全量在内存里，不需要再请求）。
  *
  * client_targets（PR #159）的分组口径在 composables/inboundGroups.js，表格视图直接
  * 复用 InboundTable.vue 的「按客户端 / 全部入站」两种模式 —— 分桶、表单联动、校验都不重写。
  */
 import { ref, computed, watch, provide, onMounted } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import Card from '@/components/ui/Card.vue'
 import Button from '@/components/ui/Button.vue'
 import Icon from '@/components/ui/Icon.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import Input from '@/components/ui/Input.vue'
+import Pagination from '@/components/ui/Pagination.vue'
 import Select from '@/components/ui/Select.vue'
 import { adminApi } from '@/api/admin'
 import { useToast } from '@/components/ui/Toast.vue'
@@ -75,44 +82,95 @@ const serverFilter = ref('all')
 const firstNodeId = ref(null)
 // 首屏加载中：屏蔽 serverFilter 的 watch（避免与 fetchInitial 自己那次 apply 重复）
 let initializing = false
+// 地区下拉：全部模式下 value 是地区名（与后端 region 参数同名口径），单台模式也存名称
 const regionFilter = ref('all')
 const protocolFilter = ref('all')
 const statusFilter = ref('all') // all / running / issue / disabled
 
-/* ── 数据：按需加载（默认只拉第一台 xray 服务器） ────────────────
- *
- * 历史实现是「打开页面就把所有服务器的入站 + 出站全拉一遍」（7 台 = 15 个请求），
- * 机器一多首屏就卡住。现在改成：
- *   1. 先只拉服务器列表（1 个请求）
- *   2. 默认选中第一台 xray 服务器，只拉这一台的入站/出站
- *   3. 下拉切到别的服务器时才懒加载那一台；切到「全部服务器」才拉剩下的所有台
- * 每台的结果缓存在 nodeCache 里，来回切不再重复请求。
- */
+/* ── 数据：按需加载（单台懒加载 + 全部走后端分页，issue #160） ── */
+const route = useRoute()
+const router = useRouter()
 
 const nodes = ref([])
 const loading = ref(true)
 const loadError = ref('')
-// 跨服务器聚合后的入站行：每条补上 __nodeId / __nodeName / __nodeOnline / __regionName
+
+// 全部模式：GET /xray-inbounds?page=&per_page=50，按 node_id, sort, id 扁平分页，
+// 每行自带 node_id / node_name / node_online / relayed；页码走路由 ?page=。
+const PAGE_SIZE = 50
+const page = computed(() => {
+  const p = parseInt(route.query.page, 10)
+  return Number.isFinite(p) && p >= 1 ? p : 1
+})
+const pagination = ref({ current_page: 1, last_page: 1, total: 0, per_page: PAGE_SIZE })
+const hasNextPage = computed(() => pagination.value.current_page < Math.max(1, pagination.value.last_page))
+
+/**
+ * 筛选下推（仅「全部服务器」模式）：任何筛选变化都回到第 1 页，并把筛选值带给端点。
+ *
+ * 之前只在当前页的 50 行上过滤 —— 搜「hy2」看不到其它页的命中，是功能退化。
+ * 单台模式仍在内存里过滤（该节点已全量加载，不需要再请求）。
+ */
+const activeFilters = () => ({
+  q: search.value.trim(),
+  protocol: protocolFilter.value !== 'all' ? protocolFilter.value : '',
+  status: statusFilter.value !== 'all' ? statusFilter.value : '',
+  region: regionFilter.value !== 'all' ? regionFilter.value : '',
+})
+
+/** 实际发给后端的筛选参数：空值不传（不传 = 不筛选，与旧请求完全一致）。 */
+const activeFilterParams = () => {
+  const params = {}
+  for (const [key, value] of Object.entries(activeFilters())) if (value) params[key] = value
+  return params
+}
+
+/** 把当前筛选写进 query（空值删掉，地址栏不留 ?q=&protocol=）。 */
+const filtersInQuery = (base) => {
+  const query = { ...base }
+  for (const [key, value] of Object.entries(activeFilters())) {
+    if (value) query[key] = value
+    else delete query[key]
+  }
+  return query
+}
+
+// 筛选变化后强制从第 1 页取（路由 replace 是异步的，不等它回写再算 page）。
+let pendingPage = null
+// 首屏回填 / 重置筛选时屏蔽自动重拉（这两条路径会自己调 apply）。
+let skipAutoApply = false
+// 搜索框防抖；下拉切换立即生效。
+let searchTimer = null
+
+const goToPage = (next) => {
+  const target = Math.max(1, next)
+  if (target !== page.value) router.push({ query: { ...route.query, page: String(target) } })
+}
+const prevPage = () => goToPage(page.value - 1)
+const nextPage = () => goToPage(page.value + 1)
+
+/** 'all' = 全部服务器（只渲染后端分页的一页）；'node' = 单台（渲染该节点缓存的全部）。 */
+const mode = ref('node')
+
+/** 一条后端分页行 → 视图行（字段口径与单台聚合时完全一致，视图组件不用改）。 */
+const rowOfPageItem = (ib) => ({
+  ...ib,
+  __nodeId: ib.node_id,
+  __nodeName: ib.node_name || '',
+  __nodeOnline: !!ib.node_online,
+  __regionName: ib.region_name || '',
+  __relayed: !!ib.relayed,
+})
+
 const rows = ref([])
 // 同一节点上端口跳跃能力（agent ≥ 1.0.7）与当前节点正在跳的条目
 const hopSupportedByNode = ref({})
 const hopMinAgentVersion = ref('1.0.7')
-// 「是否中转」来自出站：某个节点的某个入站被别的节点当日中转目标时，记在目标入站上
-const relayTargets = ref(new Set()) // `${nodeId}:${inboundId}`
 
 // nodeCache: nodeId -> { node, inbounds, outbounds, hopSupported, hopMinAgentVersion } | { error }
 const nodeCache = ref({})
-// 同一台的并发请求合并成一个 promise（切来切去 / 全量并发都不会重复打接口）
-const nodeInFlight = new Map()
-
+const nodeInFlight = new Map() // 同一台的并发请求合并成一个 promise
 const isXrayNode = (n) => n?.driver_type === 'xray'
-
-/** 把「是否被当中转落地」写到行上（视图组件直接读 ib.__relayed）。 */
-const applyRelayFlags = () => {
-  for (const ib of rows.value) {
-    ib.__relayed = relayTargets.value.has(`${ib.__nodeId}:${ib.id}`)
-  }
-}
 
 /** 拉一台服务器的入站 + 出站（带缓存 + 并发去重；失败降级成 error 条目，不拖垮整页）。 */
 const fetchNode = (n) => {
@@ -146,41 +204,35 @@ const fetchNode = (n) => {
   return p
 }
 
-/** 把 entries 合并进 rows（hop 能力 / 中转落地 / 勾选清理 / 失败汇总都只在这里做一次）。 */
+/** 把单台 entries 合并进 rows（hop 能力 / 中转落地 / 勾选清理 / 失败汇总都只在这里做一次）。 */
 const buildRows = (entries) => {
   const out = []
   const hopMap = { ...hopSupportedByNode.value }
-  const targets = new Set()
   const failed = []
   for (const r of entries) {
     if (!r) continue
     hopMap[r.node.id] = r.hopSupported !== false
     if (r.hopMinAgentVersion) hopMinAgentVersion.value = r.hopMinAgentVersion
-    // 中转落地：出站里带 relay_target_* 的 (目标节点, 目标入站) 就是被中转的入站
-    for (const ob of r.outbounds || []) {
-      if (ob.relay_target_node_id != null && ob.relay_target_inbound_id != null) {
-        targets.add(`${ob.relay_target_node_id}:${ob.relay_target_inbound_id}`)
-      }
-    }
-    if (r.error) {
-      failed.push(r.node.name)
-      continue
-    }
+    if (r.error) { failed.push(r.node.name); continue }
     for (const ib of r.inbounds || []) {
+      // 单台模式的「是否被中转」也从该节点的出站里认（relay_target_*）；
+      // 全部模式则由后端一并算出（见 rowOfPageItem）。
+      const relayed = (r.outbounds || []).some(
+        (ob) => ob.relay_target_node_id === r.node.id && ob.relay_target_inbound_id === ib.id,
+      )
       out.push({
         ...ib,
         __nodeId: r.node.id,
         __nodeName: r.node.name,
         __nodeOnline: r.node.status === 'online',
         __regionName: ib.region_name || '',
+        __relayed: relayed,
       })
     }
   }
   hopSupportedByNode.value = hopMap
-  relayTargets.value = targets
   rows.value = out
-  applyRelayFlags()
-  // 勾选里已经不在的入站（被别处删掉 / 切走了别的服务器）要清出去
+  // 勾选里已经不在当前行集合的入站（被别处删掉 / 翻页 / 切走服务器）要清出去。
   const alive = new Set(out.map((ib) => `${ib.__nodeId}:${ib.id}`))
   selectedKeys.value = selectedKeys.value.filter((k) => alive.has(k))
   if (failed.length) {
@@ -188,21 +240,85 @@ const buildRows = (entries) => {
   }
 }
 
-// 请求序号：快速切服务器时，先发起的慢请求可能后返回；它若照常写 rows，
-// 就会把新服务器的数据覆盖成旧服务器的，再被 filtered 按 serverFilter 二次过滤成空列表。
-// 因此只有「最后一次 apply」的结果可以落地，过期的整批丢弃（不写 rows / 不碰 loading）。
+// 请求序号：快速切服务器 / 翻页时，先发起的慢请求可能后返回；它若照常写 rows，
+// 就会把新数据覆盖成旧的。因此只有「最后一次 apply」的结果可以落地，过期的整批丢弃。
 let applySeq = 0
 
 /**
- * 唯一的加载入口：按给定节点集合拉数据并渲染。
- * 首屏 / 切服务器 / 切「全部」/ 编辑后重载 全部走这一个函数，不做第二套逻辑。
- * ids 为空表示「不加载任何节点」（例如没有 xray 服务器）。
+ * 「全部服务器」模式：拉一页后端扁平列表并渲染（失败降级成空页 + 错误提示）。
+ *
+ * 筛选随请求一起下推（q / protocol / status / region）。调用方在筛选变化时已经清空
+ * rows（避免旧结果闪一下）；这里返回后若请求已过期就整批丢弃，绝不写回旧数据。
  */
-const apply = async (ids) => {
+const loadAllPage = async (seq, requestedPage, filters) => {
+  let items
+  try {
+    const res = await adminApi.listAllXrayInbounds({
+      page: requestedPage,
+      per_page: PAGE_SIZE,
+      ...filters,
+    })
+    if (seq !== applySeq) return
+    items = Array.isArray(res) ? res : []
+    const meta = res?.pagination || {}
+    pagination.value = {
+      current_page: meta.current_page ?? requestedPage,
+      last_page: meta.last_page ?? 1,
+      total: meta.total ?? items.length,
+      per_page: meta.per_page ?? PAGE_SIZE,
+    }
+    // 后端把越界页码夹回有效页：地址栏跟着校正（如 ?page=999 → 最后一页）。
+    if (pagination.value.current_page !== page.value) {
+      pinnedPage = null // 校正路由本身是写操作，不算翻页请求
+      router.replace({ query: { ...route.query, page: String(pagination.value.current_page) } })
+    }
+  } catch (e) {
+    if (seq !== applySeq) return
+    loadError.value = e.message || '加载失败'
+    pagination.value = { current_page: requestedPage, last_page: 1, total: 0, per_page: PAGE_SIZE }
+    rows.value = []
+    pinnedPage = null // 失败不锁页：用户在地址栏改页码时照常重试
+    return
+  }
+  const out = items.map(rowOfPageItem)
+  // 后端已按筛选过滤，这里不再二次过滤 —— 同一份 WHERE 同时算 total 与当页行。
+  rows.value = out
+  // 翻页后上一页的勾选不在当前行集合里，清出去（与单台模式同一口径）。
+  const alive = new Set(out.map((ib) => `${ib.__nodeId}:${ib.id}`))
+  selectedKeys.value = selectedKeys.value.filter((k) => alive.has(k))
+  pinnedPage = null
+}
+
+/** 翻页请求已锁定的页码（见 loadAllPage 的页码一致性）：同一页的 page watch 不再重复请求。 */
+let pinnedPage = null
+
+/**
+ * 唯一的加载入口：单台懒加载聚合 / 全部走后端分页；ids 为空 = 不加载任何节点。
+ *
+ * keepRows = true 时保留旧行（翻页用：同一筛选换一页，不必先清空）；
+ * 筛选变化时必须清空（否则旧页结果会闪一下）。
+ */
+const apply = async (ids, { keepRows = false } = {}) => {
   const seq = ++applySeq
   loading.value = true
   loadError.value = ''
   try {
+    if (serverFilter.value === 'all') {
+      mode.value = 'all'
+      // 筛选变化后强制第 1 页（路由 replace 是异步的，不能等它回写再取）。
+      const requestedPage = pendingPage ?? page.value
+      pendingPage = null
+      if (!keepRows) {
+        rows.value = []
+        pagination.value = { current_page: requestedPage, last_page: 1, total: 0, per_page: PAGE_SIZE }
+        // 筛选变化：page watch 若因路由回写再触发，对这一页的加载是多余的。
+        pinnedPage = requestedPage
+      }
+      await loadAllPage(seq, requestedPage, activeFilterParams())
+      return
+    }
+    mode.value = 'node'
+    pagination.value = { current_page: 1, last_page: 1, total: 0, per_page: PAGE_SIZE }
     const list = ids.map((id) => nodes.value.find((x) => x.id === id)).filter(Boolean)
     if (!list.length) {
       if (seq === applySeq) rows.value = []
@@ -222,36 +338,72 @@ const apply = async (ids) => {
   }
 }
 
-/** 当前筛选要展示的节点集合：具体服务器 → 该台；all → 全部 xray 服务器。 */
-const targetIds = computed(() =>
-  serverFilter.value === 'all' ? nodes.value.map((n) => n.id) : [serverFilter.value],
-)
+/** 当前要加载的目标：具体服务器 → 该台；all → 空集合（全部模式走后端分页）。 */
+const targetIds = computed(() => (serverFilter.value === 'all' ? [] : [serverFilter.value]))
+
+/**
+ * 重拉服务器列表（xray 节点），返回新列表；失败时保持原列表并记下错误。
+ * 节点列表里带 hop_supported / hop_min_agent_version：全部模式没有逐台入站响应可读，
+ * 就用它们填 hop 能力表（单台模式随后由 fetchNode 的响应覆盖，判定口径相同）。
+ */
+const loadNodes = async () => {
+  try {
+    const res = await adminApi.listNodes({ all: 1 })
+    const list = (Array.isArray(res) ? res : []).filter(isXrayNode)
+    nodes.value = list
+    const hopMap = { ...hopSupportedByNode.value }
+    for (const n of list) {
+      hopMap[n.id] = n.hop_supported !== false
+      if (n.hop_min_agent_version) hopMinAgentVersion.value = n.hop_min_agent_version
+    }
+    hopSupportedByNode.value = hopMap
+    return list
+  } catch (e) {
+    loadError.value = e.message || '加载失败'
+    return nodes.value
+  }
+}
 
 /**
  * 首屏：拉服务器列表（1 个请求）+ 只加载第一台，不全量。
- * 全量只在用户显式选「全部服务器」时才发生。
+ * 全量只在用户显式选「全部服务器」时才发生（且走后端分页）。
  */
 const fetchInitial = async () => {
+  // URL 里的筛选（刷新 / 分享链接）回填到控件，再带着它们发首个请求。
+  skipAutoApply = true
+  const q = route.query.q
+  if (typeof q === 'string') search.value = q
+  const protocol = route.query.protocol
+  if (typeof protocol === 'string' && protocol) protocolFilter.value = protocol
+  const status = route.query.status
+  if (typeof status === 'string' && ['running', 'issue', 'disabled'].includes(status)) statusFilter.value = status
+  const region = route.query.region
+  if (typeof region === 'string' && region) regionFilter.value = region
+
   loading.value = true
   loadError.value = ''
+  // 地区字典与节点列表并行拉：地区筛选的选项不依赖当前页。
   initializing = true // 屏蔽下面设置 serverFilter 引发的 watch
-  try {
-    const res = await adminApi.listNodes({ all: 1 })
-    nodes.value = (Array.isArray(res) ? res : []).filter(isXrayNode)
-    const firstId = nodes.value[0]?.id ?? null
-    firstNodeId.value = firstId
-    // 默认选中第一台（用户选择：列表里的第一台）；没有节点时退回 all
-    serverFilter.value = firstId ?? 'all'
-  } catch (e) {
-    loadError.value = e.message || '加载失败'
-    nodes.value = []
-  } finally {
-    initializing = false
-  }
+  const [list] = await Promise.all([loadNodes(), loadRegionChoices()])
+  const firstId = list[0]?.id ?? null
+  firstNodeId.value = firstId
+  // 默认选中第一台（用户选择：列表里的第一台）；没有节点时退回 all
+  serverFilter.value = firstId ?? 'all'
+  initializing = false
+  skipAutoApply = false
   await apply(targetIds.value)
 }
 
+/**
+ * 编辑 / 删除后的重拉（issue #160 顺手修：以前只清入站缓存、不刷新节点列表，
+ * 同页面内新增 / 删除节点后下拉框不更新）。
+ * 顺序：先重拉节点列表并保持当前选中（选中的没了退回 'all'），再清缓存 / 重拉入站。
+ */
 const reload = async () => {
+  const previous = serverFilter.value
+  const list = await loadNodes()
+  // 选中的服务器已被删：退回「全部服务器」，别停在一个已不存在的节点上。
+  if (previous !== 'all' && !list.some((n) => n.id === previous)) serverFilter.value = 'all'
   // 让当前这批节点的缓存失效，再按当前筛选重拉（编辑/删除后拿最新数据）
   const next = { ...nodeCache.value }
   for (const id of targetIds.value) delete next[id]
@@ -268,16 +420,51 @@ const serverOptions = computed(() => [
   ...nodes.value.map((n) => ({ label: n.name, value: n.id })),
 ])
 
+// 地区字典（全部模式的地区下拉从这里来；单台模式仍优先用当前已加载入站的地区名）。
+// 地区数量很小，首屏拉一次即可；接口不可用就静默降级（地区筛选是可选能力）。
+const regionChoices = ref([]) // [{ label, value }]，不含「全部地区」
+
+const loadRegionChoices = async () => {
+  try {
+    const res = await adminApi.listRegions()
+    const list = Array.isArray(res) ? res : res?.regions || res?.items || []
+    regionChoices.value = list
+      .filter((r) => r && r.name)
+      .map((r) => ({ label: r.name, value: r.name }))
+  } catch {
+    regionChoices.value = []
+  }
+}
+
 const regionOptions = computed(() => {
   const names = new Set()
-  for (const ib of rows.value) if (ib.__regionName) names.add(ib.__regionName)
+  if (serverFilter.value === 'all') {
+    // 全部模式：选项必须来自地区字典 —— rows 只是当页，拿它当选项会让其它页的地区消失。
+    for (const o of regionChoices.value) names.add(o.value)
+  } else {
+    // 单台模式保持原行为：只列这台已加载入站里出现过的地区。
+    for (const ib of rows.value) if (ib.__regionName) names.add(ib.__regionName)
+  }
+  // 当前选中值即使暂时不在候选里也补上，避免下拉显示成 placeholder。
+  if (regionFilter.value !== 'all' && regionFilter.value) names.add(regionFilter.value)
   return [
     { label: '全部地区', value: 'all' },
     ...[...names].sort((a, b) => a.localeCompare(b, 'zh-CN')).map((n) => ({ label: n, value: n })),
   ]
 })
 
+// 协议下拉：九种协议是固定字典（与表单一致），全部模式不能只列当页出现过的协议
+// （否则选「HY2」得先翻到含 HY2 的那一页）。单台模式保持原来的「只列实际出现过的」。
+const ALL_PROTOCOLS = protocolOptions.map((o) => ({ label: protocolLabel(o.value), value: o.value }))
+
 const protocolOptionsAll = computed(() => {
+  if (serverFilter.value === 'all') {
+    const list = ALL_PROTOCOLS.slice()
+    if (protocolFilter.value !== 'all' && !list.some((o) => o.value === protocolFilter.value)) {
+      list.push({ label: protocolLabel(protocolFilter.value), value: protocolFilter.value })
+    }
+    return [{ label: '全部协议', value: 'all' }, ...list]
+  }
   const seen = new Set(rows.value.map((ib) => ib.protocol))
   return [
     { label: '全部协议', value: 'all' },
@@ -305,12 +492,25 @@ const statusCounts = computed(() => {
   return c
 })
 
+// 状态条标题：全部模式只加载一页，标「本页」免得被读成所有入站的总数。
+const countScopeLabel = computed(() => (mode.value === 'all' ? '本页' : '全部'))
+const emptyHint = computed(() => {
+  if (rows.value.length === 0) {
+    return canCreate.value ? '还没有入站 —— 点右上角「新建入站」开始' : '还没有 xray 服务器，请先到「服务器」页添加'
+  }
+  return mode.value === 'all'
+    ? `没有匹配的入站，换个关键词或筛选条件试试（共 ${pagination.value.total} 条匹配）`
+    : '没有匹配的入站，换个关键词或筛选条件试试'
+})
+
 /* ── 过滤 + 排序 ───────────────────────────────────────────────── */
 
 const filtered = computed(() => {
   const kw = search.value.trim().toLowerCase()
   const matched = rows.value.filter((ib) => {
     if (serverFilter.value !== 'all' && ib.__nodeId !== serverFilter.value) return false
+    // 全部模式的地区/协议/状态已由后端筛过（见 activeFilters），这里再判一次是幂等的；
+    // 单台模式则完全靠这里过滤。
     if (regionFilter.value !== 'all' && (ib.__regionName || '') !== regionFilter.value) return false
     if (protocolFilter.value !== 'all' && ib.protocol !== protocolFilter.value) return false
     if (statusFilter.value !== 'all' && statusOf(ib).key !== statusFilter.value) return false
@@ -352,18 +552,84 @@ const hasFilters = computed(
 )
 
 const resetFilters = () => {
+  // 屏蔽下面的筛选 watch：重置不属于「用户改了筛选」，不能先发一次旧筛选的请求。
+  skipAutoApply = true
+  const previousServer = serverFilter.value
   search.value = ''
-  serverFilter.value = firstNodeId.value ?? 'all'
+  // issue #160 顺手修：以前直接把 firstNodeId 写回去，首台节点删掉后这个 id 已不在
+  // nodes 里 → apply 找不到节点 → 整页空白。现在只在它仍在列表里时才选它，否则退回全部。
+  serverFilter.value = nodes.value.some((n) => n.id === firstNodeId.value) ? firstNodeId.value : 'all'
   regionFilter.value = 'all'
   protocolFilter.value = 'all'
   statusFilter.value = 'all'
+  clearTimeout(searchTimer)
+  // 地址栏同步：去掉筛选参数与页码（回到第 1 页）。
+  const query = { ...route.query }
+  delete query.page
+  for (const key of ['q', 'protocol', 'status', 'region']) delete query[key]
+  router.replace({ query })
+  skipAutoApply = false
+  // 服务器没变 → 上面的 serverFilter watch 不会触发，这里收尾重拉一次（变了就由 watch 拉）。
+  if (serverFilter.value === previousServer) apply(targetIds.value)
 }
 
-// 切服务器 = 换数据源：只拉这一台（全部服务器则拉全量），不再首屏全拉。
-// initializing 期间不响应（首屏由 fetchInitial 自己调 apply）。
+// 切服务器 = 换数据源（单台懒加载 / 全部走分页）；initializing 期间由 fetchInitial 自己调 apply。
 watch(serverFilter, (val, old) => {
   if (initializing || val === old || !nodes.value.length) return
+  if (val !== 'all' && route.query.page !== undefined) {
+    // 切到单台时地址栏的 ?page 已无意义，清掉免得下次误带。
+    const query = { ...route.query }
+    delete query.page
+    router.replace({ query })
+  }
   apply(targetIds.value)
+})
+
+/**
+ * 筛选变化（仅全部模式）：回到第 1 页并把筛选写进 URL，再带着筛选下推后端。
+ * 先清空 rows —— 否则新请求回来前会闪一下旧筛选的结果。
+ */
+const pushFiltersAndReload = () => {
+  if (skipAutoApply || initializing || serverFilter.value !== 'all') return
+  const query = filtersInQuery(route.query)
+  rows.value = []
+  if (page.value !== 1) {
+    // 连页码一起回第 1 页：page watch 会带着新筛选重拉。
+    delete query.page
+    router.push({ query })
+    return
+  }
+  router.replace({ query })
+  pendingPage = 1
+  apply(targetIds.value)
+}
+
+// 搜索框防抖 300ms；下拉变化立即生效。
+// flush: 'sync' 是刻意的：fetchInitial / resetFilters 会临时置 skipAutoApply，同步触发才能让
+// 它们「整批赋值只算一次、由自己收尾重拉」，而不是赋值后异步再发一遍旧筛选的请求。
+watch(
+  search,
+  () => {
+    clearTimeout(searchTimer)
+    searchTimer = setTimeout(pushFiltersAndReload, 300)
+  },
+  { flush: 'sync' },
+)
+watch(
+  [regionFilter, protocolFilter, statusFilter],
+  () => {
+    clearTimeout(searchTimer)
+    pushFiltersAndReload()
+  },
+  { flush: 'sync' },
+)
+
+// 全部模式下翻页：页码在 URL，切页由这里触发重拉（保留旧行，翻页时不闪空白）。
+// pinnedPage 命中说明这一页刚被筛选/加载逻辑拉过（路由回写才让 page 变），不再重复请求。
+watch(page, () => {
+  if (initializing || serverFilter.value !== 'all') return
+  if (pinnedPage === page.value) return
+  apply(targetIds.value, { keepRows: true })
 })
 
 /* ── 勾选 / 批量 ───────────────────────────────────────────────── */
@@ -522,14 +788,7 @@ const openHopFor = (ib) => {
 /** 节点页的端口跳跃按钮是否可用：只看该行服务器是否够新。 */
 const hopSupportedFor = (ib) => hopSupportedByNode.value[ib.__nodeId] !== false
 
-/* ── 单条入站的中转 / 分享（中转 / 分享入口） ──
- *
- * 两个弹窗都只拿「当前这条入站 + 它所在服务器」：中转弹窗据此预填落地地址
- * （节点 host + 入站端口），分享弹窗据此渲染客户端连接参数。
- *
- * 作用范围：节点页（本页）的入站行；Xray 高级配置里的单节点页（XrayInbounds.vue）
- * 本轮没有挂这两个入口 —— 任务范围内只改节点页，那边保持原样。 */
-const relayTarget = ref(null)
+/* ── 单条入站的分享入口（只拿「当前这条入站 + 它所在服务器」渲染连接参数） ── */
 const shareTarget = ref(null)
 const shareOpen = ref(false)
 
@@ -599,8 +858,9 @@ const selectedIdsForTable = computed({
   <p v-if="loadError" class="ib-warn">{{ loadError }}</p>
 
   <!-- 状态计数（服务器页没有这一块，节点页保留，样式用同一套 token） -->
+  <!-- 「全部服务器」模式只加载一页：标题标明「本页 N 条」，总数另见下方分页条。 -->
   <div class="ib-statusbar">
-    <span class="an-summary-chip">全部 <strong>{{ statusCounts.all }}</strong></span>
+    <span class="an-summary-chip">{{ countScopeLabel }} <strong>{{ statusCounts.all }}</strong></span>
     <span class="an-summary-chip">运行中 <strong>{{ statusCounts.running }}</strong></span>
     <span class="an-summary-chip" :class="{ 'an-summary-chip--zero': !statusCounts.issue }">
       异常 <strong>{{ statusCounts.issue }}</strong>
@@ -673,8 +933,20 @@ const selectedIdsForTable = computed({
   />
 
   <div v-if="!loading && filtered.length === 0" class="ch-empty">
-    {{ rows.length === 0 ? (canCreate ? '还没有入站 —— 点右上角「新建入站」开始' : '还没有 xray 服务器，请先到「服务器」页添加') : '没有匹配的入站，换个关键词或筛选条件试试' }}
+    {{ emptyHint }}
   </div>
+
+  <!-- 「全部服务器」模式后端分页（每页 50 条，页码走 ?page=）；单台模式不分页。 -->
+  <Pagination
+    v-if="mode === 'all' && pagination.total > 0"
+    :page="pagination.current_page"
+    :last-page="pagination.last_page"
+    :total="pagination.total"
+    :loading="loading"
+    :has-next="hasNextPage"
+    @prev="prevPage"
+    @next="nextPage"
+  />
 
   <!-- 表单与两个弹窗：与 XrayInbounds.vue 同一套组件，client_targets 分桶/联动/校验都在里面 -->
   <InboundFormModal />
