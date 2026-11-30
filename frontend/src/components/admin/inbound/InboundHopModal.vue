@@ -3,6 +3,7 @@
  * HY2 端口跳跃弹窗（issue #94）：① 探测空闲区间 → ② 应用防火墙规则 →
  * ③ 读回节点上的真实链状态。跳跃本身在节点侧执行，面板只下发白名单指令。
  */
+import { computed } from 'vue'
 import Button from '@/components/ui/Button.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Icon from '@/components/ui/Icon.vue'
@@ -34,6 +35,25 @@ const hopOpenModel = writable(hopOpen)
 const hopPortsModel = writable(hopPorts)
 const hopProbePoolModel = writable(hopProbePool)
 const hopProbeCountModel = writable(hopProbeCount)
+
+// 持久化徽章三分支（S1 2026-11-30 事故）：无包 → 红；包在但服务未启用 → 黄
+// （save 照样成功、重启后规则照样消失——只看 persist_available 会骗人）；
+// 两样都齐 → 绿。persist_enabled 是 agent 1.2.6 新增，旧 agent 没有该字段
+// （undefined），此时退回 persist_available 的老判断，兼容滚动升级。
+const hopPersistVariant = computed(() => {
+  const r = hopStatusResult.value
+  if (!r) return 'secondary'
+  if (!r.persist_available) return 'danger'
+  if (r.persist_enabled === false) return 'warning'
+  return 'success'
+})
+const hopPersistLabel = computed(() => {
+  const r = hopStatusResult.value
+  if (!r) return ''
+  if (!r.persist_available) return '无 netfilter-persistent'
+  if (r.persist_enabled === false) return '已落盘但开机不恢复（服务未启用）'
+  return '可持久化'
+})
 </script>
 
 <template>
@@ -122,8 +142,14 @@ const hopProbeCountModel = writable(hopProbeCount)
       <div class="an-hop-row">
         <span>防火墙后端</span>
         <span class="mono">{{ hopStatusResult.backend || '—' }}</span>
-        <Badge :variant="hopStatusResult.persist_available ? 'success' : 'warning'" dot>
-          {{ hopStatusResult.persist_available ? '可持久化' : '无 netfilter-persistent' }}
+        <!-- 三分支：无包 → 红；有包但服务未启用 → 黄（S1 事故形态：save 成功、重启即丢）；
+             都齐 → 绿。persist_enabled 缺失（旧 agent）时按 persist_available 显示，兼容老节点 -->
+        <Badge
+          :variant="hopPersistVariant"
+          dot
+          data-testid="hop-persist-badge"
+        >
+          {{ hopPersistLabel }}
         </Badge>
       </div>
       <div v-if="hopChain" class="an-hop-row">
