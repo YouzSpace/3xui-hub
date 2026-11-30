@@ -254,6 +254,46 @@ describe('Plans.vue — 弹窗里的隔离组勾选', () => {
     expect(payload.plan_grants).toEqual({ regions: [11], nodes: [], inbounds: [] })
   })
 
+
+  it('不勾本地/第三方但勾了隔离组 → 不再提示「订阅将为空」', async () => {
+    const wrapper = await mountPage()
+    await openCreate(wrapper)
+    // 关掉「本地节点」（默认勾着）
+    const localBox = [...document.body.querySelectorAll('input[type=checkbox]')].find(
+      (el) => el.closest('label')?.textContent.includes('本地节点'),
+    )
+    if (localBox && localBox.checked) {
+      localBox.click()
+      await flushPromises()
+    }
+    // 只勾一个隔离组里的单台
+    document.querySelector('[data-test="grant-expand-11"]').click()
+    await flushPromises()
+    document.querySelector('[data-test="grant-node-45"]').click()
+    await flushPromises()
+
+    expect(document.body.textContent).not.toContain('用户订阅将为空')
+    expect(document.body.textContent).toContain('只下发下面勾选的隔离组内容')
+    await clickFooterButton('保存')
+
+    const payload = adminApi.createPlan.mock.calls[0][0]
+    expect(payload.include_local).toBe(false)
+    expect(payload.plan_grants).toEqual({ regions: [], nodes: [45], inbounds: [] })
+  })
+
+  it('本地/第三方/隔离组全都不勾 → 仍提示订阅将为空', async () => {
+    const wrapper = await mountPage()
+    await openCreate(wrapper)
+    const localBox = [...document.body.querySelectorAll('input[type=checkbox]')].find(
+      (el) => el.closest('label')?.textContent.includes('本地节点'),
+    )
+    if (localBox && localBox.checked) {
+      localBox.click()
+      await flushPromises()
+    }
+    expect(document.body.textContent).toContain('用户订阅将为空')
+  })
+
   it('一个都不勾 → plan_grants:null（不是空对象）', async () => {
     const wrapper = await mountPage()
     await openCreate(wrapper)

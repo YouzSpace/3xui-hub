@@ -104,6 +104,7 @@ var nodesBindingDDL = []string{
 		protocol varchar(32) NOT NULL,
 		port int unsigned NOT NULL,
 		enabled tinyint(1) NOT NULL DEFAULT 1,
+		region_id bigint unsigned DEFAULT NULL,
 		PRIMARY KEY (id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	`CREATE TABLE user_nodes (
