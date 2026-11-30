@@ -35,6 +35,8 @@ func (d *AdminDomain) Register(r gin.IRouter) {
 	g.GET("/clients", d.listClients)
 	g.POST("/clients", d.createClient)
 	g.PUT("/clients/:id", d.updateClient)
+	g.DELETE("/clients/:id", d.deleteClient)
+	g.GET("/clients/:id/secret", d.getSecret)
 	g.POST("/clients/:id/secret", d.resetSecret)
 	g.POST("/clients/:id/balance", d.adjustBalance)
 	g.GET("/clients/:id/logs", d.listLogs)
@@ -314,6 +316,70 @@ func (d *AdminDomain) updateClient(c *gin.Context) {
 		adminFail(c, "保存失败", 500)
 		return
 	}
+	adminOK(c, nil)
+}
+
+// getSecret 查看当前密钥。
+//
+// 为什么允许看：密钥是给自己管理员用的，加密存库的目的是「数据库泄露也拿不到明文」，
+// 不是防管理员。真按「只显示一次」来，老板第二天想再给对方看一眼就得重置、对方要重启对接。
+func (d *AdminDomain) getSecret(c *gin.Context) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		adminFail(c, "id 不合法", 400)
+		return
+	}
+	var enc string
+	if err := d.svc.db.QueryRowContext(c.Request.Context(),
+		"SELECT api_secret_enc FROM api_clients WHERE id = ?", id).Scan(&enc); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			adminFail(c, "对接方不存在", 404)
+			return
+		}
+		adminFail(c, "读取失败", 500)
+		return
+	}
+	plain, err := lcrypto.DecryptString(enc, d.svc.appKey)
+	if err != nil {
+		adminFail(c, "解密失败（APP_KEY 可能被换过，需要重置密钥）", 500)
+		return
+	}
+	adminOK(c, gin.H{"secret": plain})
+}
+
+// deleteClient 删除对接方。
+//
+// 只删对接方本身；它下过的订单保留（对账要用），orders.api_client_id 会变成孤儿值，
+// 订单列表用 LEFT JOIN，不会因此丢数据。
+func (d *AdminDomain) deleteClient(c *gin.Context) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		adminFail(c, "id 不合法", 400)
+		return
+	}
+	// 先确认存在，避免删了个不存在的东西还回「成功」
+	var name string
+	if err := d.svc.db.QueryRowContext(c.Request.Context(),
+		"SELECT name FROM api_clients WHERE id = ?", id).Scan(&name); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			adminFail(c, "对接方不存在", 404)
+			return
+		}
+		adminFail(c, "查询失败", 500)
+		return
+	}
+	// 余额流水一起清掉：对接方都没了，留着流水没有主体
+	if _, err := d.svc.db.ExecContext(c.Request.Context(),
+		"DELETE FROM api_client_logs WHERE api_client_id = ?", id); err != nil {
+		adminFail(c, "清理流水失败", 500)
+		return
+	}
+	if _, err := d.svc.db.ExecContext(c.Request.Context(),
+		"DELETE FROM api_clients WHERE id = ?", id); err != nil {
+		adminFail(c, "删除失败", 500)
+		return
+	}
+	d.svc.logger.Printf("openapi: 已删除对接方 id=%d name=%s", id, name)
 	adminOK(c, nil)
 }
 
