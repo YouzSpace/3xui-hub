@@ -76,61 +76,11 @@ func (s *Scope) grant(kind string, id int64) {
 	}
 }
 
-// NodeAllowed 判断：这台服务器「整体」对该用户是否可用（按组/裸机规则）。
+// UserSeesNode 判断「这个用户（按套餐勾选范围 grants）是否能看到这台服务器」。
 //
-//	裸机(region IS NULL) 或 显式 full → 可用；
-//	默认组(strict=0)               → 可用；
-//	严格组(strict=1)               → 仅当套餐勾了整组 / 整台。
-//
-// 注意：严格组里「只勾了某个入站」时，整台不算可用（那台服务器不该整台出现），
-// 但它那个被勾的入站由 InboundAllowed 单独放行。
-func (s *Scope) NodeAllowed(regionID *int64, regionStrict bool, nodeID int64, explicitFull bool) bool {
-	if explicitFull {
-		return true
-	}
-	if regionID == nil {
-		return true // 裸机全量
-	}
-	if !regionStrict {
-		return true // 默认组自动可用
-	}
-	// 严格组：勾整组或勾整台才整台可用。
-	return s.StrictRegions[*regionID] || s.StrictNodes[nodeID]
-}
-
-// InboundAllowed 判断：这台服务器上的某个入站，是否对该用户可见。
-//
-// 有效组 = COALESCE(入站组, 节点组)（入站优先）。
-//
-//   - 裸机 / 显式 full                         → 可见；
-//   - 有效组是默认组(strict=0)                  → 可见；
-//   - 有效组是严格组(strict=1)                  → 仅当套餐勾了整组 / 整台 / 该入站。
-//
-// 与 NodeAllowed 的区别只在「只勾了某个入站」这一档：那种情况下整台不算可用，
-// 但被勾的那个入站要单独放出来（NodeAllowed=false 时订阅仍需据此逐入站放行）。
-func (s *Scope) InboundAllowed(nodeRegionID *int64, nodeRegionStrict bool, nodeID int64, inboundRegionID *int64, inboundRegionStrict bool, inboundID int64, explicitFull bool, userBoundToNode, userHasBindingInGroup bool) bool {
-	if explicitFull {
-		return true
-	}
-	// 有效组：入站自己的组优先。
-	effRegionID := nodeRegionID
-	effStrict := nodeRegionStrict
-	if inboundRegionID != nil {
-		effRegionID = inboundRegionID
-		effStrict = inboundRegionStrict
-	}
-	if effRegionID == nil {
-		return true // 裸机全量
-	}
-	if !effStrict {
-		// 默认组：组内跟随（每人 1 台）。入站被划进默认组时，沿用同一套「组内跟随」。
-		return userBoundToNode || !userHasBindingInGroup
-	}
-	return s.StrictRegions[*effRegionID] || s.StrictNodes[nodeID] || s.StrictInbounds[inboundID]
-}
-
-// UserSeesNode 判断「这个用户（按套餐勾选范围 grants）是否能看到这台服务器」（渲染注入用，
-// 与 Scope.NodeAllowed / InboundAllowed 是同一套语义，只是方向变成「按用户问」）。
+// 这是**唯一**的「按用户问节点」口径，四处共用：裸内核注入（nodeapi.eligibleUsers）、
+// 对账（collector.reconcileUsers）、节点页协议分布（admin.EligibleProtocolCounts）。
+// 节点列表/订阅的批量筛选用 NodeVisibilityFilter（同一套语义压成 SQL），不要另写一份。
 //
 //   - 显式 full / 裸机 → 该用户能看到（true）；
 //   - 默认组 → 组内跟随：本组还没绑过（!userHasBindingInGroup）→ 可见本组全部；绑过 → 只可见绑定的那台（userBoundToNode）；
@@ -158,8 +108,8 @@ func UserSeesNode(grants *Scope, nodeRegion *int64, nodeStrict bool, nodeID int6
 
 // InboundVisible 判断「这台服务器上的某个入站」对用户是否可见（订阅逐入站过滤用）。
 //
-// 与 Scope.InboundAllowed 的区别：节点级可见性已由 NodeVisibilityFilter 在 SQL 层过滤过，
-// 这里只补「同节点上被划进别的严格组/未勾选的入站」这一层。因此：
+// 与 UserSeesNode 的分工：节点级可见性已由 NodeVisibilityFilter 在 SQL 层筛过，这里只补
+// 「同节点上被划进别的严格组 / 未被勾选的入站」这一层。因此：
 //   - 显式 full / 有效组为 NULL（裸机）/ 有效组是默认组 → 可见（节点级已保证）；
 //   - 有效组是严格组 → 仅当勾了整组 / 整台 / 该入站。
 //
