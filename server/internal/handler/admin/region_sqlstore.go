@@ -362,20 +362,15 @@ func (s *regionSQLStore) NodeBinding(ctx context.Context, nodeID uint64) (region
 	return regionID, capacity, nil
 }
 
-// NodeSetRegion 设置节点归属（nil = 移出地区），并同步分发模式：
-//   - 归入地区 → dispatch_mode='group'（只发组内）；
-//   - 移出地区 → region_id=NULL 且 dispatch_mode='full'（全量下发）。
+// NodeSetRegion 设置节点归属（nil = 移出地区）。
 //
-// 移出不删 user_nodes 绑定：绑定保留，以后重新归组（group 模式）还能接着用。
+// ⚠️ 组级下发模型：这里**不再顺带改 dispatch_mode**。
+// 旧实现「归入地区就置 group / 移出就置 full」正是「改地区顺手把节点切成 group、
+// 又因零绑定渲染 0 客户端导致整节点用户全断」的事故根因（issue #163）。下发与否
+// 现在只由「组是否严格 + 套餐勾选」决定，节点归到哪个组不再改变它的下发口径。
+// 绑定（user_nodes）仍保留：重新归组做均衡时接着用。
 func (s *regionSQLStore) NodeSetRegion(ctx context.Context, nodeID uint64, regionID *uint64) error {
-	if regionID != nil {
-		return s.execNodeUpdate(ctx,
-			"UPDATE nodes SET region_id = ?, dispatch_mode = 'group' WHERE id = ?",
-			nodeValue(regionID), nodeID)
-	}
-	return s.execNodeUpdate(ctx,
-		"UPDATE nodes SET region_id = NULL, dispatch_mode = 'full' WHERE id = ?",
-		nodeID)
+	return s.execNodeUpdate(ctx, "UPDATE nodes SET region_id = ? WHERE id = ?", nodeValue(regionID), nodeID)
 }
 
 // NodeSetCapacity 设置节点容量（nil = 不限）。

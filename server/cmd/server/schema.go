@@ -305,6 +305,11 @@ func ensureSchema(db *sql.DB) error {
 		// 套餐绑定地区（#地区功能-15）：NULL = 不限地区（老套餐行为完全不变），
 		// [1,3] = 买了该套餐的用户只能落在 1、3 号地区。写入侧把「不勾地区」归一成 NULL，不存 []。
 		{"plans", "region_ids", "json DEFAULT NULL COMMENT '允许的地区 id（JSON 数组），NULL=不限地区'"},
+		// 组级下发模型（feat/group-level-dispatch）：套餐勾选的「严格控制」范围。
+		// JSON：{"regions":[整组id],"nodes":[整台服务器id],"inbounds":[单个入站id]}。
+		// NULL / 空 = 只拿裸机 + 默认组（不受额外严格控制）。与 region_ids 并存：
+		// region_ids 是老的「套餐可用地区」（按地区过滤），plan_grants 是新的组级勾选。
+		{"plans", "plan_grants", "json DEFAULT NULL COMMENT '组级严格控制勾选 {regions,nodes,inbounds}，NULL=只拿裸机+默认组'"},
 		// 独占 socks 池（#地区功能-17）：三个人共用一条线路的现状保持不变，
 		// 新增 exclusive = 一条只卖一个人。sold_to/sold_at 记录这条卖给了谁、什么时候，
 		// 卖完自动跳到下一条；到期释放（internal/task）把这两列清空，线路重回池子。

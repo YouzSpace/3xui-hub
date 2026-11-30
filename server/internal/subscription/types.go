@@ -87,9 +87,12 @@ type Node struct {
 	DriverType        string
 	DriverConfig      string // 原始 JSON 文本
 	TrafficMultiplier *float64
-	// RegionID 是节点地区归属（#地区功能-15）；nil = 未归属（不参与地区过滤）。
+	// RegionID 是节点地区归属（#地区功能-15）；nil = 未归属（裸机，全量下发）。
 	// 入站级分组下它只作为「入站没有自己地区时」的兜底（见 XrayInbound.RegionID）。
 	RegionID *int64
+	// DispatchMode 是旧的分发模式（full/group/inherit）。组级下发模型下只剩一个兼容用途：
+	// 显式 'full' 仍按「全量下发」处理（见句组 groupdispatch.Scope.NodeAllowed），其余值不再有意义。
+	DispatchMode string
 }
 
 // IsXray 对应 Node::isXray()。
