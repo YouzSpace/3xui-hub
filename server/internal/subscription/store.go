@@ -15,6 +15,7 @@ import (
 
 	"controlhub-server/internal/clientmatrix"
 	"controlhub-server/internal/crypto"
+	"controlhub-server/internal/groupdispatch"
 	"controlhub-server/internal/planregion"
 )
 
@@ -261,7 +262,7 @@ func (r *SQLRepository) SubscribableNodes(ctx context.Context, protocol string, 
 	if err != nil {
 		return nil, err
 	}
-	visClause, visArgs := groupdispatch.NodeVisibilityFilter(gscope, strictMap)
+	visClause, visArgs := groupdispatch.NodeVisibilityFilter(gscope, strictMap, int64(userID))
 
 	query := `
 		SELECT n.id, n.name, n.host, n.port, n.enabled, n.driver_type, n.traffic_multiplier,
@@ -348,6 +349,19 @@ func (r *SQLRepository) SubscribableNodes(ctx context.Context, protocol string, 
 		return nil, fmt.Errorf("遍历 nodes 失败: %w", err)
 	}
 	return out, nil
+}
+
+// GroupDispatchContext 返回该用户的组级勾选范围 + 地区严格表（订阅逐入站过滤用）。
+func (r *SQLRepository) GroupDispatchContext(ctx context.Context, userID uint64) (*groupdispatch.Scope, map[int64]bool, error) {
+	scope, err := groupdispatch.LoadScope(ctx, r.DB, userID)
+	if err != nil {
+		return nil, nil, err
+	}
+	strictMap, err := groupdispatch.RegionStrictMap(ctx, r.DB)
+	if err != nil {
+		return nil, nil, err
+	}
+	return scope, strictMap, nil
 }
 
 // NodeInboundIDs 返回该节点勾选的全部 3x-ui 入站 id（不按协议过滤，用户全协议通用）。

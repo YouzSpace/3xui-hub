@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"controlhub-server/internal/groupdispatch"
 )
 
 // 数据访问：与 Laravel 侧（Eloquent / Query Builder）逐条 SQL 对齐。
@@ -410,25 +412,87 @@ func inboundIDs(inbounds []RenderInbound) []int64 {
 // 为什么不再用「节点有没有归属地区」判断：没归地区的老机器 region_id 全是 NULL，
 // 按它判空会让它们升级后对所有人全量下发，绑定形同作废。
 func (r *Repo) eligibleUsers(ctx context.Context, node Node) ([]RenderUser, error) {
+	// 组级下发模型：谁该注入这台裸内核由「裸机 / 默认组(组内跟随) / 严格组勾选」决定（见 groupdispatch）。
+	nodeRegion, nodeStrict, err := r.nodeGroupState(ctx, node.ID)
+	if err != nil {
+		return nil, err
+	}
+	// 裸机 / 显式 full：全量注入，省掉逐用户解析。
+	if nodeRegion == nil || node.DispatchMode == "full" {
+		return r.queryEligibleUsers(ctx, "")
+	}
+	boundToNode, err := r.boundUserSet(ctx, "un.node_id = ?", node.ID)
+	if err != nil {
+		return nil, err
+	}
+	boundInRegion, err := r.boundUserSet(ctx,
+		"un.node_id IN (SELECT id FROM nodes WHERE region_id = ?)", *nodeRegion)
+	if err != nil {
+		return nil, err
+	}
+	var inboundIDs []int64
+	if nodeStrict {
+		if inboundIDs, err = r.enabledInboundIDs(ctx, node.ID); err != nil {
+			return nil, err
+		}
+	}
+
+	const base = "SELECT u.id, u.uuid, u.protocol, u.traffic_limit, u.expired_at, COALESCE(p.plan_grants, '') " +
+		"FROM users u LEFT JOIN plans p ON p.id = u.plan_id " +
+		"WHERE u.plan_id IS NOT NULL AND u.enabled = 1 AND u.traffic_disabled_at IS NULL"
+	rows, err := r.DB.QueryContext(ctx, base)
+	if err != nil {
+		return nil, fmt.Errorf("查询渲染用户失败: %w", err)
+	}
+	defer rows.Close()
+
+	var out []RenderUser
+	for rows.Next() {
+		var (
+			u     RenderUser
+			ex    sql.NullTime
+			grant sql.NullString
+		)
+		if err := rows.Scan(&u.ID, &u.UUID, &u.Protocol, &u.TrafficLimit, &ex, &grant); err != nil {
+			return nil, fmt.Errorf("读取渲染用户失败: %w", err)
+		}
+		scope, _ := groupdispatch.ParseGrants(grant.String)
+		if !groupdispatch.UserSeesNode(scope, nodeRegion, nodeStrict, node.ID, inboundIDs, false,
+			boundToNode[u.ID], boundInRegion[u.ID]) {
+			continue
+		}
+		if ex.Valid {
+			t := ex.Time
+			u.ExpiredAt = &t
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// boundUserSet 取「满足条件的 user_id 集合」（用于组内跟随的绑定判定）。
+func (r *Repo) boundUserSet(ctx context.Context, where string, args ...any) (map[int64]bool, error) {
+	rows, err := r.DB.QueryContext(ctx, "SELECT DISTINCT un.user_id FROM user_nodes un WHERE "+where, args...)
+	if err != nil {
+		return nil, fmt.Errorf("查询绑定用户集合失败: %w", err)
+	}
+	defer rows.Close()
+	out := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
+// queryEligibleUsers 是全量注入路径（裸机 / 默认组 / 显式 full）。
+func (r *Repo) queryEligibleUsers(ctx context.Context, extraWhere string) ([]RenderUser, error) {
 	const base = "SELECT u.id, u.uuid, u.protocol, u.traffic_limit, u.expired_at FROM users u " +
 		"WHERE u.plan_id IS NOT NULL AND u.enabled = 1 AND u.traffic_disabled_at IS NULL "
-	var (
-		rows *sql.Rows
-		err  error
-	)
-	switch node.DispatchMode {
-	case "full":
-		rows, err = r.DB.QueryContext(ctx, base)
-	case "group":
-		rows, err = r.DB.QueryContext(ctx, base+
-			"AND EXISTS (SELECT 1 FROM user_nodes un WHERE un.node_id = ? AND un.user_id = u.id)",
-			node.ID)
-	default: // inherit
-		rows, err = r.DB.QueryContext(ctx, base+
-			"AND (NOT EXISTS (SELECT 1 FROM user_nodes un0 WHERE un0.node_id = ?) "+
-			"OR EXISTS (SELECT 1 FROM user_nodes un WHERE un.node_id = ? AND un.user_id = u.id))",
-			node.ID, node.ID)
-	}
+	rows, err := r.DB.QueryContext(ctx, base+extraWhere)
 	if err != nil {
 		return nil, fmt.Errorf("查询渲染用户失败: %w", err)
 	}
@@ -448,6 +512,41 @@ func (r *Repo) eligibleUsers(ctx context.Context, node Node) ([]RenderUser, erro
 			u.ExpiredAt = &t
 		}
 		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// nodeGroupState 读节点的「组状态」：region_id 与所属地区是否严格（未归组 nodeRegion=nil）。
+func (r *Repo) nodeGroupState(ctx context.Context, nodeID int64) (regionID *int64, strict bool, err error) {
+	var rid sql.NullInt64
+	if err := r.DB.QueryRowContext(ctx, "SELECT region_id FROM nodes WHERE id = ?", nodeID).Scan(&rid); err != nil {
+		return nil, false, fmt.Errorf("查询节点地区失败: %w", err)
+	}
+	if !rid.Valid {
+		return nil, false, nil
+	}
+	v := rid.Int64
+	strict, err = groupdispatch.RegionStrict(ctx, r.DB, v)
+	if err != nil {
+		return nil, false, err
+	}
+	return &v, strict, nil
+}
+
+// enabledInboundIDs 取节点上启用的入站 id（严格组单入站勾选判断用）。
+func (r *Repo) enabledInboundIDs(ctx context.Context, nodeID int64) ([]int64, error) {
+	rows, err := r.DB.QueryContext(ctx, "SELECT id FROM xray_inbounds WHERE node_id = ? AND enabled = 1", nodeID)
+	if err != nil {
+		return nil, fmt.Errorf("查询入站 id 失败: %w", err)
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
 	}
 	return out, rows.Err()
 }
