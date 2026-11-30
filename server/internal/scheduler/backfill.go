@@ -254,9 +254,12 @@ func (s *Scheduler) backfillCandidates(ctx context.Context, limit int) ([]backfi
 }
 
 // backfillRegions 取地区字典（sort 升序、id 升序，与 unboundRegions 的顺序一致）。
+//
+// 只取**默认组**（regions.strict = 0）：严格组天然隔离、套餐勾了就整组下发，
+// 不参与「每人 1 台」的均衡，因此也不该给它批量入组（见 unboundRegions 的说明）。
 func (s *Scheduler) backfillRegions(ctx context.Context) ([]backfillRegion, error) {
 	rows, err := s.db.QueryContext(ctx,
-		"SELECT r.id, r.name FROM regions r ORDER BY r.sort, r.id")
+		"SELECT r.id, r.name FROM regions r WHERE r.strict = 0 ORDER BY r.sort, r.id")
 	if err != nil {
 		return nil, fmt.Errorf("查询地区列表失败: %w", err)
 	}

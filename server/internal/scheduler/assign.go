@@ -115,8 +115,13 @@ func (s *Scheduler) PrunePlanRegions(ctx context.Context, userID uint64) (int64,
 
 // unboundRegions 返回该用户「一条绑定记录都没有」的地区，按 regions.sort、id 排序。
 //
-// 套餐地区过滤（#地区功能-15）：套餐绑了地区就只在这些地区里分配；
-// 套餐不限地区（region_ids 为 NULL，老套餐）时 SQL 与升级前完全一致。
+// 组级下发模型（feat/group-level-dispatch）：
+//   - 只对**默认组**（regions.strict = 0）做「每人 1 台」的分配与均衡；
+//   - **严格组不参与均衡**：它天然隔离、套餐勾了就整组下发，不需要按人头绑定；
+//     若这里把严格组也算进来，会给用户绑一堆用不上的节点、还会污染容量统计与迁移计划。
+//
+// 套餐地区过滤（#地区功能-15，plan_grants 之前的老机制）：套餐绑了 region_ids 就只在这些
+// 地区里分配；不限地区（NULL，老套餐）时不加条件 —— 与升级前一致。
 func (s *Scheduler) unboundRegions(ctx context.Context, userID uint64) ([]int64, error) {
 	allowed, restricted, _, err := planregion.Allowed(ctx, s.db, userID)
 	if err != nil {
@@ -126,7 +131,8 @@ func (s *Scheduler) unboundRegions(ctx context.Context, userID uint64) ([]int64,
 	query := `
 		SELECT r.id
 		FROM regions r
-		WHERE r.id NOT IN (
+		WHERE r.strict = 0
+		  AND r.id NOT IN (
 			SELECT n.region_id
 			FROM user_nodes un
 			JOIN nodes n ON n.id = un.node_id
