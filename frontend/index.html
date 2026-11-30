@@ -5,6 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <!-- 告诉浏览器两套配色都支持：暗色下原生滚动条/下拉/自动填充底色才会跟着变 -->
     <meta name="color-scheme" content="light dark" />
+    <!-- 占位 favicon：不写的话浏览器会按默认路径请求 /favicon.ico，
+         而后端对「带扩展名但不存在」的静态路径是真实 404（安全设计，不能改成回 index.html），
+         控制台就会多一条无意义的 404。data:, 是空 URI，浏览器不会发请求；
+         siteConfig store 拿到站点配置后会把这个 link 的 href 换成真实 favicon。 -->
+    <link rel="icon" href="data:," />
     <title></title>
     <script>
       // 预置主题类，避免页面加载闪烁（默认亮色）
