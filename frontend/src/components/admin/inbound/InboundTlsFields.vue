@@ -58,9 +58,7 @@ const pemCertIdModel = writable(pemCertId)
     </span>
   </div>
   <p class="an-hint">
-    按 <code>{{ certSignDomain || '（未填域名）' }}</code> 向 Let's Encrypt 申请一张证书：
-    HTTP-01 校验，这个域名要能解析到本节点、节点的 80 端口要能从公网打到本机，签发要等几十秒。
-    签好自动写进「TLS 证书库」并用于本表单。
+    域名要能解析到本节点、80 端口可从公网访问；签发要等几十秒，签好自动填进来。
     <template v-if="certSignDomainIsIp">当前填的是 IP，Let's Encrypt 不签 IP，请先把 serverName 改成域名。</template>
   </p>
 
@@ -87,8 +85,7 @@ const pemCertIdModel = writable(pemCertId)
       <Select v-model="pemCertIdModel" :options="pemCertOptions" :placeholder="pemCertPlaceholder" />
     </label>
     <p v-if="!pemPickable.length" class="an-hint">
-      证书库里没有能用于 <code>{{ certTargetHost || '当前域名' }}</code> 的证书（没有、已过期或域名不匹配）：
-      先点上方「签发证书」签一张，签完会自动填进来。
+      没有能用于 <code>{{ certTargetHost || '当前域名' }}</code> 的证书，先点上方「签发证书」。
     </p>
     <div class="an-grid">
       <label class="an-field">
@@ -101,13 +98,11 @@ const pemCertIdModel = writable(pemCertId)
       </label>
     </div>
     <p class="an-hint">
-      选中证书库条目 = 引用（推荐）：PEM 可以留空，续签由证书库统一处理、节点自动重拉；
-      手贴 PEM 也行，保存时会按内容写进证书库并自动挂上引用，之后同样自动续签。
+      引用证书库可以自动续签；手贴 PEM 也会存进库并挂上引用。
     </p>
   </template>
   <p v-else class="an-hint">
-    HY2 不读内联 PEM：证书走下方「TLS 证书库」引用，入站里只存证书 id、私钥留在库里。
-    上面的 serverName 就是客户端握手用的域名，填对之后点证书区的「自动填充证书」即可挑到匹配的那张。
+    HY2 走证书库引用（不读内联 PEM）；serverName 填对后点「自动填充证书」。
   </p>
 </template>
 </template>

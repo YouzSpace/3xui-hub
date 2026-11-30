@@ -309,7 +309,7 @@ const serverName = (ib) => ib.__nodeName || ib.node_name || '—'
           </td>
         </tr>
         <tr v-if="!loading && inbounds.length === 0">
-          <td :colspan="showServer ? 12 : 11" class="ch-empty">{{ nodeId ? '该节点还没有入站 —— 点右上角「新建入站」开始' : '请先在上方选择一个 xray 节点' }}</td>
+          <td :colspan="showServer ? 12 : 11" class="ch-empty">{{ nodeId ? '还没有入站' : '请先选择一个 xray 节点' }}</td>
         </tr>
       </tbody>
     </table>

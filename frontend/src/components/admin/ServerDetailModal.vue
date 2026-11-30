@@ -148,7 +148,6 @@ const ACTIONS = [
   { key: 'tune', label: '调优', icon: 'settings' },
   { key: 'port-mux', label: '443 端口复用', icon: 'layers' },
   { key: 'edit', label: '编辑', icon: 'edit' },
-  { key: 'billing', label: '价格与到期', icon: 'payment' },
   { key: 'test', label: '测试点', icon: 'globe' },
   { key: 'upgrade', label: '升级', icon: 'package' },
   { key: 'rollback', label: '回退', icon: 'refresh' },
