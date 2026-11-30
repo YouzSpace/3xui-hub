@@ -175,6 +175,42 @@ describe('Inbounds.vue — 懒加载（默认只拉第一台）', () => {
     await chooseServerOption('香港-01')
     expect(adminApi.listXrayInbounds.mock.calls.length).toBe(callsAfterAll)
   })
+
+  it('快速切服务器：慢返回的旧服务器结果不覆盖新服务器（请求竞态）', async () => {
+    // 1 号机慢 100ms，2 号机立即返回 —— 挂载后不等 1 号就切走
+    adminApi.listXrayInbounds = vi.fn((nodeId) => {
+      if (nodeId === 1) {
+        return new Promise((resolve) => {
+          setTimeout(
+            () => resolve({ inbounds: NODE1.map((x) => ({ ...x })), hop_supported: true }),
+            100,
+          )
+        })
+      }
+      if (nodeId === 2) {
+        return Promise.resolve({ inbounds: NODE2.map((x) => ({ ...x })), hop_supported: false })
+      }
+      return Promise.resolve({ inbounds: [] })
+    })
+
+    const wrapper = await mountPage() // 首台的请求还挂着
+    await chooseServerOption('日本-02') // 不等 1 号返回就切到 2 号
+    expect(wrapper.findAll('.an-group-name').map((h) => h.text())).toEqual(['日本-02'])
+
+    // 200ms 后 1 号的慢请求才返回：结果应被丢弃，页面仍是 2 号
+    await new Promise((r) => setTimeout(r, 200))
+    await flushPromises()
+    expect(wrapper.findAll('.an-group-name').map((h) => h.text())).toEqual(['日本-02'])
+    expect(wrapper.text()).toContain('hy2-56123')
+    expect(wrapper.text()).not.toContain('vless-443')
+    expect(wrapper.text()).not.toContain('没有匹配的入站')
+
+    // 切回 1 号：慢请求已经把结果写进缓存，不再新增请求
+    const callsBefore = adminApi.listXrayInbounds.mock.calls.length
+    await chooseServerOption('香港-01')
+    expect(adminApi.listXrayInbounds.mock.calls.length).toBe(callsBefore)
+    expect(wrapper.findAll('.an-group-name').map((h) => h.text())).toEqual(['香港-01'])
+  })
 })
 
 describe('Inbounds.vue — 两视图', () => {
