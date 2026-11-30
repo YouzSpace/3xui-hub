@@ -218,3 +218,43 @@ func TestParseGrants(t *testing.T) {
 		}
 	}
 }
+
+// ───────────────────── 端口全归严格组 → 不参与默认组 ─────────────────────
+//
+// 业务规则：机器上的端口一旦归进严格组，就一律按严格组处理 —— 不参与均衡（不写绑定）、
+// 不参与默认用户注册（不注入默认组用户）。若一台机器的端口**全部**被严格组占走，
+// 它对默认组用户没有任何可用入口，必须从默认路径摘掉。
+func TestStrictOnlyPortsRemoveNodeFromDefaultPath(t *testing.T) {
+	plain := UnrestrictedScope() // 普通套餐（无严格勾选）
+
+	// 全部端口归严格组 → 默认组用户看不到（裸机也一样）。
+	allStrict := NodeCtx{
+		NodeID:               1,
+		InboundIDs:           []int64{10, 11},
+		StrictInboundRegions: []int64{99},
+		HasXrayInbounds:      true,
+		DefaultInboundCount:  0,
+	}
+	if plain.NodeVisible(allStrict, false, false) {
+		t.Fatal("端口全部归严格组的机器，不应再出现在默认组路径里")
+	}
+
+	// 还留着一个跟随节点的端口 → 仍服务默认组用户。
+	mixed := allStrict
+	mixed.DefaultInboundCount = 1
+	if !plain.NodeVisible(mixed, false, false) {
+		t.Fatal("还有普通端口时，机器应继续服务默认组用户")
+	}
+
+	// 机器上压根没有 xray 入站（3x-ui 节点 / 刚建还没配）→ 保持老行为，不排除。
+	noXray := NodeCtx{NodeID: 2, HasXrayInbounds: false}
+	if !plain.NodeVisible(noXray, false, false) {
+		t.Fatal("没有 xray 入站的机器不应被排除（3x-ui 节点靠远端入站）")
+	}
+
+	// 隔离套餐勾了这个严格组 → 仍然看得到（严格组路径）。
+	iso := scopeWith([]int64{99}, nil, nil)
+	if !iso.NodeVisible(allStrict, false, false) {
+		t.Fatal("勾了该严格组的隔离套餐应能看到这台机器")
+	}
+}

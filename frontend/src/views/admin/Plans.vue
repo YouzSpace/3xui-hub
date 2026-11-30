@@ -177,6 +177,14 @@ const loadStrictRegionPorts = async (id) => {
     strictRegionPorts.value = { ...strictRegionPorts.value, [id]: [] }
   }
 }
+// hasAnyGrants：套餐是否勾了任何「隔离组」内容（整组 / 单台 / 单端口）。
+// 它决定「订阅会不会为空」——只勾隔离组也是合法套餐（纯严格组/静态套餐）。
+const hasAnyGrants = computed(
+  () =>
+    form.value.grants.regions.length > 0 ||
+    form.value.grants.nodes.length > 0 ||
+    (form.value.grants.inbounds ?? []).length > 0,
+)
 const grantsRegionChecked = (id) => form.value.grants.regions.includes(id)
 const grantsNodeChecked = (id) => form.value.grants.nodes.includes(id)
 const toggleGrantsNode = (id) => {
@@ -479,8 +487,13 @@ onActivated(load)
           <p v-else class="pl-hint">
             <router-link to="/admin/upstream/third-party" class="pl-link">去「上游 · 第三方」页</router-link> 接入线路后，可在此勾选进套餐。
           </p>
-          <p v-if="!form.include_local && !form.third_ids.length" class="pl-warn">
-            当前该套餐不含任何节点（本地与第三方都没勾）——用户订阅将为空。
+          <!-- 只有「本地 + 第三方 + 严格勾选」三样都没有时，订阅才真的空。
+               关掉「本地节点」+ 勾严格组 = 纯严格组套餐，是合法卖法，不能报空。 -->
+          <p v-if="!form.include_local && !form.third_ids.length && !hasAnyGrants" class="pl-warn">
+            当前该套餐不含任何节点（本地、第三方、隔离组都没勾）——用户订阅将为空。
+          </p>
+          <p v-else-if="!form.include_local && !form.third_ids.length && hasAnyGrants" class="pl-hint">
+            不含公共线路（裸机 / 普通组），只下发下面勾选的隔离组内容。
           </p>
         </div>
 
