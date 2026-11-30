@@ -66,6 +66,8 @@ export const adminApi = {
   // 地区内节点 data = [{ id, name, host, driver_type, status, capacity, bound_users, agree_ratio }]
   // agree_ratio = bound_users / capacity（capacity 为 null 时后端返回 null）
   listRegionNodes: (id) => client.get(`/admin-api/regions/${id}/nodes`),
+  // 该组里「直接归属的单个端口」（入站）——套餐按端口勾选用；不要求机器本身在该组
+  listRegionPorts: (id) => client.get(`/admin-api/regions/${id}/inbounds`),
   // 调度总览 data = { node_total, capacity_total, capacity_used, regions: [...], counts?: {warn, critical} }
   regionOverview: () => client.get('/admin-api/regions/overview'),
   // 容量告警（实时算，不落库）：data = { alerts: [{Level, Scope, ID, Name, Used, Capacity, Ratio, Message}],

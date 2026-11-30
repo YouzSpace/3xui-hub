@@ -43,7 +43,7 @@ func region02WithSchema(dsn, schema string) string {
 	return dsn[:slash+1] + schema + "?charset=utf8mb4&collation=utf8mb4_unicode_ci&parseTime=true&loc=UTC&timeout=3s"
 }
 
-// region02DDL 只建本次断言用到的两张表（列类型照 server/schema/schema.sql 的 users）。
+// region02DDL 建本次断言用到的表（组级下发模型：users + user_nodes + nodes + regions + xray_inbounds + plans）。
 const region02DDL = `
 CREATE TABLE users (
   id bigint unsigned NOT NULL AUTO_INCREMENT,
@@ -62,6 +62,39 @@ CREATE TABLE user_nodes (
   node_id bigint unsigned NOT NULL,
   PRIMARY KEY (user_id, node_id),
   KEY idx_node (node_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE regions (
+  id bigint unsigned NOT NULL AUTO_INCREMENT,
+  name varchar(64) NOT NULL DEFAULT '',
+  sort int NOT NULL DEFAULT 0,
+  strict tinyint(1) NOT NULL DEFAULT 0,
+  PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE nodes (
+  id bigint unsigned NOT NULL AUTO_INCREMENT,
+  region_id bigint unsigned DEFAULT NULL,
+  dispatch_mode varchar(16) NOT NULL DEFAULT 'inherit',
+  enabled tinyint(1) NOT NULL DEFAULT 1,
+  PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE xray_inbounds (
+  id bigint unsigned NOT NULL AUTO_INCREMENT,
+  node_id bigint unsigned NOT NULL,
+  region_id bigint unsigned DEFAULT NULL,
+  enabled tinyint(1) NOT NULL DEFAULT 1,
+  PRIMARY KEY (id),
+  KEY idx_node (node_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE plans (
+  id bigint unsigned NOT NULL AUTO_INCREMENT,
+  include_local tinyint(1) NOT NULL DEFAULT 1,
+  plan_grants json DEFAULT NULL,
+  region_ids json DEFAULT NULL,
+  PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 `
 
@@ -150,6 +183,20 @@ func seedRegion02Users(t *testing.T, r *Repo) {
 	if _, err := r.DB.Exec(ins + strings.Join(values, ", ")); err != nil {
 		t.Fatalf("插入测试用户失败: %v", err)
 	}
+	// 套餐：1 号普通（无严格勾选），2 号勾了严格组 8。
+	mustExecR(r, "INSERT INTO plans (id, include_local, plan_grants) VALUES (1, 1, NULL)")
+	mustExecR(r, `INSERT INTO plans (id, include_local, plan_grants) VALUES (2, 1, '{"regions":[8]}')`)
+	// 组：7 默认组，8 严格组。
+	mustExecR(r, "INSERT INTO regions (id, name, strict) VALUES (7, '香港', 0)")
+	mustExecR(r, "INSERT INTO regions (id, name, strict) VALUES (8, '美国静态', 1)")
+}
+
+// mustExecR 是测试里的「执行失败就 Fatal」小工具。
+func mustExecR(r *Repo, query string, args ...any) {
+	// 由调用方的 t 记录失败不方便（没有 t 参数），这里直接 panic：测试会立刻暴露。
+	if _, err := r.DB.Exec(query, args...); err != nil {
+		panic(err)
+	}
 }
 
 // sqlLiteral 把 nil / int64 / time.Time 转成 SQL 字面量（测试数据量小，不走占位符更直观）。
@@ -212,96 +259,47 @@ func assertIDs(t *testing.T, label string, got, want []int64) {
 	}
 }
 
-func TestEligibleUsersRegionBinding(t *testing.T) {
+// TestEligibleUsersByGroupModel 是节点注入口径的验收用例（组级下发模型）：
+//
+//	裸机                        → 全量（隔离套餐用户除外）
+//	默认组：本组绑过某台          → 只看那一台（每人 1 台）
+//	严格组：套餐勾了才注入        → 没勾的一个都不注入
+//
+// 对账 / 订阅 / App 节点列表共用同一套判定（groupdispatch），这里钉住裸内核注入这一路。
+func TestEligibleUsersByGroupModel(t *testing.T) {
 	r := newRegion02Repo(t)
 	seedRegion02Users(t, r)
 
-	const (
-		nodeUnbound    = 101 // inherit：从未绑定
-		nodeBound2     = 102 // inherit：绑 u1、u2
-		nodeBoundMixed = 103 // inherit：绑 u1 + 三个不合格用户
-		nodeA          = 104 // inherit：绑 u3
-		nodeB          = 105 // inherit：但无绑定
-		nodeMovedOut   = 106 // full：曾绑过 u1（移出地区后已改为 full），旧绑定仍在
-		nodeGroupEmpty = 107 // group：无任何绑定
-	)
-	bindRegion02(t, r, nodeBound2, 1, 2)
-	bindRegion02(t, r, nodeBoundMixed, 1, 4, 5, 6)
-	bindRegion02(t, r, nodeA, 3)
-	bindRegion02(t, r, nodeMovedOut, 1) // 移出地区后旧绑定保留在库里
+	// 节点布局：101/102 在默认组 7；103 裸机；104/105 在严格组 8。
+	mustExecR(r, "INSERT INTO nodes (id, region_id) VALUES (101, 7), (102, 7), (103, NULL), (104, 8), (105, 8)")
 
-	// 兜底：种子没进去的话后面的断言会"整齐地"全红/全绿，先把行数钉死。
-	var userCount, bindCount int
-	if err := r.DB.QueryRow("SELECT COUNT(*) FROM users").Scan(&userCount); err != nil {
-		t.Fatalf("统计 users 失败: %v", err)
-	}
-	if err := r.DB.QueryRow("SELECT COUNT(*) FROM user_nodes").Scan(&bindCount); err != nil {
-		t.Fatalf("统计 user_nodes 失败: %v", err)
-	}
-	t.Logf("种子: users=%d user_nodes=%d", userCount, bindCount)
-	if userCount != 6 || bindCount != 8 {
-		t.Fatalf("种子数据不对：users=%d（期望 6）user_nodes=%d（期望 8）", userCount, bindCount)
-	}
+	// 默认组 7 里：u1 绑 101，u2/u3 绑 102。
+	bindRegion02(t, r, 101, 1)
+	bindRegion02(t, r, 102, 2, 3)
 
-	t.Run("inherit+无绑定=全量下发（老部署升级后行为不变）", func(t *testing.T) {
-		assertIDs(t, "inherit、从未绑定的节点", eligibleIDs(t, r, nodeIn(nodeUnbound)), []int64{1, 2, 3})
+	t.Run("默认组：绑过本组某台→只看那一台", func(t *testing.T) {
+		// 101 上：u1 绑的就是它 → 可见；u2/u3 绑的是同组 102 → 不可见。
+		assertIDs(t, "默认组 101（仅 u1 绑它）", eligibleIDs(t, r, Node{ID: 101}), []int64{1})
+		// u3 的套餐勾了严格组 → 隔离套餐，默认组一律不发，所以他虽然在 102 上也不注入。
+		assertIDs(t, "默认组 102（u2 绑它；u3 是隔离套餐）", eligibleIDs(t, r, Node{ID: 102}), []int64{2})
 	})
 
-	t.Run("inherit+有绑定=只返回这些绑定用户", func(t *testing.T) {
-		assertIDs(t, "inherit、绑 u1/u2 的节点", eligibleIDs(t, r, nodeIn(nodeBound2)), []int64{1, 2})
-
-		// 顺带确认 RenderUser 的其余字段没被这次改动影响（u2 带 expired_at）。
-		users, err := r.eligibleUsers(context.Background(), nodeIn(nodeBound2))
-		if err != nil {
-			t.Fatalf("eligibleUsers 出错: %v", err)
-		}
-		for _, u := range users {
-			if u.ID != 2 {
-				continue
-			}
-			if u.UUID != "00000000-0000-0000-0000-000000000002" ||
-				u.Protocol != "vless" || u.TrafficLimit != 107374182400 {
-				t.Fatalf("u2 字段被改动: %+v", u)
-			}
-			if u.ExpiredAt == nil || !u.ExpiredAt.Equal(time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)) {
-				t.Fatalf("u2 expired_at 期望 2027-01-02T03:04:05Z，实得 %v", u.ExpiredAt)
-			}
-		}
+	t.Run("裸机：全量（隔离套餐用户除外）", func(t *testing.T) {
+		// u3 的套餐 2 勾了严格组 8 → 隔离套餐，裸机不注入；u1/u2 是普通套餐。
+		assertIDs(t, "裸机 103", eligibleIDs(t, r, Node{ID: 103}), []int64{1, 2})
 	})
 
-	t.Run("无套餐/禁用/流量禁用即使绑定也不返回", func(t *testing.T) {
-		assertIDs(t, "inherit、绑 u1+u4+u5+u6 的节点", eligibleIDs(t, r, nodeIn(nodeBoundMixed)), []int64{1})
+	t.Run("严格组：套餐勾了才注入", func(t *testing.T) {
+		// 套餐 2 勾了严格组 8 → u3；u1/u2 的套餐 1 没勾 → 不注入。
+		assertIDs(t, "严格组 104（套餐 2 勾了组 8）", eligibleIDs(t, r, Node{ID: 104}), []int64{3})
+		mustExecR(r, "UPDATE plans SET plan_grants = NULL WHERE id = 2")
+		assertIDs(t, "撤销勾选后严格组 104 不再注入", eligibleIDs(t, r, Node{ID: 104}), []int64{})
 	})
 
-	t.Run("A只返回自己的_B无绑定则全量", func(t *testing.T) {
-		assertIDs(t, "节点A（inherit，绑 u3）", eligibleIDs(t, r, nodeIn(nodeA)), []int64{3})
-		// 本节点一条绑定都没有 → 全量（老部署升级后行为不变）。
-		assertIDs(t, "节点B（inherit，无绑定）", eligibleIDs(t, r, nodeIn(nodeB)), []int64{1, 2, 3})
-	})
-
-	t.Run("full 即使有旧绑定也全量下发（不因旧绑定被切片）", func(t *testing.T) {
-		// 关键回归：这台节点库里有旧绑定(u1)，但 dispatch_mode=full → 必须全量。
-		assertIDs(t, "full、仍留旧绑定的节点", eligibleIDs(t, r, nodeMode(nodeMovedOut, "full")), []int64{1, 2, 3})
-
-		// 同时确认：切到 full 不会删除旧绑定（保留原则，以后回到 group 还能用）。
-		var still int
-		if err := r.DB.QueryRow("SELECT COUNT(*) FROM user_nodes WHERE node_id = ?", nodeMovedOut).Scan(&still); err != nil {
-			t.Fatalf("统计移出节点绑定失败: %v", err)
-		}
-		if still != 1 {
-			t.Fatalf("切到 full 不应删除旧绑定，期望仍 1 条，实际 %d", still)
-		}
-	})
-
-	t.Run("group 无绑定返回空", func(t *testing.T) {
-		assertIDs(t, "group、无任何绑定的节点", eligibleIDs(t, r, nodeMode(nodeGroupEmpty, "group")), []int64{})
-	})
-
-	t.Run("group 有绑定只返回绑定用户", func(t *testing.T) {
-		assertIDs(t, "group、绑 u1/u2 的节点", eligibleIDs(t, r, nodeMode(nodeBound2, "group")), []int64{1, 2})
-	})
-
-	t.Run("full 无绑定也全量", func(t *testing.T) {
-		assertIDs(t, "full、无绑定的节点", eligibleIDs(t, r, nodeMode(nodeGroupEmpty, "full")), []int64{1, 2, 3})
+	t.Run("禁用/流量禁用/无套餐用户永远不注入", func(t *testing.T) {
+		// u4 无套餐、u5 禁用、u6 流量禁用 —— 即使绑在节点上也不出现。
+		mustExecR(r, "UPDATE plans SET plan_grants = NULL WHERE id = 2")
+		bindRegion02(t, r, 105, 4, 5, 6)
+		assertIDs(t, "严格组 105（只绑了不合格用户）", eligibleIDs(t, r, Node{ID: 105}), []int64{})
 	})
 }

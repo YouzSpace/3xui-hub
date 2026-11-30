@@ -58,15 +58,18 @@ func newPlanRegionScheduler(t *testing.T, caseName string) (*Scheduler, *sql.DB)
 	return New(db, &fakeLocker{}), db
 }
 
-// addPlan 建一个套餐；regionIDs 传 "" 表示 region_ids = NULL（不限地区）。
-func addPlan(t *testing.T, db *sql.DB, id int64, regionIDs string) {
+// addPlan 建一个普通套餐（plan_grants = NULL）：默认组靠分配，严格组不发。
+func addPlan(t *testing.T, db *sql.DB, id int64) {
 	t.Helper()
-	var raw any
-	if regionIDs != "" {
-		raw = regionIDs
-	}
-	mustExec(t, db, "INSERT INTO plans (id, name, region_ids) VALUES (?, ?, ?)",
-		id, fmt.Sprintf("plan-%d", id), raw)
+	mustExec(t, db, "INSERT INTO plans (id, name, plan_grants) VALUES (?, ?, NULL)",
+		id, fmt.Sprintf("plan-%d", id))
+}
+
+// addIsolatedPlan 建一个隔离套餐（勾了严格组），它不参与默认组分配。
+func addIsolatedPlan(t *testing.T, db *sql.DB, id int64, strictRegionID int64) {
+	t.Helper()
+	mustExec(t, db, "INSERT INTO plans (id, name, plan_grants) VALUES (?, ?, ?)",
+		id, fmt.Sprintf("plan-%d", id), fmt.Sprintf(`{"regions":[%d]}`, strictRegionID))
 }
 
 // addUserWithPlan 建一个用户并挂上套餐；planID=0 表示没有套餐（users.plan_id = NULL）。
@@ -129,10 +132,10 @@ func boundRegions(t *testing.T, db *sql.DB, userID uint64) []int64 {
 	return out
 }
 
-// ─────────── 用例 1：套餐不限地区（region_ids=NULL）→ 3 个地区都分（老行为） ───────────
+// ─────────── 普通套餐：所有默认组各分一台（组内跟随 = 每人 1 台） ───────────
 
-func TestRegion15UnlimitedPlanAssignsEveryRegion(t *testing.T) {
-	s, db := newPlanRegionScheduler(t, "unlimited")
+func TestAssignPlainPlanFillsEveryDefaultGroup(t *testing.T) {
+	s, db := newPlanRegionScheduler(t, "plain")
 
 	addRegion(t, db, 1, "香港", 1)
 	addRegion(t, db, 2, "日本", 2)
@@ -140,174 +143,114 @@ func TestRegion15UnlimitedPlanAssignsEveryRegion(t *testing.T) {
 	addNode(t, db, 101, 1, 100, true, "online")
 	addNode(t, db, 201, 2, 100, true, "online")
 	addNode(t, db, 301, 3, 100, true, "online")
-	addPlan(t, db, 11, "") // region_ids = NULL
+	addPlan(t, db, 11)
 	addUserWithPlan(t, db, 900, 11)
 
 	assigned, err := s.Assign(context.Background(), 900)
 	if err != nil {
 		t.Fatalf("分配失败: %v", err)
 	}
-	equalInt64s(t, assignedRegions(assigned), []int64{1, 2, 3}, "不限地区的套餐应分到全部地区")
+	equalInt64s(t, assignedRegions(assigned), []int64{1, 2, 3}, "普通套餐应分到全部默认组")
 	equalInt64s(t, boundRegions(t, db, 900), []int64{1, 2, 3}, "绑定地区")
 }
 
-// ─────────── 用户根本没有套餐（users.plan_id = NULL）→ 同样不限地区 ───────────
+// ─────────── 用户没有套餐 → 同样按普通套餐处理 ───────────
 
-func TestRegion15UserWithoutPlanAssignsEveryRegion(t *testing.T) {
+func TestAssignUserWithoutPlanFillsEveryDefaultGroup(t *testing.T) {
 	s, db := newPlanRegionScheduler(t, "noplan")
 
 	addRegion(t, db, 1, "香港", 1)
 	addRegion(t, db, 2, "日本", 2)
 	addNode(t, db, 101, 1, 100, true, "online")
 	addNode(t, db, 201, 2, 100, true, "online")
-	addUserWithPlan(t, db, 901, 0) // 没套餐
+	addUserWithPlan(t, db, 901, 0)
 
 	assigned, err := s.Assign(context.Background(), 901)
 	if err != nil {
 		t.Fatalf("分配失败: %v", err)
 	}
-	equalInt64s(t, assignedRegions(assigned), []int64{1, 2}, "没套餐的用户应分到全部地区")
+	equalInt64s(t, assignedRegions(assigned), []int64{1, 2}, "没套餐的用户应分到全部默认组")
 }
 
-// ─────────── 用例 2：套餐 region_ids=[1] → 只分到 1 号地区 ───────────
+// ─────────── 隔离套餐：一个默认组都不分、不写绑定 ───────────
 
-func TestRegion15PlanRegionSingleRegion(t *testing.T) {
-	s, db := newPlanRegionScheduler(t, "single")
+func TestAssignIsolatedPlanSkipsDefaultGroups(t *testing.T) {
+	s, db := newPlanRegionScheduler(t, "isolated")
 
 	addRegion(t, db, 1, "香港", 1)
 	addRegion(t, db, 2, "日本", 2)
-	addRegion(t, db, 3, "美国", 3)
+	addRegion(t, db, 9, "美国静态", 9)
+	// 把美国静态设成严格组。
+	mustExec(t, db, "UPDATE regions SET strict = 1 WHERE id = 9")
 	addNode(t, db, 101, 1, 100, true, "online")
 	addNode(t, db, 201, 2, 100, true, "online")
-	addNode(t, db, 301, 3, 100, true, "online")
-	addPlan(t, db, 12, "[1]")
+	addIsolatedPlan(t, db, 12, 9)
 	addUserWithPlan(t, db, 902, 12)
 
 	assigned, err := s.Assign(context.Background(), 902)
 	if err != nil {
 		t.Fatalf("分配失败: %v", err)
 	}
-	if len(assigned) != 1 {
-		t.Fatalf("只允许 1 号地区时应只分 1 个，实际分配了 %d 个: %v", len(assigned), assigned)
+	if len(assigned) != 0 {
+		t.Fatalf("隔离套餐不该分配任何默认组，实际 %v", assigned)
 	}
-	if assigned[0].RegionID != 1 || assigned[0].NodeID != 101 {
-		t.Fatalf("应分到地区 1 的节点 101，实际 %+v", assigned[0])
-	}
-	equalInt64s(t, boundRegions(t, db, 902), []int64{1}, "绑定地区（2、3 号地区不许绑）")
-	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes WHERE user_id = 902"); n != 1 {
-		t.Fatalf("user_nodes 应该只有 1 行，实际 %d 行", n)
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes WHERE user_id = 902"); n != 0 {
+		t.Fatalf("隔离套餐不该写 user_nodes，实际 %d 行", n)
 	}
 }
 
-// ─────────── 用例 3：套餐 region_ids=[1,2] → 1、2（不含 3） ───────────
+// ─────────── 换套餐到隔离套餐：旧绑定全部解除（它不占容量） ───────────
 
-func TestRegion15PlanRegionMultipleRegions(t *testing.T) {
-	s, db := newPlanRegionScheduler(t, "multi")
-
-	addRegion(t, db, 1, "香港", 1)
-	addRegion(t, db, 2, "日本", 2)
-	addRegion(t, db, 3, "美国", 3)
-	addNode(t, db, 101, 1, 100, true, "online")
-	addNode(t, db, 201, 2, 100, true, "online")
-	addNode(t, db, 301, 3, 100, true, "online")
-	addPlan(t, db, 13, "[1,2]")
-	addUserWithPlan(t, db, 903, 13)
-
-	assigned, err := s.Assign(context.Background(), 903)
-	if err != nil {
-		t.Fatalf("分配失败: %v", err)
-	}
-	equalInt64s(t, assignedRegions(assigned), []int64{1, 2}, "只允许 1、2 号地区")
-	equalInt64s(t, boundRegions(t, db, 903), []int64{1, 2}, "绑定地区（3 号地区不许绑）")
-}
-
-// ─────────── 用例 5：换套餐 [1,2] → [1] 只解除 2 号地区的绑定 ───────────
-
-func TestRegion15PlanDowngradePrunesOnlyDisallowedRegion(t *testing.T) {
-	s, db := newPlanRegionScheduler(t, "downgrade")
+func TestPruneClearsBindingsForIsolatedPlan(t *testing.T) {
+	s, db := newPlanRegionScheduler(t, "todisolated")
 
 	addRegion(t, db, 1, "香港", 1)
 	addRegion(t, db, 2, "日本", 2)
+	addRegion(t, db, 9, "美国静态", 9)
+	mustExec(t, db, "UPDATE regions SET strict = 1 WHERE id = 9")
 	addNode(t, db, 101, 1, 100, true, "online")
 	addNode(t, db, 201, 2, 100, true, "online")
-	addPlan(t, db, 21, "[1,2]")
-	addPlan(t, db, 22, "[1]")
+	addPlan(t, db, 21)
 	addUserWithPlan(t, db, 904, 21)
 
-	// 先用老套餐分配：1、2 号地区各一条绑定。
 	if _, err := s.Assign(context.Background(), 904); err != nil {
 		t.Fatalf("分配失败: %v", err)
 	}
 	equalInt64s(t, boundRegions(t, db, 904), []int64{1, 2}, "换套餐前的绑定")
 
-	// 换到只允许 1 号地区的套餐，然后清理。
+	// 换到隔离套餐 → 旧绑定全部解除。
+	addIsolatedPlan(t, db, 22, 9)
 	mustExec(t, db, "UPDATE users SET plan_id = ? WHERE id = ?", 22, 904)
 	pruned, err := s.PrunePlanRegions(context.Background(), 904)
 	if err != nil {
 		t.Fatalf("清理失败: %v", err)
 	}
-	if pruned != 1 {
-		t.Fatalf("应只解除 1 条（2 号地区），实际解除 %d 条", pruned)
+	if pruned != 2 {
+		t.Fatalf("隔离套餐应解除全部 2 条绑定，实际 %d 条", pruned)
 	}
-	equalInt64s(t, boundRegions(t, db, 904), []int64{1}, "2 号地区绑定必须被删、1 号地区必须保留")
-
-	// 再分配一次不会把 2 号地区补回来（新套餐不允许），也不会有新绑定。
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes WHERE user_id = 904"); n != 0 {
+		t.Fatalf("绑定应清空，实际剩 %d 行", n)
+	}
+	// 再分配也不会补回来（隔离套餐不分配）。
 	assigned, err := s.Assign(context.Background(), 904)
 	if err != nil {
 		t.Fatalf("再次分配失败: %v", err)
 	}
 	if len(assigned) != 0 {
-		t.Fatalf("1 号地区已绑定、2 号地区不允许，不应再分配，实际 %v", assigned)
-	}
-	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes WHERE user_id = 904"); n != 1 {
-		t.Fatalf("user_nodes 应该只有 1 行，实际 %d 行", n)
+		t.Fatalf("隔离套餐不应再分配，实际 %v", assigned)
 	}
 }
 
-// ─────────── 老节点兼容：region_id IS NULL 的绑定不受套餐地区限制，清理时也不碰 ───────────
+// ─────────── 普通套餐清理时不删任何绑定（默认组仍靠它做每人 1 台） ───────────
 
-func TestRegion15PruneKeepsUnassignedRegionBindings(t *testing.T) {
-	s, db := newPlanRegionScheduler(t, "oldnode")
+func TestPruneKeepsBindingsForPlainPlan(t *testing.T) {
+	s, db := newPlanRegionScheduler(t, "plainprune")
 
 	addRegion(t, db, 1, "香港", 1)
 	addRegion(t, db, 2, "日本", 2)
 	addNode(t, db, 101, 1, 100, true, "online")
 	addNode(t, db, 201, 2, 100, true, "online")
-	addNode(t, db, 301, 0, 100, true, "online") // region_id = NULL 的老节点
-	addPlan(t, db, 31, "[1]")
-	addUserWithPlan(t, db, 905, 31)
-	// 直接造三条绑定：1 号地区、2 号地区、老节点（升级前就绑好的样子）。
-	mustExec(t, db, "INSERT INTO user_nodes (user_id, node_id) VALUES (?, ?), (?, ?), (?, ?)",
-		905, 101, 905, 201, 905, 301)
-
-	pruned, err := s.PrunePlanRegions(context.Background(), 905)
-	if err != nil {
-		t.Fatalf("清理失败: %v", err)
-	}
-	if pruned != 1 {
-		t.Fatalf("应只解除 2 号地区那 1 条，实际 %d 条", pruned)
-	}
-	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes WHERE user_id = 905 AND node_id = 301"); n != 1 {
-		t.Fatalf("region_id 为 NULL 的老节点绑定不能被删（命中 %d 行）", n)
-	}
-	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes WHERE user_id = 905 AND node_id = 101"); n != 1 {
-		t.Fatalf("1 号地区（套餐允许）的绑定不能被删（命中 %d 行）", n)
-	}
-	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes WHERE user_id = 905 AND node_id = 201"); n != 0 {
-		t.Fatalf("2 号地区（套餐不允许）的绑定必须被删（命中 %d 行）", n)
-	}
-}
-
-// ─────────── 不限地区的套餐清理时一条都不删 ───────────
-
-func TestRegion15PruneDoesNothingForUnlimitedPlan(t *testing.T) {
-	s, db := newPlanRegionScheduler(t, "pruneunlimited")
-
-	addRegion(t, db, 1, "香港", 1)
-	addRegion(t, db, 2, "日本", 2)
-	addNode(t, db, 101, 1, 100, true, "online")
-	addNode(t, db, 201, 2, 100, true, "online")
-	addPlan(t, db, 41, "") // region_ids = NULL
+	addPlan(t, db, 41)
 	addUserWithPlan(t, db, 906, 41)
 	mustExec(t, db, "INSERT INTO user_nodes (user_id, node_id) VALUES (?, ?), (?, ?)", 906, 101, 906, 201)
 
@@ -316,7 +259,7 @@ func TestRegion15PruneDoesNothingForUnlimitedPlan(t *testing.T) {
 		t.Fatalf("清理失败: %v", err)
 	}
 	if pruned != 0 {
-		t.Fatalf("不限地区的套餐不应删除任何绑定，实际删了 %d 条", pruned)
+		t.Fatalf("普通套餐不应删除任何绑定，实际删了 %d 条", pruned)
 	}
 	equalInt64s(t, boundRegions(t, db, 906), []int64{1, 2}, "绑定必须原样保留")
 }

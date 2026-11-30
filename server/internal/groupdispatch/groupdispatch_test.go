@@ -21,67 +21,174 @@ func scopeWith(regionIDs, nodeIDs, inboundIDs []int64) *Scope {
 	return s
 }
 
-func TestUserSeesNode(t *testing.T) {	cases := []struct {
-		name    string
-		scope   *Scope
-		region  *int64
-		strict  bool
-		nodeID  int64
-		ibIDs   []int64
-		full    bool
-		bound   bool
-		boundGrp bool
-		want    bool
+// ───────────────────── 2.1 隔离只发隔离 ─────────────────────
+//
+// 变异测试靶子：把 NodeVisible 里 `if g.AnyGrants` 那段去掉（退回「叠加」语义），
+// 下面「裸机 / full / 默认组一律不可见」三条会红。
+func TestAnyGrantsIsolatesEverythingElse(t *testing.T) {
+	g := scopeWith([]int64{99}, nil, nil) // 只勾严格组 99
+
+	cases := []struct {
+		name string
+		n    NodeCtx
+		want bool
 	}{
-		{"裸机", UnrestrictedScope(), nil, false, 1, []int64{100}, false, false, false, true},
-		{"默认组未绑-全组注入", UnrestrictedScope(), int64p(6), false, 1, []int64{100}, false, false, false, true},
-		{"默认组本组已绑别的-不注入", UnrestrictedScope(), int64p(6), false, 1, []int64{100}, false, false, true, false},
-		{"默认组绑了这台-注入", UnrestrictedScope(), int64p(6), false, 1, []int64{100}, false, true, true, true},
-		{"严格组未勾", UnrestrictedScope(), int64p(7), true, 1, []int64{100}, false, false, false, false},
-		{"严格组勾整组", scopeWith([]int64{7}, nil, nil), int64p(7), true, 1, []int64{100}, false, false, false, true},
-		{"严格组勾整台", scopeWith(nil, []int64{1}, nil), int64p(7), true, 1, []int64{100}, false, false, false, true},
-		{"严格组勾本机某入站", scopeWith(nil, nil, []int64{100}), int64p(7), true, 1, []int64{100, 101}, false, false, false, true},
-		{"严格组勾的是别的机器入站", scopeWith(nil, nil, []int64{999}), int64p(7), true, 1, []int64{100}, false, false, false, false},
-		{"显式full", UnrestrictedScope(), int64p(7), true, 1, []int64{100}, true, false, false, true},
+		{"裸机不可见", NodeCtx{NodeID: 1}, false},
+		{"显式 full 不可见", NodeCtx{NodeID: 2, ExplicitFull: true}, false},
+		{"默认组不可见", NodeCtx{NodeID: 3, RegionID: int64p(1)}, false},
+		{"严格组 99 可见", NodeCtx{NodeID: 4, RegionID: int64p(99), RegionStrict: true}, true},
+		{"严格组 98 不可见", NodeCtx{NodeID: 5, RegionID: int64p(98), RegionStrict: true}, false},
 	}
 	for _, c := range cases {
-		got := UserSeesNode(c.scope, c.region, c.strict, c.nodeID, c.ibIDs, c.full, c.bound, c.boundGrp)
-		if got != c.want {
+		if got := g.NodeVisible(c.n, false, false); got != c.want {
 			t.Fatalf("%s: got %v want %v", c.name, got, c.want)
 		}
 	}
 }
 
-func TestInboundVisible(t *testing.T) {
-	strict := map[int64]bool{6: false, 7: true, 8: true, 9: false}
+// 套餐不勾任何严格勾选 → 裸机 + full + 默认组可见（回归，不能被 2.1 误伤）。
+func TestNoGrantsKeepsBareAndDefault(t *testing.T) {
+	g := UnrestrictedScope()
 	cases := []struct {
-		name       string
-		scope      *Scope
-		nodeRegion *int64
-		nodeID     int64
-		ibRegion   *int64
-		ibID       int64
-		full       bool
-		want       bool
+		name string
+		n    NodeCtx
+		bt   bool
+		big  bool
+		want bool
 	}{
-		{"裸机-可见", UnrestrictedScope(), nil, 1, nil, 100, false, true},
-		{"默认组-可见", UnrestrictedScope(), int64p(6), 1, nil, 100, false, true},
-		{"严格组未勾-不可见", UnrestrictedScope(), int64p(7), 1, nil, 100, false, false},
-		{"严格组勾整组-可见", scopeWith([]int64{7}, nil, nil), int64p(7), 1, nil, 100, false, true},
-		{"严格组勾整台-可见", scopeWith(nil, []int64{1}, nil), int64p(7), 1, nil, 100, false, true},
-		{"严格组只勾该入站-放行", scopeWith(nil, nil, []int64{100}), int64p(7), 1, nil, 100, false, true},
-		{"严格组只勾别的入站-不放行", scopeWith(nil, nil, []int64{101}), int64p(7), 1, nil, 100, false, false},
-		// 入站优先：节点在默认组，但入站自己归严格组 8 且用户没勾 8 → 不放行。
-		{"入站归严格组8未勾-不放行", UnrestrictedScope(), int64p(6), 1, int64p(8), 100, false, false},
-		// 入站优先：节点在严格组 7（未勾），但入站归默认组 9 → 放行。
-		{"入站归默认组-放行", UnrestrictedScope(), int64p(7), 1, int64p(9), 100, false, true},
-		{"显式full兜底-可见", UnrestrictedScope(), int64p(7), 1, nil, 100, true, true},
+		{"裸机可见", NodeCtx{NodeID: 1}, false, false, true},
+		{"显式 full 可见", NodeCtx{NodeID: 2, ExplicitFull: true}, false, false, true},
+		{"默认组本组没绑过→全组可见", NodeCtx{NodeID: 3, RegionID: int64p(1)}, false, false, true},
+		{"默认组绑了别的→不可见", NodeCtx{NodeID: 4, RegionID: int64p(1)}, false, true, false},
+		{"默认组绑了这台→可见", NodeCtx{NodeID: 5, RegionID: int64p(1)}, true, true, true},
+		{"严格组未勾→不可见", NodeCtx{NodeID: 6, RegionID: int64p(99), RegionStrict: true}, false, false, false},
 	}
 	for _, c := range cases {
-		got := InboundVisible(c.scope, c.nodeRegion, c.nodeID, c.ibRegion, strict, c.ibID, c.full)
-		if got != c.want {
+		if got := g.NodeVisible(c.n, c.bt, c.big); got != c.want {
 			t.Fatalf("%s: got %v want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// 「本地节点」开关只砍公共线路，**不砍严格组**（业务口径）。
+func TestIncludeLocalDoesNotCoverStrictGroups(t *testing.T) {
+	// 普通套餐 + 关掉本地节点 → 裸机 / 默认组 / full 都不发。
+	plain := UnrestrictedScope()
+	plain.IncludePublic = false
+	if plain.NodeVisible(NodeCtx{NodeID: 1}, false, false) {
+		t.Fatal("普通套餐关掉本地节点后，裸机不该发")
+	}
+	if plain.NodeVisible(NodeCtx{NodeID: 2, RegionID: int64p(1)}, false, false) {
+		t.Fatal("普通套餐关掉本地节点后，默认组不该发")
+	}
+
+	// 隔离套餐 + 关掉本地节点 + 勾了严格组 99 → 严格组照样发。
+	iso := scopeWith([]int64{99}, nil, nil)
+	iso.IncludePublic = false
+	if !iso.NodeVisible(NodeCtx{NodeID: 3, RegionID: int64p(99), RegionStrict: true}, false, false) {
+		t.Fatal("严格组不该被「本地节点」开关砍掉")
+	}
+	// 但公共线路仍然不发。
+	if iso.NodeVisible(NodeCtx{NodeID: 4}, false, false) {
+		t.Fatal("隔离套餐的裸机不该发")
+	}
+}
+
+// ───────────────────── 2.2 严格组入站不被默认组绑定挡住 ─────────────────────
+//
+// 场景：用户在默认组 1 里早有绑定（所以「这台不是他那一台」），但节点上有条入站
+// 归到「他勾了的严格组 99」→ 节点必须放行，否则那个入口永远看不到。
+func TestStrictInboundRescuesNodeFromDefaultGroupBinding(t *testing.T) {
+	g := scopeWith([]int64{99}, nil, nil)
+	n := NodeCtx{
+		NodeID:               10,
+		RegionID:             int64p(1), // 归默认组 1
+		RegionStrict:         false,
+		InboundIDs:           []int64{100, 101},
+		StrictInboundRegions: []int64{99}, // 其中一条入站归严格组 99
+	}
+
+	// 该用户在默认组 1 里有别的绑定 → 组内跟随本来会把节点判成不可见。
+	if !g.NodeVisible(n, false, true) {
+		t.Fatal("节点上有勾选严格组的入站时应放行（2.2）")
+	}
+	// 对照：入站归的是「没勾的」严格组 98 → 不放行。
+	n.StrictInboundRegions = []int64{98}
+	if g.NodeVisible(n, false, true) {
+		t.Fatal("入站归的是未勾选的严格组，不该放行")
+	}
+}
+
+// 逐入站过滤：同一台机器上，只有「有效归属命中勾选」的入站可见。
+func TestInboundVisible(t *testing.T) {
+	strict := map[int64]bool{1: false, 99: true, 98: true}
+	g := scopeWith([]int64{99}, nil, []int64{700})
+
+	cases := []struct {
+		name    string
+		scope   *Scope
+		nodeReg *int64
+		ibReg   *int64
+		ibID    int64
+		full    bool
+		want    bool
+	}{
+		// AnyGrants 路径：只放行勾选内容
+		{"勾了严格组99→该组入站可见", g, int64p(99), nil, 100, false, true},
+		{"勾了严格组99→别的严格组入站不可见", g, int64p(98), nil, 100, false, false},
+		{"勾了严格组99→裸机入站不可见", g, nil, nil, 100, false, false},
+		{"勾了严格组99→默认组入站不可见", g, int64p(1), nil, 100, false, false},
+		{"勾了单入站700→它可见", g, int64p(98), nil, 700, false, true},
+		{"入站归属优先于节点", g, int64p(99), int64p(98), 100, false, false},
+
+		// 无勾选路径
+		{"无勾选→裸机入站可见", UnrestrictedScope(), nil, nil, 100, false, true},
+		{"无勾选→默认组入站可见", UnrestrictedScope(), int64p(1), nil, 100, false, true},
+		{"无勾选→严格组入站不可见", UnrestrictedScope(), int64p(99), nil, 100, false, false},
+		{"无勾选→full 入站可见", UnrestrictedScope(), int64p(99), nil, 100, true, true},
+	}
+	for _, c := range cases {
+		if got := InboundVisible(c.scope, c.nodeReg, 10, c.ibReg, strict, c.ibID, c.full); got != c.want {
+			t.Fatalf("%s: got %v want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// ───────────────────── SQL 谓词 ─────────────────────
+
+func TestNodeVisibilityFilter(t *testing.T) {
+	strict := map[int64]bool{1: false, 99: true}
+
+	// 有严格勾选：谓词里**不能**出现 full / 裸机 / 默认组（2.1 的变异靶子）。
+	g := scopeWith([]int64{99}, nil, nil)
+	clause, args := NodeVisibilityFilter(g, strict, 7)
+	if strings.Contains(clause, "'full'") || strings.Contains(clause, "IS NULL") {
+		t.Fatalf("有严格勾选时不该再有 full/裸机兜底: %s", clause)
+	}
+	if strings.Contains(clause, "user_nodes") {
+		t.Fatalf("有严格勾选时不该再按绑定过滤: %s", clause)
+	}
+	if !strings.Contains(clause, "n.region_id IN (?)") {
+		t.Fatalf("缺少「勾整组」子句: %s", clause)
+	}
+	// 2.2：还应有「该机器上挂着被勾严格组的入站」子句
+	if !strings.Contains(clause, "xray_inbounds xi") {
+		t.Fatalf("缺少 2.2 的入站子句: %s", clause)
+	}
+	if len(args) != 2 { // 两处 IN 各一份参数
+		t.Fatalf("参数数量应为 2，实际 %v", args)
+	}
+
+	// 无勾选：裸机 + full + 默认组跟随。
+	clause, args = NodeVisibilityFilter(UnrestrictedScope(), strict, 7)
+	if !strings.Contains(clause, "n.dispatch_mode = 'full'") || !strings.Contains(clause, "n.region_id IS NULL") {
+		t.Fatalf("无勾选时应有 full/裸机兜底: %s", clause)
+	}
+	if !strings.Contains(clause, "user_nodes un0") {
+		t.Fatalf("无勾选时默认组应走组内跟随: %s", clause)
+	}
+	if len(args) != 3 { // 默认组 id + userID ×2
+		t.Fatalf("参数数量应为 3，实际 %v", args)
 	}
 }
 
@@ -104,42 +211,10 @@ func TestParseGrants(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseGrants(%q) err: %v", c.in, err)
 		}
-		if len(s.StrictRegions) != c.regions || len(s.StrictNodes) != c.nodes || len(s.StrictInbounds) != c.inbounds || s.AnyGrants != c.anyGrant {
-			t.Fatalf("ParseGrants(%q) = regions=%d nodes=%d inbounds=%d any=%v, want %d/%d/%d %v",
-				c.in, len(s.StrictRegions), len(s.StrictNodes), len(s.StrictInbounds), s.AnyGrants,
-				c.regions, c.nodes, c.inbounds, c.anyGrant)
-		}
-	}
-}
-
-func TestNodeVisibilityFilter(t *testing.T) {
-	// 不受限范围：full / 裸机 / 默认组（组内跟随）三条，默认组只含 strict=false 的 6。
-	strict := map[int64]bool{6: false, 7: true}
-	clause, args := NodeVisibilityFilter(UnrestrictedScope(), strict, 999)
-	if !strings.Contains(clause, "n.dispatch_mode = 'full'") || !strings.Contains(clause, "n.region_id IS NULL") {
-		t.Fatalf("缺少 full/裸机兜底: %s", clause)
-	}
-	if !strings.Contains(clause, "n.region_id IN (?)") {
-		t.Fatalf("缺少默认组 IN: %s", clause)
-	}
-	// 默认组子句带「组内跟随」子查询。
-	if !strings.Contains(clause, "user_nodes un0") || !strings.Contains(clause, "user_nodes un ") {
-		t.Fatalf("默认组缺少组内跟随子查询: %s", clause)
-	}
-	// 参数：默认组 [6] + userID ×2。
-	if len(args) != 3 || args[0].(int64) != 6 || args[1].(int64) != 999 || args[2].(int64) != 999 {
-		t.Fatalf("默认组参数不对: %v", args)
-	}
-	if strings.Contains(clause, "xray_inbounds") {
-		t.Fatalf("不受限范围不该出现入站子查询: %s", clause)
-	}
-
-	// 勾了整组 7 + 整台 37 + 入站 100/101：应出现对应三段。
-	s := scopeWith([]int64{7}, []int64{37}, []int64{100, 101})
-	clause, _ = NodeVisibilityFilter(s, strict, 999)
-	for _, want := range []string{"n.region_id IN (?)", "n.id IN (?)", "EXISTS (SELECT 1 FROM xray_inbounds xi"} {
-		if !strings.Contains(clause, want) {
-			t.Fatalf("缺少片段 %q: %s", want, clause)
+		if len(s.StrictRegions) != c.regions || len(s.StrictNodes) != c.nodes ||
+			len(s.StrictInbounds) != c.inbounds || s.AnyGrants != c.anyGrant {
+			t.Fatalf("ParseGrants(%q) = regions=%d nodes=%d inbounds=%d any=%v",
+				c.in, len(s.StrictRegions), len(s.StrictNodes), len(s.StrictInbounds), s.AnyGrants)
 		}
 	}
 }

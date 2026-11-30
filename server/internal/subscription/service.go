@@ -319,7 +319,12 @@ func (s *Service) getLinks(ctx context.Context, user *User, plan *Plan, cfg *sit
 	email := clientEmail(user.ID)
 	client := ClientForFormat(format)
 
-	if plan == nil || plan.IncludesLocal() {
+	// 本地节点：是否包含公共线路由 groupdispatch.Scope.IncludePublic 决定（节点级过滤）。
+	//
+	// 注意**不能**用 plan.IncludesLocal() 在这里一刀切跳过：那个开关只管公共线路
+	//（裸机 + 默认组），严格组（家宽这类）只由套餐勾选决定 —— 否则「关掉本地节点 +
+	// 勾家宽」的纯隔离套餐会把家宽一起砍掉，等于无法单独卖严格组。
+	{
 		nodes, err := s.repo.SubscribableNodes(ctx, user.Protocol, uint64(user.ID))
 		if err != nil {
 			return nil, err

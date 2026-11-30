@@ -85,10 +85,19 @@ func newRegion05Schema(t *testing.T, schema string) *sql.DB {
 	t.Cleanup(func() { db.Close() })
 
 	ddl := []string{
+		// 组级下发模型：派发要读套餐勾选（plans.plan_grants）+ 地区严格属性。
+		`CREATE TABLE regions (
+			id bigint unsigned NOT NULL AUTO_INCREMENT,
+			name varchar(64) NOT NULL DEFAULT '',
+			sort int NOT NULL DEFAULT 0,
+			strict tinyint(1) NOT NULL DEFAULT 0,
+			PRIMARY KEY (id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 		`CREATE TABLE nodes (
 			id bigint unsigned NOT NULL AUTO_INCREMENT,
 			name varchar(255) NOT NULL DEFAULT '',
 			enabled tinyint(1) NOT NULL DEFAULT 1,
+			region_id bigint unsigned DEFAULT NULL,
 			dispatch_mode varchar(16) NOT NULL DEFAULT 'inherit',
 			PRIMARY KEY (id)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
@@ -96,6 +105,25 @@ func newRegion05Schema(t *testing.T, schema string) *sql.DB {
 			user_id bigint unsigned NOT NULL,
 			node_id bigint unsigned NOT NULL,
 			PRIMARY KEY (user_id, node_id),
+			KEY idx_node (node_id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+		`CREATE TABLE users (
+			id bigint unsigned NOT NULL AUTO_INCREMENT,
+			plan_id bigint unsigned DEFAULT NULL,
+			PRIMARY KEY (id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+		`CREATE TABLE plans (
+			id bigint unsigned NOT NULL AUTO_INCREMENT,
+			include_local tinyint(1) NOT NULL DEFAULT 1,
+			plan_grants json DEFAULT NULL,
+			PRIMARY KEY (id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+		`CREATE TABLE xray_inbounds (
+			id bigint unsigned NOT NULL AUTO_INCREMENT,
+			node_id bigint unsigned NOT NULL,
+			region_id bigint unsigned DEFAULT NULL,
+			enabled tinyint(1) NOT NULL DEFAULT 1,
+			PRIMARY KEY (id),
 			KEY idx_node (node_id)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	}
@@ -107,14 +135,18 @@ func newRegion05Schema(t *testing.T, schema string) *sql.DB {
 	return db
 }
 
-// seedRegion05 造 3 个 enabled 节点（id 1/2/3）+ 1 个 enabled=0 的节点（id 4）。
+// seedRegion05 造 1 个默认组 + 3 个 enabled 节点（id 1/2/3）+ 1 个 enabled=0 的节点（id 4）。
+//
+// 节点都放进**默认组**，这样「每人 1 台」的组内跟随才有意义：
+// 裸机在任何情况下都是全量下发，测不出绑定语义。
 func seedRegion05(t *testing.T, db *sql.DB) {
 	t.Helper()
 	stmts := []string{
-		"INSERT INTO nodes (id, name, enabled) VALUES (1, 'hk-1', 1)",
-		"INSERT INTO nodes (id, name, enabled) VALUES (2, 'jp-1', 1)",
-		"INSERT INTO nodes (id, name, enabled) VALUES (3, 'us-1', 1)",
-		"INSERT INTO nodes (id, name, enabled) VALUES (4, 'off-1', 0)",
+		"INSERT INTO regions (id, name, strict) VALUES (1, '香港', 0)",
+		"INSERT INTO nodes (id, name, enabled, region_id) VALUES (1, 'hk-1', 1, 1)",
+		"INSERT INTO nodes (id, name, enabled, region_id) VALUES (2, 'hk-2', 1, 1)",
+		"INSERT INTO nodes (id, name, enabled, region_id) VALUES (3, 'hk-3', 1, 1)",
+		"INSERT INTO nodes (id, name, enabled, region_id) VALUES (4, 'hk-off', 0, 1)",
 	}
 	for _, stmt := range stmts {
 		if _, err := db.Exec(stmt); err != nil {

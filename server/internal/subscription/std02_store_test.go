@@ -126,23 +126,45 @@ func newStd02SubDB(t *testing.T, caseName string) (*sql.DB, string) {
 			t.Fatalf("建表失败: %v\n语句: %s", err, stmt)
 		}
 	}
-	// ensureSchema 在启动时补的列/表（schema.sql 是全新安装形态，没有 user_nodes 与这两列）。
+	// ensureSchema 在启动时补的列/表（schema.sql 是全新安装形态，可能缺 user_nodes 与这几列）。
+	// 重复列（1060）/ 重复表（1050）忽略：这些语句就是「幂等补列」的语义。
 	for _, ddl := range []string{
 		"ALTER TABLE plans ADD COLUMN region_ids json DEFAULT NULL",
+		"ALTER TABLE plans ADD COLUMN plan_grants json DEFAULT NULL",
+		"ALTER TABLE xray_inbounds ADD COLUMN region_id bigint unsigned DEFAULT NULL",
 		"ALTER TABLE nodes ADD COLUMN region_id bigint unsigned DEFAULT NULL",
 		"ALTER TABLE nodes ADD COLUMN dispatch_mode varchar(16) NOT NULL DEFAULT 'inherit'",
-		`CREATE TABLE user_nodes (
+		`CREATE TABLE IF NOT EXISTS regions (
+			id bigint unsigned NOT NULL AUTO_INCREMENT,
+			name varchar(64) NOT NULL DEFAULT '',
+			sort int NOT NULL DEFAULT 0,
+			strict tinyint(1) NOT NULL DEFAULT 0,
+			PRIMARY KEY (id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+		`CREATE TABLE IF NOT EXISTS user_nodes (
 			user_id bigint unsigned NOT NULL,
 			node_id bigint unsigned NOT NULL,
 			PRIMARY KEY (user_id, node_id),
 			KEY idx_node (node_id)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	} {
-		if _, err := db.Exec(ddl); err != nil {
+		if _, err := db.Exec(ddl); err != nil && !isDuplicateDDLError(err) {
 			t.Fatalf("补列失败（%s）: %v", ddl, err)
 		}
 	}
+	// 一台「默认组」：节点都放进来，绑定的「每人 1 台」才有意义（裸机是全量，测不出过滤）。
+	if _, err := db.Exec("INSERT INTO regions (id, name, sort, strict) VALUES (1, '香港', 1, 0)"); err != nil {
+		t.Fatalf("插入默认组失败: %v", err)
+	}
 	return db, schema
+}
+
+
+// isDuplicateDDLError 判断「列/表/索引已存在」这类幂等补列可忽略的错误。
+func isDuplicateDDLError(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "Duplicate column name") ||
+		strings.Contains(msg, "already exists")
 }
 
 // subMustExec 插数据失败即 Fatal。
@@ -156,8 +178,8 @@ func subMustExec(t *testing.T, db *sql.DB, query string, args ...any) {
 // addXrayNode 插一台「可订阅」的 xray 节点（本地拼链，不需要面板 HTTP）。
 func addXrayNode(t *testing.T, db *sql.DB, id int64, name, host string, sort int64) {
 	t.Helper()
-	subMustExec(t, db, `INSERT INTO nodes (id, name, host, port, scheme, web_base_path, username, enabled, driver_type, verify_ssl, status)
-		VALUES (?, ?, ?, 443, 'https', '', 'admin', 1, 'xray', 0, 'online')`, id, name, host)
+	subMustExec(t, db, `INSERT INTO nodes (id, name, host, port, scheme, web_base_path, username, enabled, driver_type, verify_ssl, status, region_id)
+		VALUES (?, ?, ?, 443, 'https', '', 'admin', 1, 'xray', 0, 'online', 1)`, id, name, host)
 	subMustExec(t, db, `INSERT INTO xray_inbounds (node_id, tag, remark, protocol, port, listen, settings, stream_settings, enabled, sort)
 		VALUES (?, ?, ?, 'vless', 443, '0.0.0.0', ?, ?, 1, ?)`,
 		id, "inbound-"+name, name,

@@ -58,13 +58,15 @@ CREATE TABLE regions (
 CREATE TABLE plans (
   id bigint unsigned NOT NULL AUTO_INCREMENT,
   plan_grants json DEFAULT NULL,
+  region_ids json DEFAULT NULL,
   PRIMARY KEY (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE xray_inbounds (
   id bigint unsigned NOT NULL AUTO_INCREMENT,
   node_id bigint unsigned NOT NULL,
   enabled tinyint(1) NOT NULL DEFAULT 1,
+  region_id bigint unsigned DEFAULT NULL,
   PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 `
@@ -188,8 +190,18 @@ func TestEligibleProtocolCountsByNodeScope(t *testing.T) {
 	// 这里直接把 user2 绑到 nodeE，再另建 nodeG 演示「本组有绑定但本节点没绑」）。
 	const nodeG int64 = 207
 	mustExec("INSERT INTO nodes (id, region_id, dispatch_mode) VALUES (?, 8, 'inherit')", nodeG)
+	// 默认组是「每人 1 台」：要让某台机器的可见人数为 1，**同组的其他用户也必须各有绑定**
+	// （否则「本组没绑过 → 全组可见」会让他们也算进来）。
+	//
+	// 用户 1 在组 7 绑 nodeA、在组 8 绑 nodeG；用户 2/3 在组 7 绑 nodeH、在组 8 绑 nodeG。
+	const nodeH int64 = 208
+	mustExec("INSERT INTO nodes (id, region_id, dispatch_mode) VALUES (?, 7, 'inherit')", nodeH)
 	mustExec("INSERT INTO user_nodes (user_id, node_id) VALUES (1, ?)", nodeA)
-	mustExec("INSERT INTO user_nodes (user_id, node_id) VALUES (2, ?)", nodeG)
+	mustExec("INSERT INTO user_nodes (user_id, node_id) VALUES (2, ?)", nodeH)
+	mustExec("INSERT INTO user_nodes (user_id, node_id) VALUES (3, ?)", nodeH)
+	for _, uid := range []int64{1, 2, 3} {
+		mustExec("INSERT INTO user_nodes (user_id, node_id) VALUES (?, ?)", uid, nodeG)
+	}
 
 	// ① 节点 A（默认组 7，本组只绑了 user1）→ 只算 user1。
 	gotA, err := store.EligibleProtocolCounts(ctx, nodeA)
@@ -214,8 +226,9 @@ func TestEligibleProtocolCountsByNodeScope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EligibleProtocolCounts(B) 报错: %v", err)
 	}
-	if gotB["vless"] != 3 || len(gotB) != 1 {
-		t.Fatalf("节点 B（裸机/full）期望全量 vless:3，实际 %v", gotB)
+	// 用户 3 的套餐勾了严格组 9 → 隔离套餐，裸机对他一律不发（隔离只发隔离）。
+	if gotB["vless"] != 2 || len(gotB) != 1 {
+		t.Fatalf("节点 B（裸机/full）期望 vless:2（用户 3 是隔离套餐不算），实际 %v", gotB)
 	}
 
 	// ④ 节点 C（裸机、无地区）：全量 3。
@@ -223,8 +236,8 @@ func TestEligibleProtocolCountsByNodeScope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EligibleProtocolCounts(C) 报错: %v", err)
 	}
-	if gotC["vless"] != 3 || len(gotC) != 1 {
-		t.Fatalf("节点 C（裸机）期望全量 vless:3，实际 %v", gotC)
+	if gotC["vless"] != 2 || len(gotC) != 1 {
+		t.Fatalf("节点 C（裸机）期望 vless:2（用户 3 是隔离套餐不算），实际 %v", gotC)
 	}
 
 	// ⑤ 节点 E（默认组 8，本组有绑定但在 G 上，本节点没绑人）→ 0 人。

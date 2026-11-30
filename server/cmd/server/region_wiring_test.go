@@ -62,6 +62,7 @@ CREATE TABLE regions (
   id bigint unsigned NOT NULL AUTO_INCREMENT,
   name varchar(64) NOT NULL,
   sort int NOT NULL DEFAULT 0,
+  strict tinyint(1) NOT NULL DEFAULT 0,
   created_at timestamp NULL DEFAULT NULL,
   updated_at timestamp NULL DEFAULT NULL,
   PRIMARY KEY (id),
@@ -75,6 +76,7 @@ CREATE TABLE nodes (
   status varchar(16) NOT NULL DEFAULT 'offline',
   capacity int DEFAULT NULL,
   region_id bigint unsigned DEFAULT NULL,
+  dispatch_mode varchar(16) NOT NULL DEFAULT 'inherit',
   PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -94,9 +96,11 @@ CREATE TABLE users (
 CREATE TABLE plans (
   id bigint unsigned NOT NULL AUTO_INCREMENT,
   name varchar(64) NOT NULL,
+  include_local tinyint(1) NOT NULL DEFAULT 1,
+  plan_grants json DEFAULT NULL,
   region_ids json DEFAULT NULL,
   PRIMARY KEY (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 `
 
 // openWiringDB 建一个独立库并建好五张表（连不上 MySQL 就 skip）。
