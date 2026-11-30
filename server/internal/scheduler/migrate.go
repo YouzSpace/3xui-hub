@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math"
 	"time"
+
+	"controlhub-server/internal/nodestore"
 )
 
 // 迁移分批：每批 1000 条、批间 sleep 10ms，避免一次搬几万人把库压住。
@@ -37,6 +39,11 @@ func (s *Scheduler) Migrate(ctx context.Context, fromNodeID, toNodeID int64, cou
 		return 0, fmt.Errorf("scheduler: 源节点与目标节点相同（%d）", fromNodeID)
 	}
 	if err := s.ensureNodesExist(ctx, fromNodeID, toNodeID); err != nil {
+		return 0, err
+	}
+	// 同组校验（返工说明 3.2）：源 / 目标必须在同一个组（都裸机也算同组）。
+	// 跨组迁移会让用户在订阅里直接丢失这台机器，且没有任何提示 —— 直接拒绝。
+	if err := s.ensureSameGroup(ctx, fromNodeID, toNodeID); err != nil {
 		return 0, err
 	}
 	limit, err := s.targetMigrateLimit(ctx, toNodeID, count)
@@ -83,7 +90,83 @@ func (s *Scheduler) Migrate(ctx context.Context, fromNodeID, toNodeID int64, cou
 		case <-time.After(migrateBatchInterval):
 		}
 	}
+	// 迁移后 bump（返工说明 3.4）：迁移只改 user_nodes，节点不会感知到配置变化。
+	// 两个节点各递增一次 config_version，让它们立刻重拉配置 —— 否则要等 5 分钟对账，
+	// 期间「旧机该删没删、新机该加没加」，用户可能连不上。
+	if moved > 0 {
+		if err := s.bumpMigratedNodes(ctx, fromNodeID, toNodeID); err != nil {
+			return moved, err
+		}
+	}
 	return moved, nil
+}
+
+// ensureSameGroup 校验源 / 目标节点归属同一个组（region_id 相同；都 NULL 也算同组）。
+//
+// 严格组不参与分配/迁移，所以这里只按 region_id 比：0 台机器跨组迁移会让用户的
+// 订阅里凭空少一台机器（他的绑定还挂在旧组），是必须拦住的操作。
+func (s *Scheduler) ensureSameGroup(ctx context.Context, fromNodeID, toNodeID int64) error {
+	fromRegion, fromNode, err := s.nodeRegion(ctx, fromNodeID)
+	if err != nil {
+		return err
+	}
+	toRegion, toNode, err := s.nodeRegion(ctx, toNodeID)
+	if err != nil {
+		return err
+	}
+	same := (fromRegion == nil && toRegion == nil) ||
+		(fromRegion != nil && toRegion != nil && *fromRegion == *toRegion)
+	if same {
+		return nil
+	}
+	return fmt.Errorf("源与目标不在同一分组（%s → %s），迁移会导致用户订阅丢失；请先在「地区」页把目标机器归到同一组",
+		nodeGroupLabel(fromNode, fromRegion), nodeGroupLabel(toNode, toRegion))
+}
+
+// nodeRegion 读节点的 region_id 与名字（region_id 为 NULL 表示裸机）。
+func (s *Scheduler) nodeRegion(ctx context.Context, nodeID int64) (*int64, string, error) {
+	var (
+		region sql.NullInt64
+		name   sql.NullString
+	)
+	err := s.db.QueryRowContext(ctx, "SELECT region_id, name FROM nodes WHERE id = ?", nodeID).
+		Scan(&region, &name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, "", fmt.Errorf("scheduler: 节点 %d 不存在", nodeID)
+	}
+	if err != nil {
+		return nil, "", fmt.Errorf("查询节点 %d 分组失败: %w", nodeID, err)
+	}
+	var ptr *int64
+	if region.Valid {
+		v := region.Int64
+		ptr = &v
+	}
+	return ptr, name.String, nil
+}
+
+// nodeGroupLabel 生成可读的「哪台机器 / 哪个组」，用于错误文案。
+func nodeGroupLabel(nodeName string, region *int64) string {
+	group := "裸机（未归组）"
+	if region != nil {
+		group = fmt.Sprintf("组#%d", *region)
+	}
+	if nodeName == "" {
+		return group
+	}
+	return nodeName + "（" + group + "）"
+}
+
+// bumpMigratedNodes 对源 / 目标各递增一次 config_version（行锁内递增，复用 nodestore）。
+func (s *Scheduler) bumpMigratedNodes(ctx context.Context, fromNodeID, toNodeID int64) error {
+	now := time.Now()
+	if _, err := nodestore.BumpConfigVersion(ctx, s.db, fromNodeID, now); err != nil {
+		return fmt.Errorf("迁移后递增源节点配置版本失败: %w", err)
+	}
+	if _, err := nodestore.BumpConfigVersion(ctx, s.db, toNodeID, now); err != nil {
+		return fmt.Errorf("迁移后递增目标节点配置版本失败: %w", err)
+	}
+	return nil
 }
 
 // migrateBatch 用一个事务搬一批用户（并写入这一批的迁移历史），整批成功或整批回滚。
