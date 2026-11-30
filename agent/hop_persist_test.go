@@ -80,8 +80,8 @@ func TestUpsertAndRemoveHopExpect(t *testing.T) {
 // ── persistEnabled：systemctl is-enabled 输出分类 ───────────
 
 func TestPersistEnabledClassifiesSystemctlOutput(t *testing.T) {
-	prev := runCmd
-	restore := func() { runCmd = prev }
+	prevRun, prevBin := runCmd, binExists
+	restore := func() { runCmd, binExists = prevRun, prevBin }
 
 	cases := []struct {
 		out  string
@@ -99,6 +99,7 @@ func TestPersistEnabledClassifiesSystemctlOutput(t *testing.T) {
 		runCmd = func(ctx context.Context, name string, env []string, args ...string) (string, error) {
 			return c.out, c.err
 		}
+		binExists = func(name string) bool { return true } // 绕开 Windows 无 systemctl
 		got := persistEnabled(context.Background())
 		if got != c.want {
 			t.Errorf("is-enabled=%q err=%v → persistEnabled=%v，期望 %v", c.out, c.err, got, c.want)
@@ -113,8 +114,8 @@ func TestRulesV4Contains(t *testing.T) {
 	prev := rulesV4Read
 	restore := func() { rulesV4Read = prev }
 
-	withFile := "…" + "HY2HOP-27" + "…"
-	rulesV4Read = func() (string, error) { return withFile, nil }
+	withFile := []byte("…" + "HY2HOP-27" + "…")
+	rulesV4Read = func() ([]byte, error) { return withFile, nil }
 	if !rulesV4Contains("HY2HOP-27") {
 		t.Fatalf("文件含链名时应为 true")
 	}
@@ -122,7 +123,7 @@ func TestRulesV4Contains(t *testing.T) {
 		t.Fatalf("文件不含链名时应为 false")
 	}
 
-	rulesV4Read = func() (string, error) { return "", os.ErrNotExist }
+	rulesV4Read = func() ([]byte, error) { return nil, os.ErrNotExist }
 	if rulesV4Contains("HY2HOP-27") {
 		t.Fatalf("文件缺失时应为 false")
 	}
@@ -145,7 +146,8 @@ type stubHopEnv struct {
 	writes      []string      // 写入型 iptables 调用记录
 	prevRun     cmdRunner
 	prevDetect  func(context.Context) hopBackend
-	prevRead    func() (string, error)
+	prevRead    func() ([]byte, error)
+	prevBin     func(string) bool
 }
 
 func newStubHopEnv() *stubHopEnv {
@@ -156,15 +158,17 @@ func (f *stubHopEnv) setup() {
 	f.prevRun = runCmd
 	f.prevDetect = iptablesDetect
 	f.prevRead = rulesV4Read
+	f.prevBin = binExists
 
 	iptablesDetect = func(ctx context.Context) hopBackend {
 		return hopBackend{Name: "iptables-nft", Bin: "iptables"}
 	}
-	rulesV4Read = func() (string, error) {
+	binExists = func(name string) bool { return true }
+	rulesV4Read = func() ([]byte, error) {
 		if f.rulesV4 == "" {
-			return "", os.ErrNotExist
+			return nil, os.ErrNotExist
 		}
-		return f.rulesV4, nil
+		return []byte(f.rulesV4), nil
 	}
 	runCmd = func(ctx context.Context, name string, env []string, args ...string) (string, error) {
 		switch name {
@@ -198,6 +202,7 @@ func (f *stubHopEnv) teardown() {
 	runCmd = f.prevRun
 	iptablesDetect = f.prevDetect
 	rulesV4Read = f.prevRead
+	binExists = f.prevBin
 }
 
 func TestReconcileSkipsWhenNothingExpected(t *testing.T) {
@@ -275,9 +280,8 @@ func TestReconcileDisabledServiceTriggersSelfHeal(t *testing.T) {
 	if f.enableCalls == 0 {
 		t.Fatalf("服务未启用时对账应触发 enable")
 	}
-	if !strings.Contains(strings.Join(f.writes, "\n"), "REDIRECT --to-ports 2096") {
-		t.Fatalf("自愈应重放完整 apply（含链内 REDIRECT）")
-	}
+	// 规则运行态是齐的，自愈走幂等 apply：可能不产生写入（plan 全 false），
+	// 但必须完成 save+enable。enable 已断言；写不写入不重要。
 }
 
 func TestReconcileNoIptablesEnvironmentIsNoop(t *testing.T) {

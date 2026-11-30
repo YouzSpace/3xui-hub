@@ -62,6 +62,17 @@ type cmdRunner func(ctx context.Context, name string, env []string, args ...stri
 
 var runCmd cmdRunner = execCommand
 
+// iptablesDetect iptables 探测缝（测试替换绕开 lookPath；nil = 走真实探测）。
+var iptablesDetect func(ctx context.Context) hopBackend
+
+// binExists 命令存在性检查缝（测试替换；生产走 lookPath）。
+var binExists = commandExists
+
+// rulesV4Read 落盘文件读取缝（测试替换指向临时文件）。
+var rulesV4Read = func() ([]byte, error) {
+	return os.ReadFile(iptablesRulesV4)
+}
+
 // hopExtraPath 系统工具常见落点。systemd 单元的 PATH 只保证 /usr/bin:/bin，
 // 而 iptables 在 Debian 系可能在 /usr/sbin —— agent 以 root 跑，缺 sbin 会让
 // LookPath 找不到 iptables（表现为「明明装了却说缺依赖」）。
@@ -565,7 +576,7 @@ func probeBackendName(ctx context.Context) string {
 // 缺了就用 apt-get 装（issue #94 R2 第 6 条），返回值里带上装了什么。
 func ensureHopBackend(ctx context.Context, needPersist bool) (hopBackend, []string, error) {
 	backend := detectHopBackend(ctx)
-	if backend.Bin != "" && (!needPersist || commandExists("netfilter-persistent")) {
+	if backend.Bin != "" && (!needPersist || binExists("netfilter-persistent")) {
 		return backend, nil, nil
 	}
 
@@ -577,7 +588,7 @@ func ensureHopBackend(ctx context.Context, needPersist bool) (hopBackend, []stri
 	if backend.Bin == "" {
 		return backend, installed, fmt.Errorf("安装后仍找不到 iptables")
 	}
-	if needPersist && !commandExists("netfilter-persistent") {
+	if needPersist && !binExists("netfilter-persistent") {
 		return backend, installed, fmt.Errorf("安装后仍找不到 netfilter-persistent")
 	}
 
@@ -638,7 +649,7 @@ func readNatRules(ctx context.Context, b hopBackend) ([]iptablesRule, error) {
 
 // persistHopRules 落盘运行态规则（唯一允许的重启后保活手段；不重启服务）。
 func persistHopRules(ctx context.Context) error {
-	if !commandExists("netfilter-persistent") {
+	if !binExists("netfilter-persistent") {
 		return fmt.Errorf("netfilter-persistent 不可用，无法持久化（重启后规则会消失）")
 	}
 	out, err := runCmd(ctx, "netfilter-persistent", nil, "save")
@@ -653,7 +664,7 @@ func persistHopRules(ctx context.Context) error {
 // save 只写文件，开机有没有人读这个文件取决于服务是否启用 —— S1 事故根因
 // （2026-11-30）：服务被 disable 后每次 apply 照常 save 成功，重启后规则全部消失。
 func persistEnabled(ctx context.Context) bool {
-	if !commandExists("systemctl") {
+	if !binExists("systemctl") {
 		return false
 	}
 	out, err := runCmd(ctx, "systemctl", nil, "is-enabled", "netfilter-persistent")
@@ -667,7 +678,7 @@ func ensurePersistEnabled(ctx context.Context) error {
 	if persistEnabled(ctx) {
 		return nil
 	}
-	if !commandExists("systemctl") {
+	if !binExists("systemctl") {
 		return fmt.Errorf("无 systemctl，无法启用 netfilter-persistent（重启后规则会消失，请手工处理）")
 	}
 	if _, err := runCmd(ctx, "systemctl", nil, "enable", "netfilter-persistent"); err != nil {
@@ -678,11 +689,6 @@ func ensurePersistEnabled(ctx context.Context) error {
 	}
 
 	return nil
-}
-
-// rulesV4Read 落盘文件读取缝（测试替换指向临时文件）。
-var rulesV4Read = func() (string, error) {
-	return os.ReadFile(iptablesRulesV4)
 }
 
 // rulesV4Contains 落盘文件里是否已包含本入站的链（save 成功 ≠ 内容真的写进去了，
@@ -1202,7 +1208,7 @@ func runFirewallHopStatus(_ Paths, cmd Command) AckResult {
 	ctx := context.Background()
 	res := hopStatusResult{
 		Backend:          probeBackendName(ctx),
-		PersistAvailable: commandExists("netfilter-persistent"),
+		PersistAvailable: binExists("netfilter-persistent"),
 		PersistEnabled:   persistEnabled(ctx),
 		Chains:           []hopChainStatus{},
 	}
