@@ -181,8 +181,10 @@ const serverName = (ib) => ib.__nodeName || ib.node_name || '—'
               <td><Badge :variant="protocolVariant(ib.protocol)">{{ protocolLabel[ib.protocol] || ib.protocol }}</Badge></td>
               <td class="mono">{{ ib.port }}</td>
               <td class="mono">
-                {{ ib.network }}
-                <span v-if="hopBadge(ib)" class="an-hop"> · {{ hopBadge(ib) }}</span>
+                <div class="an-transport-cell">
+                  <span>{{ ib.network }}</span>
+                  <span v-if="hopBadge(ib)" class="an-hop">{{ hopBadge(ib) }}</span>
+                </div>
               </td>
               <td>
                 <Badge :variant="securityVariant(ib.security)">{{ ib.security === 'reality' ? 'Reality' : ib.security === 'tls' ? 'TLS' : '无' }}</Badge>

@@ -430,6 +430,9 @@
 .an-status-cell {
   white-space: nowrap;
 }
+/* 注意：这些 flex 容器挂在 <td> 内部的 div 上，**绝不能直接写在 td 上**。
+   td 变 display:flex 会退出表格列模型，导致表头与表体列宽错位
+   （v3.5.0 起的「名称列和 IP 列上下对不上」就是这个问题）。 */
 .an-name-cell {
   display: flex;
   align-items: center;
@@ -443,6 +446,14 @@
 .an-name-cell .an-region {
   color: var(--text-muted);
   font-size: var(--text-xs);
+}
+/* IP 列：多域名/多地址各占一行，不再用 " / " 拼在一行把列撑宽。 */
+.an-ip {
+  white-space: normal;
+}
+.an-ip .an-ip-line {
+  display: block;
+  white-space: nowrap;
 }
 .an-version {
   display: flex;

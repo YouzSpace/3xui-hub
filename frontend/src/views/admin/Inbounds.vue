@@ -69,12 +69,25 @@ const sortMode = ref(readPref(SORT_KEY, SORT_MODES, 'default'))
 watch(sortMode, (v) => writePref(SORT_KEY, v))
 
 const search = ref('')
+// 首屏默认选中第一台服务器（加载完节点列表后填），所以这里初值不是 'all'
 const serverFilter = ref('all')
+// 首台节点 id：节点列表拉到后才知道
+const firstNodeId = ref(null)
+// 首屏加载中：屏蔽 serverFilter 的 watch（避免与 fetchInitial 自己那次 apply 重复）
+let initializing = false
 const regionFilter = ref('all')
 const protocolFilter = ref('all')
 const statusFilter = ref('all') // all / running / issue / disabled
 
-/* ── 数据：全部 xray 服务器 × 各自入站 ──────────────────────────── */
+/* ── 数据：按需加载（默认只拉第一台 xray 服务器） ────────────────
+ *
+ * 历史实现是「打开页面就把所有服务器的入站 + 出站全拉一遍」（7 台 = 15 个请求），
+ * 机器一多首屏就卡住。现在改成：
+ *   1. 先只拉服务器列表（1 个请求）
+ *   2. 默认选中第一台 xray 服务器，只拉这一台的入站/出站
+ *   3. 下拉切到别的服务器时才懒加载那一台；切到「全部服务器」才拉剩下的所有台
+ * 每台的结果缓存在 nodeCache 里，来回切不再重复请求。
+ */
 
 const nodes = ref([])
 const loading = ref(true)
@@ -87,6 +100,11 @@ const hopMinAgentVersion = ref('1.0.7')
 // 「是否中转」来自出站：某个节点的某个入站被别的节点当日中转目标时，记在目标入站上
 const relayTargets = ref(new Set()) // `${nodeId}:${inboundId}`
 
+// nodeCache: nodeId -> { node, inbounds, outbounds, hopSupported, hopMinAgentVersion } | { error }
+const nodeCache = ref({})
+// 同一台的并发请求合并成一个 promise（切来切去 / 全量并发都不会重复打接口）
+const nodeInFlight = new Map()
+
 const isXrayNode = (n) => n?.driver_type === 'xray'
 
 /** 把「是否被当中转落地」写到行上（视图组件直接读 ib.__relayed）。 */
@@ -96,78 +114,141 @@ const applyRelayFlags = () => {
   }
 }
 
-/** 拉一台服务器：失败只记下来，不拖垮整页。 */
-const fetchNode = async (n) => {
-  try {
-    const [data, outboundData] = await Promise.all([
-      adminApi.listXrayInbounds(n.id),
-      adminApi.listXrayOutbounds(n.id).catch(() => null),
-    ])
-    return { node: n, data, outbounds: outboundData?.outbounds || [] }
-  } catch (e) {
-    return { node: n, error: e, outbounds: [] }
+/** 拉一台服务器的入站 + 出站（带缓存 + 并发去重；失败降级成 error 条目，不拖垮整页）。 */
+const fetchNode = (n) => {
+  if (nodeCache.value[n.id] && !nodeCache.value[n.id].error) {
+    return Promise.resolve(nodeCache.value[n.id])
+  }
+  if (nodeInFlight.has(n.id)) return nodeInFlight.get(n.id)
+
+  const p = (async () => {
+    let entry
+    try {
+      const [data, outbounds] = await Promise.all([
+        adminApi.listXrayInbounds(n.id),
+        adminApi.listXrayOutbounds(n.id).catch(() => null),
+      ])
+      entry = {
+        node: n,
+        inbounds: data?.inbounds || [],
+        hopSupported: data?.hop_supported !== false,
+        hopMinAgentVersion: data?.hop_min_agent_version || '',
+        outbounds: outbounds?.outbounds || [],
+      }
+    } catch (e) {
+      entry = { node: n, error: e, inbounds: [], outbounds: [], hopSupported: false }
+    }
+    nodeCache.value = { ...nodeCache.value, [n.id]: entry }
+    nodeInFlight.delete(n.id)
+    return entry
+  })()
+  nodeInFlight.set(n.id, p)
+  return p
+}
+
+/** 把 entries 合并进 rows（hop 能力 / 中转落地 / 勾选清理 / 失败汇总都只在这里做一次）。 */
+const buildRows = (entries) => {
+  const out = []
+  const hopMap = { ...hopSupportedByNode.value }
+  const targets = new Set()
+  const failed = []
+  for (const r of entries) {
+    if (!r) continue
+    hopMap[r.node.id] = r.hopSupported !== false
+    if (r.hopMinAgentVersion) hopMinAgentVersion.value = r.hopMinAgentVersion
+    // 中转落地：出站里带 relay_target_* 的 (目标节点, 目标入站) 就是被中转的入站
+    for (const ob of r.outbounds || []) {
+      if (ob.relay_target_node_id != null && ob.relay_target_inbound_id != null) {
+        targets.add(`${ob.relay_target_node_id}:${ob.relay_target_inbound_id}`)
+      }
+    }
+    if (r.error) {
+      failed.push(r.node.name)
+      continue
+    }
+    for (const ib of r.inbounds || []) {
+      out.push({
+        ...ib,
+        __nodeId: r.node.id,
+        __nodeName: r.node.name,
+        __nodeOnline: r.node.status === 'online',
+        __regionName: ib.region_name || '',
+      })
+    }
+  }
+  hopSupportedByNode.value = hopMap
+  relayTargets.value = targets
+  rows.value = out
+  applyRelayFlags()
+  // 勾选里已经不在的入站（被别处删掉 / 切走了别的服务器）要清出去
+  const alive = new Set(out.map((ib) => `${ib.__nodeId}:${ib.id}`))
+  selectedKeys.value = selectedKeys.value.filter((k) => alive.has(k))
+  if (failed.length) {
+    loadError.value = `${failed.length} 台服务器的入站加载失败：${failed.join('、')}（其余已显示）`
   }
 }
 
-const fetchAll = async () => {
+/**
+ * 唯一的加载入口：按给定节点集合拉数据并渲染。
+ * 首屏 / 切服务器 / 切「全部」/ 编辑后重载 全部走这一个函数，不做第二套逻辑。
+ * ids 为空表示「不加载任何节点」（例如没有 xray 服务器）。
+ */
+const apply = async (ids) => {
   loading.value = true
   loadError.value = ''
   try {
-    const res = await adminApi.listNodes({ all: 1 })
-    const list = (Array.isArray(res) ? res : []).filter(isXrayNode)
-    nodes.value = list
-
-    const results = await Promise.all(list.map(fetchNode))
-
-    const out = []
-    const hopMap = {}
-    const targets = new Set()
-    const failed = []
-    for (const r of results) {
-      hopMap[r.node.id] = r.data?.hop_supported !== false
-      if (r.data?.hop_min_agent_version) hopMinAgentVersion.value = r.data.hop_min_agent_version
-      // 中转落地：出站里带 relay_target_* 的 (目标节点, 目标入站) 就是被中转的入站
-      for (const ob of r.outbounds) {
-        if (ob.relay_target_node_id != null && ob.relay_target_inbound_id != null) {
-          targets.add(`${ob.relay_target_node_id}:${ob.relay_target_inbound_id}`)
-        }
-      }
-      if (r.error) {
-        failed.push(r.node.name)
-        continue
-      }
-      for (const ib of r.data?.inbounds || []) {
-        out.push({
-          ...ib,
-          __nodeId: r.node.id,
-          __nodeName: r.node.name,
-          __nodeOnline: r.node.status === 'online',
-          __regionName: ib.region_name || '',
-        })
-      }
+    const list = ids.map((id) => nodes.value.find((x) => x.id === id)).filter(Boolean)
+    if (!list.length) {
+      rows.value = []
+      return
     }
-    hopSupportedByNode.value = hopMap
-    relayTargets.value = targets
-    rows.value = out
-    applyRelayFlags()
-    // 勾选里已经不在的入站（被别处删掉）要清出去，否则批量操作会带上不存在的条目
-    const alive = new Set(out.map((ib) => `${ib.__nodeId}:${ib.id}`))
-    selectedKeys.value = selectedKeys.value.filter((k) => alive.has(k))
-    if (failed.length) {
-      loadError.value = `${failed.length} 台服务器的入站加载失败：${failed.join('、')}（其余已显示）`
-    }
+    buildRows(await Promise.all(list.map(fetchNode)))
   } catch (e) {
     loadError.value = e.message || '加载失败'
-    nodes.value = []
     rows.value = []
   } finally {
     loading.value = false
   }
 }
 
-const reload = async () => fetchAll()
+/** 当前筛选要展示的节点集合：具体服务器 → 该台；all → 全部 xray 服务器。 */
+const targetIds = computed(() =>
+  serverFilter.value === 'all' ? nodes.value.map((n) => n.id) : [serverFilter.value],
+)
 
-onMounted(fetchAll)
+/**
+ * 首屏：拉服务器列表（1 个请求）+ 只加载第一台，不全量。
+ * 全量只在用户显式选「全部服务器」时才发生。
+ */
+const fetchInitial = async () => {
+  loading.value = true
+  loadError.value = ''
+  initializing = true // 屏蔽下面设置 serverFilter 引发的 watch
+  try {
+    const res = await adminApi.listNodes({ all: 1 })
+    nodes.value = (Array.isArray(res) ? res : []).filter(isXrayNode)
+    const firstId = nodes.value[0]?.id ?? null
+    firstNodeId.value = firstId
+    // 默认选中第一台（用户选择：列表里的第一台）；没有节点时退回 all
+    serverFilter.value = firstId ?? 'all'
+  } catch (e) {
+    loadError.value = e.message || '加载失败'
+    nodes.value = []
+  } finally {
+    initializing = false
+  }
+  await apply(targetIds.value)
+}
+
+const reload = async () => {
+  // 让当前这批节点的缓存失效，再按当前筛选重拉（编辑/删除后拿最新数据）
+  const next = { ...nodeCache.value }
+  for (const id of targetIds.value) delete next[id]
+  nodeCache.value = next
+  await apply(targetIds.value)
+}
+
+onMounted(fetchInitial)
 
 /* ── 筛选选项 ──────────────────────────────────────────────────── */
 
@@ -261,12 +342,19 @@ const hasFilters = computed(
 
 const resetFilters = () => {
   search.value = ''
-  serverFilter.value = 'all'
+  serverFilter.value = firstNodeId.value ?? 'all'
   regionFilter.value = 'all'
   protocolFilter.value = 'all'
   relayFilter.value = 'all'
   statusFilter.value = 'all'
 }
+
+// 切服务器 = 换数据源：只拉这一台（全部服务器则拉全量），不再首屏全拉。
+// initializing 期间不响应（首屏由 fetchInitial 自己调 apply）。
+watch(serverFilter, (val, old) => {
+  if (initializing || val === old || !nodes.value.length) return
+  apply(targetIds.value)
+})
 
 /* ── 勾选 / 批量 ───────────────────────────────────────────────── */
 
