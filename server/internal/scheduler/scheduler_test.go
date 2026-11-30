@@ -78,6 +78,7 @@ var testSchemaDDL = []string{
 		region_id bigint unsigned DEFAULT NULL,
 		client_targets json DEFAULT NULL,
 		capacity int DEFAULT NULL,
+		driver_config json DEFAULT NULL,
 		created_at timestamp NULL DEFAULT NULL,
 		updated_at timestamp NULL DEFAULT NULL,
 		PRIMARY KEY (id),
