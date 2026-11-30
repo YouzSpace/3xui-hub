@@ -33,8 +33,10 @@ const reconcileScopeDDL = `
 CREATE TABLE plans (
   id bigint unsigned NOT NULL AUTO_INCREMENT,
   type varchar(16) NOT NULL DEFAULT '',
+  plan_grants json DEFAULT NULL,
+  region_ids json DEFAULT NULL,
   PRIMARY KEY (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE users (
   id bigint unsigned NOT NULL AUTO_INCREMENT,
@@ -65,6 +67,24 @@ CREATE TABLE nodes (
 		client_targets json DEFAULT NULL,
   dispatch_mode varchar(16) NOT NULL DEFAULT 'inherit',
   PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 组级下发模型：判定要读「组是否严格」与「节点上的入站归哪个组」。
+CREATE TABLE regions (
+  id bigint unsigned NOT NULL AUTO_INCREMENT,
+  name varchar(64) NOT NULL DEFAULT '',
+  strict tinyint(1) NOT NULL DEFAULT 0,
+  PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE xray_inbounds (
+  id bigint unsigned NOT NULL AUTO_INCREMENT,
+  node_id bigint unsigned NOT NULL,
+  region_id bigint unsigned DEFAULT NULL,
+  tag varchar(64) NOT NULL DEFAULT '',
+  enabled tinyint(1) NOT NULL DEFAULT 1,
+  PRIMARY KEY (id),
+  KEY idx_node (node_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 `
 
@@ -147,10 +167,15 @@ func newRegion06Schema(t *testing.T, schema, ddl string) *sql.DB {
 	return db
 }
 
-// TestReconcileUsersByNodeScope 是 #06 的验收用例：
-// 3 个用户在库，group 的节点 A 绑 1 人 → 取到 1 人；
-// full 的节点 B 即使有旧绑定 → 取全量 3 人（全量下发不看绑定）；
-// inherit 的节点 C 无绑定 → 全量；inherit 的节点 D 有绑定 → 只取绑定用户。
+// TestReconcileUsersByNodeScope 是 #06 的验收用例（组级下发模型）：
+//
+//	A：默认组 + 该用户绑了 A        → 只取 A 的绑定用户（组内跟随 = 每人 1 台）
+//	B：裸机（老 dispatch_mode=full）→ 全量（裸机不看绑定）
+//	C：裸机                          → 全量
+//	D：默认组 + 该用户绑的是 A      → 该用户看不到 D（只取另外 2 人）
+//	E：严格组、套餐没勾              → 一个都不取（严格组默认不下发）
+//
+// 对账口径必须与下发完全一致，否则会把正常用户判成缺人/多余 → 每轮 bump → 内核反复重启。
 func TestReconcileUsersByNodeScope(t *testing.T) {
 	db := newRegion06Schema(t, "ch_region06_reconcile", reconcileScopeDDL)
 
@@ -161,10 +186,11 @@ func TestReconcileUsersByNodeScope(t *testing.T) {
 	ctx := context.Background()
 
 	const (
-		nodeA int64 = 101 // group：绑了 user 1 → 只发 user 1
-		nodeB int64 = 102 // full：绑了 user 1（旧绑定保留）→ 仍全量
-		nodeC int64 = 103 // inherit：无绑定 → 全量
-		nodeD int64 = 104 // inherit：绑了 user 1 → 只发 user 1
+		nodeA int64 = 101 // 默认组 7，用户 1 绑在 A → 只发用户 1
+		nodeB int64 = 102 // 裸机 + 老 full 标记 → 全量
+		nodeC int64 = 103 // 裸机 → 全量
+		nodeD int64 = 104 // 默认组 7，用户 1 绑的是 A → 用户 1 看不到 D
+		nodeE int64 = 105 // 严格组 8，套餐没勾 → 不发
 	)
 
 	mustExec := func(query string, args ...any) {
@@ -173,20 +199,24 @@ func TestReconcileUsersByNodeScope(t *testing.T) {
 			t.Fatalf("准备数据失败: %v\nSQL: %s", err, query)
 		}
 	}
+	mustExec("INSERT INTO regions (id, name, strict) VALUES (7, '香港', 0)")
+	mustExec("INSERT INTO regions (id, name, strict) VALUES (8, '美国静态', 1)")
 	mustExec("INSERT INTO plans (id, type) VALUES (1, 'period')")
 	for i, proto := range []string{"vless", "vless", "vmess"} {
 		id := int64(i + 1)
 		mustExec("INSERT INTO users (id, uuid, protocol, enabled, plan_id, email) VALUES (?, ?, ?, 1, 1, ?)",
 			id, fmt.Sprintf("uuid-%d", id), proto, fmt.Sprintf("region06-u%d@example.com", id))
 	}
-	// A=group（归地区 7）、B=full、C=inherit 无绑定、D=inherit 有绑定。
-	mustExec("INSERT INTO nodes (id, region_id, dispatch_mode) VALUES (?, 7, 'group')", nodeA)
+	mustExec("INSERT INTO nodes (id, region_id, dispatch_mode) VALUES (?, 7, 'inherit')", nodeA)
 	mustExec("INSERT INTO nodes (id, region_id, dispatch_mode) VALUES (?, NULL, 'full')", nodeB)
 	mustExec("INSERT INTO nodes (id, region_id, dispatch_mode) VALUES (?, NULL, 'inherit')", nodeC)
-	mustExec("INSERT INTO nodes (id, region_id, dispatch_mode) VALUES (?, NULL, 'inherit')", nodeD)
+	mustExec("INSERT INTO nodes (id, region_id, dispatch_mode) VALUES (?, 7, 'inherit')", nodeD)
+	mustExec("INSERT INTO nodes (id, region_id, dispatch_mode) VALUES (?, 8, 'inherit')", nodeE)
+	// 默认组 7 里「每人 1 台」：用户 1 绑 A，用户 2/3 绑 D。
 	mustExec("INSERT INTO user_nodes (user_id, node_id) VALUES (1, ?)", nodeA)
-	mustExec("INSERT INTO user_nodes (user_id, node_id) VALUES (1, ?)", nodeB)
-	mustExec("INSERT INTO user_nodes (user_id, node_id) VALUES (1, ?)", nodeD)
+	mustExec("INSERT INTO user_nodes (user_id, node_id) VALUES (2, ?)", nodeD)
+	mustExec("INSERT INTO user_nodes (user_id, node_id) VALUES (3, ?)", nodeD)
+	mustExec("INSERT INTO user_nodes (user_id, node_id) VALUES (1, ?)", nodeB) // 裸机的旧绑定，不影响判定
 
 	ids := func(us []reconcileUser) []int64 {
 		out := make([]int64, 0, len(us))
@@ -196,40 +226,54 @@ func TestReconcileUsersByNodeScope(t *testing.T) {
 		return out
 	}
 
-	// ① group 的节点 A：只应该拿到绑给它的 1 个人。
+	// ① 默认组 A：组内跟随，用户 1 只看到自己绑的这台 → 只有他。
 	gotA, err := col.reconcileUsers(ctx, nodeA)
 	if err != nil {
 		t.Fatalf("reconcileUsers(A) 报错: %v", err)
 	}
 	if len(gotA) != 1 || gotA[0].ID != 1 {
-		t.Fatalf("节点 A（group、绑 1 人）期望 [1]，实际 %v", ids(gotA))
+		t.Fatalf("节点 A（默认组、用户 1 绑它）期望 [1]，实际 %v", ids(gotA))
 	}
 
-	// ② full 的节点 B：即使有旧绑定，也取全量 3 人（全量下发不看绑定）。
+	// ② 裸机 B：即使有旧绑定，也取全量（裸机不看绑定）。
 	gotB, err := col.reconcileUsers(ctx, nodeB)
 	if err != nil {
 		t.Fatalf("reconcileUsers(B) 报错: %v", err)
 	}
 	if len(gotB) != 3 {
-		t.Fatalf("节点 B（full）期望全量 3 人（旧绑定不应切片），实际 %d 人 %v", len(gotB), ids(gotB))
+		t.Fatalf("节点 B（裸机 + 旧 full）期望全量 3 人，实际 %d 人 %v", len(gotB), ids(gotB))
 	}
 
-	// ②b inherit 且无绑定（node C）：取全量（老用户升级后行为不变）。
+	// ③ 裸机 C：全量（老用户升级后行为不变）。
 	gotC, err := col.reconcileUsers(ctx, nodeC)
 	if err != nil {
 		t.Fatalf("reconcileUsers(C) 报错: %v", err)
 	}
 	if len(gotC) != 3 {
-		t.Fatalf("节点 C（inherit、无绑定）期望全量 3 人，实际 %d 人 %v", len(gotC), ids(gotC))
+		t.Fatalf("节点 C（裸机）期望全量 3 人，实际 %d 人 %v", len(gotC), ids(gotC))
 	}
 
-	// ②c inherit 且有绑定（node D）：只取绑定用户（老用户升级后行为不变）。
+	// ④ 默认组 D：用户 1 已经绑了 A，所以在组 7 里看不到 D；另外两人照旧可见。
 	gotD, err := col.reconcileUsers(ctx, nodeD)
 	if err != nil {
 		t.Fatalf("reconcileUsers(D) 报错: %v", err)
 	}
-	if len(gotD) != 1 || gotD[0].ID != 1 {
-		t.Fatalf("节点 D（inherit、绑 1 人）期望 [1]，实际 %v", ids(gotD))
+	if len(gotD) != 2 {
+		t.Fatalf("节点 D（默认组、用户 1 已绑别台）期望 [2 3]，实际 %v", ids(gotD))
+	}
+	for _, u := range gotD {
+		if u.ID == 1 {
+			t.Fatalf("用户 1 已绑 A，不该出现在 D 的对账集合里：%v", ids(gotD))
+		}
+	}
+
+	// ⑤ 严格组 E：套餐没勾 → 一个都不取。
+	gotE, err := col.reconcileUsers(ctx, nodeE)
+	if err != nil {
+		t.Fatalf("reconcileUsers(E) 报错: %v", err)
+	}
+	if len(gotE) != 0 {
+		t.Fatalf("节点 E（严格组未勾选）期望 0 人，实际 %v", ids(gotE))
 	}
 
 	// ③ nodeID <= 0：明确不过滤（全局面板口径）。

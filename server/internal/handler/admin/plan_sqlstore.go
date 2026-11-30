@@ -5,6 +5,7 @@ package admin
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"strings"
 	"time"
 )
@@ -20,7 +21,7 @@ type planSQLStore struct {
 
 // planSelectColumns 是套餐自身的列（带 p. 前缀，读路径统一用 PlanPage/PlanAll）。
 const planSelectColumns = `p.id, p.name, p.type, p.months, p.monthly_traffic, p.period_traffic, p.total_traffic,
-	p.price, p.reset_price, p.is_active, p.include_local, p.third_party_sub_ids, p.region_ids,
+	p.price, p.reset_price, p.is_active, p.include_local, p.third_party_sub_ids, p.region_ids, p.plan_grants,
 	p.created_at`
 
 // planFrom 是读路径的 FROM 子句（与 planSelectColumns 成对使用）。
@@ -39,10 +40,11 @@ func scanPlanRow(row interface{ Scan(...any) error }) (*PlanRow, error) {
 		includeLcl int
 		subIDs     sql.NullString
 		regionIDs  sql.NullString
+		planGrants sql.NullString
 		createdAt  sql.NullTime
 	)
 	if err := row.Scan(&p.ID, &p.Name, &p.Type, &months, &monthly, &period, &total,
-		&price, &resetPrice, &isActive, &includeLcl, &subIDs, &regionIDs,
+		&price, &resetPrice, &isActive, &includeLcl, &subIDs, &regionIDs, &planGrants,
 		&createdAt); err != nil {
 		return nil, err
 	}
@@ -68,8 +70,42 @@ func scanPlanRow(row interface{ Scan(...any) error }) (*PlanRow, error) {
 	}
 	// 地区（#地区功能-15）：NULL = 不限地区，读出来就是 nil（空数组也是 nil）。
 	p.RegionIDs = jsonIntList(nullStrPtr(regionIDs))
+	// 组级严格控制勾选（plan_grants）：NULL / 坏 JSON = 空（只拿裸机 + 默认组）。
+	p.PlanGrants = parsePlanGrants(nullStrPtr(planGrants))
 	p.CreatedAt = nullTimePtr(createdAt)
 	return &p, nil
+}
+
+// parsePlanGrants 解析 plans.plan_grants（JSON {regions,nodes,inbounds}）；NULL/坏数据 = 空。
+func parsePlanGrants(raw *string) PlanGrants {
+	if raw == nil {
+		return PlanGrants{}
+	}
+	text := strings.TrimSpace(*raw)
+	if text == "" || text == "null" {
+		return PlanGrants{}
+	}
+	var obj struct {
+		Regions  []int64 `json:"regions"`
+		Nodes    []int64 `json:"nodes"`
+		Inbounds []int64 `json:"inbounds"`
+	}
+	if err := json.Unmarshal([]byte(text), &obj); err != nil {
+		return PlanGrants{}
+	}
+	return PlanGrants{Regions: obj.Regions, Nodes: obj.Nodes, Inbounds: obj.Inbounds}
+}
+
+// planGrantsValue 把勾选落成可绑定值：空 → NULL（不存空对象）。
+func planGrantsValue(g PlanGrants) any {
+	if g.IsEmpty() {
+		return nil
+	}
+	b, err := json.Marshal(g)
+	if err != nil {
+		return nil
+	}
+	return string(b)
 }
 
 func (s *planSQLStore) PlanPage(ctx context.Context, page, perPage int64) ([]PlanRow, int64, error) {
@@ -184,6 +220,11 @@ func planWriteValues(in PlanInput) (cols []string, args []any) {
 		cols = append(cols, "region_ids = ?")
 		args = append(args, regionIDsValue(in.RegionIDs))
 	}
+	// 组级严格控制勾选：只有请求里带了 plan_grants 才写。
+	if in.PlanGrantsSet {
+		cols = append(cols, "plan_grants = ?")
+		args = append(args, planGrantsValue(in.PlanGrants))
+	}
 	return cols, args
 }
 
@@ -206,14 +247,14 @@ func (s *planSQLStore) CreatePlan(ctx context.Context, in PlanInput, now time.Ti
 	}
 	res, err := s.db.ExecContext(ctx, `INSERT INTO plans
 		(name, type, months, monthly_traffic, period_traffic, total_traffic,
-		 price, reset_price, is_active, include_local, third_party_sub_ids, region_ids,
+		 price, reset_price, is_active, include_local, third_party_sub_ids, region_ids, plan_grants,
 		 created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
 		in.Name, in.Type,
 		nullInt64Value(in.Months), nullInt64Value(in.MonthlyTraffic),
 		nullInt64Value(in.PeriodTraffic), nullInt64Value(in.TotalTraffic),
 		price, reset,
-		boolToInt(in.IncludeLocal), intListToJSON(in.ThirdPartySubIDs), regionIDsValue(in.RegionIDs),
+		boolToInt(in.IncludeLocal), intListToJSON(in.ThirdPartySubIDs), regionIDsValue(in.RegionIDs), planGrantsValue(in.PlanGrants),
 		now, now)
 	if err != nil {
 		return nil, err

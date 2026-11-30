@@ -47,6 +47,15 @@ func withSchema(dsn, schema string) string {
 
 // testSchemaDDL 只建本包用到的 5 张表，列类型照 server/schema/schema.sql。
 var testSchemaDDL = []string{
+	`CREATE TABLE xray_inbounds (
+		id bigint unsigned NOT NULL AUTO_INCREMENT,
+		node_id bigint unsigned NOT NULL,
+		region_id bigint unsigned DEFAULT NULL,
+		enabled tinyint(1) NOT NULL DEFAULT 1,
+		tag varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+		PRIMARY KEY (id),
+		KEY idx_node (node_id)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	`CREATE TABLE regions (
 		id bigint unsigned NOT NULL AUTO_INCREMENT,
 		name varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,
@@ -69,6 +78,7 @@ var testSchemaDDL = []string{
 		region_id bigint unsigned DEFAULT NULL,
 		client_targets json DEFAULT NULL,
 		capacity int DEFAULT NULL,
+		driver_config json DEFAULT NULL,
 		created_at timestamp NULL DEFAULT NULL,
 		updated_at timestamp NULL DEFAULT NULL,
 		PRIMARY KEY (id),
@@ -87,8 +97,10 @@ var testSchemaDDL = []string{
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	// plans 只有分配要读的两列（#地区功能-15 的套餐地区过滤会 JOIN 它）。NULL region_ids = 不限地区。
 	`CREATE TABLE plans (
+  include_local tinyint(1) NOT NULL DEFAULT 1,
 		id bigint unsigned NOT NULL AUTO_INCREMENT,
 		name varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,
+		plan_grants json DEFAULT NULL,
 		region_ids json DEFAULT NULL,
 		PRIMARY KEY (id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,

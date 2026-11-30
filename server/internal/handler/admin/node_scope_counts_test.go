@@ -2,11 +2,11 @@ package admin
 
 // 管理端「协议分布」按节点统计的集成测试（地区功能 #06，实连 MySQL）。
 //
-// 验证 EligibleProtocolCounts(ctx, nodeID) 的下发过滤口径（按 nodes.dispatch_mode）：
-//   - group 的节点 A 绑了 1 个 vless 用户 → A = vless:1（按绑定切片）；
-//   - nodeID = 0 → 不过滤（全局面板口径）→ vless:3；
-//   - full 的节点 B，即使有旧绑定 → 全量（全量下发不看绑定）；
-//   - inherit（默认）无绑定 → 全量；inherit 有绑定 → 只算绑定用户。
+// 验证 EligibleProtocolCounts(ctx, nodeID) 的下发过滤口径
+// （组级下发模型，与 nodeapi / subscription / api / 对账同口径，见 internal/groupdispatch）：
+//   - 裸机（region_id IS NULL）/ 显式 full → 全量；
+//   - 默认组（strict=0）→ 组内跟随：本组无绑定 → 全量；本组有绑定 → 只算绑到本节点的用户；
+//   - 严格组（strict=1）→ 只算套餐 plan_grants 勾了整组/整台/该入站的用户。
 //
 // 自建 schema（ch_region06_counts）、跑完 DROP，不碰任何已有库。
 
@@ -44,6 +44,29 @@ CREATE TABLE nodes (
   region_id bigint unsigned DEFAULT NULL,
 		client_targets json DEFAULT NULL,
   dispatch_mode varchar(16) NOT NULL DEFAULT 'inherit',
+  PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE regions (
+  id bigint unsigned NOT NULL AUTO_INCREMENT,
+  name varchar(64) NOT NULL DEFAULT '',
+  sort int NOT NULL DEFAULT 0,
+  strict tinyint(1) NOT NULL DEFAULT 0,
+  PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE plans (
+  id bigint unsigned NOT NULL AUTO_INCREMENT,
+  plan_grants json DEFAULT NULL,
+  region_ids json DEFAULT NULL,
+  PRIMARY KEY (id)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE xray_inbounds (
+  id bigint unsigned NOT NULL AUTO_INCREMENT,
+  node_id bigint unsigned NOT NULL,
+  enabled tinyint(1) NOT NULL DEFAULT 1,
+  region_id bigint unsigned DEFAULT NULL,
   PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 `
@@ -124,20 +147,23 @@ func newCountsSchema(t *testing.T, schema, ddl string) *sql.DB {
 	return db
 }
 
-// TestEligibleProtocolCountsByNodeScope 是 #06 的验收用例：
-// 节点 A（group）绑 1 个 vless 用户 → A = vless:1，nodeID=0 = vless:3；
-// 节点 B（full）有旧绑定 → 全量 vless:3；节点 C（inherit 无绑定）→ 全量；
-// 节点 D（inherit 有绑定）→ 只算绑定用户 vless:1。
+// TestEligibleProtocolCountsByNodeScope 是 #06 的验收用例（组级下发模型）：
+//   - 裸机/显式 full → 全量 vless:3；
+//   - 默认组本组有绑定 → 只算绑到本节点的用户；
+//   - 默认组本组无绑定 → 全量；
+//   - 严格组 → 只算套餐勾了该组的用户；
+//   - nodeID=0 → 不过滤（全局面板口径）。
 func TestEligibleProtocolCountsByNodeScope(t *testing.T) {
 	db := newCountsSchema(t, "ch_region06_counts", countsScopeDDL)
 	store := NewNodeSQLStore(db, nil)
 	ctx := context.Background()
 
 	const (
-		nodeA int64 = 201 // group：绑了 user 1
-		nodeB int64 = 202 // full：绑了 user 1（旧绑定保留）→ 仍全量
-		nodeC int64 = 203 // inherit：无绑定 → 全量
-		nodeD int64 = 204 // inherit：绑了 user 1 → 只算 user 1
+		nodeA int64 = 201 // 默认组 7：绑了 user 1 → 只算 user 1
+		nodeB int64 = 202 // 裸机 + 旧 dispatch_mode='full' → 全量
+		nodeC int64 = 203 // 裸机（无地区）→ 全量
+		nodeE int64 = 205 // 默认组 8：本组有绑定(在 D 上)，但本节点没绑人 → 0 人
+		nodeF int64 = 206 // 严格组 9：只有勾了组 9 的套餐用户可见
 	)
 
 	mustExec := func(query string, args ...any) {
@@ -146,60 +172,89 @@ func TestEligibleProtocolCountsByNodeScope(t *testing.T) {
 			t.Fatalf("准备数据失败: %v\nSQL: %s", err, query)
 		}
 	}
-	for id := 1; id <= 3; id++ {
-		mustExec("INSERT INTO users (id, protocol, enabled, plan_id) VALUES (?, 'vless', 1, 9)", id)
-	}
-	// A=group、B=full、C=inherit 无绑定、D=inherit 有绑定。
-	mustExec("INSERT INTO nodes (id, region_id, dispatch_mode) VALUES (?, 7, 'group')", nodeA)
+	// 地区：7/8 默认组，9 严格组。
+	mustExec("INSERT INTO regions (id, name, strict) VALUES (7, '默认组A', 0), (8, '默认组B', 0), (9, '严格组', 1)")
+	// 套餐 10 勾了严格组 9；套餐 11 没有任何严格勾选。
+	mustExec(`INSERT INTO plans (id, plan_grants) VALUES (10, '{"regions":[9]}'), (11, NULL)`)
+
+	// 用户：1/2 用 plan 11（只拿裸机+默认组），3 用 plan 10（勾了严格组 9）。
+	mustExec("INSERT INTO users (id, protocol, enabled, plan_id) VALUES (1,'vless',1,11),(2,'vless',1,11),(3,'vless',1,10)")
+
+	mustExec("INSERT INTO nodes (id, region_id, dispatch_mode) VALUES (?, 7, 'inherit')", nodeA)
 	mustExec("INSERT INTO nodes (id, region_id, dispatch_mode) VALUES (?, NULL, 'full')", nodeB)
 	mustExec("INSERT INTO nodes (id, region_id, dispatch_mode) VALUES (?, NULL, 'inherit')", nodeC)
-	mustExec("INSERT INTO nodes (id, region_id, dispatch_mode) VALUES (?, NULL, 'inherit')", nodeD)
-	mustExec("INSERT INTO user_nodes (user_id, node_id) VALUES (1, ?)", nodeA)
-	mustExec("INSERT INTO user_nodes (user_id, node_id) VALUES (1, ?)", nodeB)
-	mustExec("INSERT INTO user_nodes (user_id, node_id) VALUES (1, ?)", nodeD)
+	mustExec("INSERT INTO nodes (id, region_id, dispatch_mode) VALUES (?, 8, 'inherit')", nodeE)
+	mustExec("INSERT INTO nodes (id, region_id, dispatch_mode) VALUES (?, 9, 'inherit')", nodeF)
 
-	// ① 节点 A（group）：只算绑给它的 1 个 vless。
+	// 默认组 7 里绑 user1 → nodeA；默认组 8 里绑 user2 → 另一台（用 nodeA 之外的节点不现实，
+	// 这里直接把 user2 绑到 nodeE，再另建 nodeG 演示「本组有绑定但本节点没绑」）。
+	const nodeG int64 = 207
+	mustExec("INSERT INTO nodes (id, region_id, dispatch_mode) VALUES (?, 8, 'inherit')", nodeG)
+	// 默认组是「每人 1 台」：要让某台机器的可见人数为 1，**同组的其他用户也必须各有绑定**
+	// （否则「本组没绑过 → 全组可见」会让他们也算进来）。
+	//
+	// 用户 1 在组 7 绑 nodeA、在组 8 绑 nodeG；用户 2/3 在组 7 绑 nodeH、在组 8 绑 nodeG。
+	const nodeH int64 = 208
+	mustExec("INSERT INTO nodes (id, region_id, dispatch_mode) VALUES (?, 7, 'inherit')", nodeH)
+	mustExec("INSERT INTO user_nodes (user_id, node_id) VALUES (1, ?)", nodeA)
+	mustExec("INSERT INTO user_nodes (user_id, node_id) VALUES (2, ?)", nodeH)
+	mustExec("INSERT INTO user_nodes (user_id, node_id) VALUES (3, ?)", nodeH)
+	for _, uid := range []int64{1, 2, 3} {
+		mustExec("INSERT INTO user_nodes (user_id, node_id) VALUES (?, ?)", uid, nodeG)
+	}
+
+	// ① 节点 A（默认组 7，本组只绑了 user1）→ 只算 user1。
 	gotA, err := store.EligibleProtocolCounts(ctx, nodeA)
 	if err != nil {
 		t.Fatalf("EligibleProtocolCounts(A) 报错: %v", err)
 	}
 	if gotA["vless"] != 1 || len(gotA) != 1 {
-		t.Fatalf("节点 A 期望 vless:1 且只有 vless，实际 %v", gotA)
+		t.Fatalf("节点 A 期望 vless:1，实际 %v", gotA)
 	}
 
-	// ② nodeID = 0：不过滤（全局面板口径）。
+	// ② nodeID = 0：不过滤（全局面板口径）→ 3 个用户。
 	gotAll, err := store.EligibleProtocolCounts(ctx, 0)
 	if err != nil {
 		t.Fatalf("EligibleProtocolCounts(0) 报错: %v", err)
 	}
 	if gotAll["vless"] != 3 || len(gotAll) != 1 {
-		t.Fatalf("nodeID=0 期望 vless:3 且只有 vless，实际 %v", gotAll)
+		t.Fatalf("nodeID=0 期望 vless:3，实际 %v", gotAll)
 	}
 
-	// ③ 节点 B（full，有旧绑定）：全量 vless:3 —— 全量下发不看绑定。
+	// ③ 节点 B（裸机 + 旧 full）：全量 3 —— 全量下发不看绑定。
 	gotB, err := store.EligibleProtocolCounts(ctx, nodeB)
 	if err != nil {
 		t.Fatalf("EligibleProtocolCounts(B) 报错: %v", err)
 	}
-	if gotB["vless"] != 3 || len(gotB) != 1 {
-		t.Fatalf("节点 B（full）期望全量 vless:3（旧绑定不应切片），实际 %v", gotB)
+	// 用户 3 的套餐勾了严格组 9 → 隔离套餐，裸机对他一律不发（隔离只发隔离）。
+	if gotB["vless"] != 2 || len(gotB) != 1 {
+		t.Fatalf("节点 B（裸机/full）期望 vless:2（用户 3 是隔离套餐不算），实际 %v", gotB)
 	}
 
-	// ④ 节点 C（inherit、无绑定）：全量 vless:3（老用户升级后行为不变）。
+	// ④ 节点 C（裸机、无地区）：全量 3。
 	gotC, err := store.EligibleProtocolCounts(ctx, nodeC)
 	if err != nil {
 		t.Fatalf("EligibleProtocolCounts(C) 报错: %v", err)
 	}
-	if gotC["vless"] != 3 || len(gotC) != 1 {
-		t.Fatalf("节点 C（inherit、无绑定）期望全量 vless:3，实际 %v", gotC)
+	if gotC["vless"] != 2 || len(gotC) != 1 {
+		t.Fatalf("节点 C（裸机）期望 vless:2（用户 3 是隔离套餐不算），实际 %v", gotC)
 	}
 
-	// ⑤ 节点 D（inherit、有绑定）：只算绑定的 1 个 vless（老用户升级后行为不变）。
-	gotD, err := store.EligibleProtocolCounts(ctx, nodeD)
+	// ⑤ 节点 E（默认组 8，本组有绑定但在 G 上，本节点没绑人）→ 0 人。
+	gotE, err := store.EligibleProtocolCounts(ctx, nodeE)
 	if err != nil {
-		t.Fatalf("EligibleProtocolCounts(D) 报错: %v", err)
+		t.Fatalf("EligibleProtocolCounts(E) 报错: %v", err)
 	}
-	if gotD["vless"] != 1 || len(gotD) != 1 {
-		t.Fatalf("节点 D（inherit、绑 1 人）期望 vless:1，实际 %v", gotD)
+	if len(gotE) != 0 {
+		t.Fatalf("节点 E（组内跟随、本节点无绑定）期望 0 人，实际 %v", gotE)
+	}
+
+	// ⑥ 节点 F（严格组 9）：只有勾了组 9 的 user3 可见 → vless:1。
+	gotF, err := store.EligibleProtocolCounts(ctx, nodeF)
+	if err != nil {
+		t.Fatalf("EligibleProtocolCounts(F) 报错: %v", err)
+	}
+	if gotF["vless"] != 1 || len(gotF) != 1 {
+		t.Fatalf("节点 F（严格组、1 个套餐勾选用户）期望 vless:1，实际 %v", gotF)
 	}
 }

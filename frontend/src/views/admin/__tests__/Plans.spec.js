@@ -2,14 +2,17 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 
 /**
- * 套餐页 × 「可用地区」。
+ * 套餐页 × 组级下发（隔离组 / plan_grants）。
  *
- * 守两件事：
- *  1. 列表列口径：不勾地区（region_ids = null）显示「全部」；勾了就显示地区名，超过 3 个补「+N」。
- *  2. 保存口径：勾了传 id 数组，一个都不勾传 null —— 传 [] 会被后端当成「一个地区都不许用」，
- *     和「不限地区」完全相反（变异测试就是把它改成 [] 看这条用例变红）。
+ * 组级下发模型下，套餐**只维护「隔离组（严格组）」勾选**：
+ *  - 默认组自动对所有人可用、组内每人 1 台（均衡），不需要套餐配置；
+ *  - 严格组天然隔离、不参与均衡，勾了才下发（勾整组 = 整组全给，也可展开勾单台）；
+ *  - 老的「可用地区」(region_ids) 已从本页移除，保存时不再提交（后端保持原值）。
  *
- * 另外钉住「后端还没上 region_ids / 地区接口 404」的两种情况：页面不能崩，也不能谎报「全部」。
+ * 守三件事：
+ *  1. 列表列口径：没勾 = 「无（仅默认组）」；勾了就显示组名，超过 3 个补「+N」；单台另算「+N 台」。
+ *  2. 弹窗只列 strict=1 的地区；默认组不出现在这里。
+ *  3. 保存口径：都不勾传 null（不是空对象）；勾整组/单台分别落 regions / nodes。
  */
 
 const { adminApi, toast } = vi.hoisted(() => ({
@@ -29,12 +32,14 @@ import Plans from '@/views/admin/Plans.vue'
 
 const GB = 1024 * 1024 * 1024
 
+// regions：1/2/3/4 是默认组，11/12 是严格组（隔离组）。
 const REGIONS = [
-  { id: 1, name: '香港' },
-  { id: 2, name: '日本' },
-  { id: 3, name: '美国' },
-  { id: 4, name: '新加坡' },
-  { id: 5, name: '韩国' },
+  { id: 1, name: '香港', strict: 0 },
+  { id: 2, name: '日本', strict: 0 },
+  { id: 3, name: '美国', strict: 0 },
+  { id: 4, name: '新加坡', strict: 0 },
+  { id: 11, name: '美国精品', strict: 1 },
+  { id: 12, name: '日本精品', strict: 1 },
 ]
 
 const plan = (over) => ({
@@ -52,10 +57,10 @@ const plan = (over) => ({
 })
 
 const PLANS = [
-  // 后端没返回 region_ids 的老套餐 → 「全部」
-  plan({ id: 7, name: '月度100G', region_ids: null }),
-  plan({ id: 8, name: '双地区套餐', region_ids: [1, 2] }),
-  plan({ id: 9, name: '五地区套餐', region_ids: [1, 2, 3, 4, 5] }),
+  // 最常见：只拿裸机 + 默认组（plan_grants 为空）
+  plan({ id: 7, name: '月度100G', plan_grants: null }),
+  plan({ id: 8, name: '两个隔离组', plan_grants: { regions: [11, 12], nodes: [] } }),
+  plan({ id: 9, name: '带单台', plan_grants: { regions: [11], nodes: [37, 45] } }),
 ]
 
 const paged = (items) =>
@@ -69,6 +74,8 @@ beforeEach(() => {
   adminApi.listThirdParty = vi.fn(() => Promise.resolve({ items: [] }))
   // 后端口径：{ regions: [...] }
   adminApi.listRegions = vi.fn(() => Promise.resolve({ regions: REGIONS }))
+  adminApi.listRegionNodes = vi.fn(() => Promise.resolve({ nodes: [] }))
+  adminApi.listRegionPorts = vi.fn(() => Promise.resolve({ inbounds: [] }))
   adminApi.createPlan = vi.fn(() => Promise.resolve({ id: 100 }))
   adminApi.updatePlan = vi.fn(() => Promise.resolve({}))
   vi.stubGlobal('confirm', vi.fn(() => true))
@@ -94,19 +101,12 @@ const mountPage = async () => {
 
 /** 表格里按套餐名找那一行 */
 const rowOf = (wrapper, name) => wrapper.findAll('tbody tr').find((tr) => tr.text().includes(name))
-/** 「可用地区」是第 4 列（名称 / 价格 / 类型 / 可用地区） */
-const regionCell = (wrapper, name) => rowOf(wrapper, name).findAll('td')[3]
+/** 「隔离组」是第 4 列（名称 / 价格 / 类型 / 隔离组） */
+const grantsCell = (wrapper, name) => rowOf(wrapper, name).findAll('td')[3]
 
-/** Modal 走 Teleport 到 body，弹窗里的元素只能从 document 上找 */
-const modalCheckboxes = () => [...document.querySelectorAll('.pl-region-list input[type="checkbox"]')]
-
-/**
- * 勾/取消一个地区。每次点击后必须等一次 patch：v-model 的 checkbox 在
- * 点击时读的是上一次渲染缓存的数组，同一 tick 连点两次会互相覆盖（真实用户
- * 连点之间隔着宏任务，不会有这个问题）。
- */
-const toggleBox = async (idx) => {
-  modalCheckboxes()[idx].click()
+const openCreate = async (wrapper) => {
+  const btn = wrapper.findAll('.pl-head button').find((b) => b.text().includes('新建套餐'))
+  await btn.trigger('click')
   await flushPromises()
 }
 
@@ -119,85 +119,208 @@ const clickFooterButton = async (label) => {
   await flushPromises()
 }
 
-describe('Plans.vue — 可用地区列', () => {
-  it('不勾地区显示「全部」，勾了就显示地区名', async () => {
+describe('Plans.vue — 隔离组列', () => {
+  it('没勾就显示「无（仅默认组）」，勾了显示组名', async () => {
     const wrapper = await mountPage()
-
-    expect(regionCell(wrapper, '月度100G').text()).toBe('全部')
-    expect(regionCell(wrapper, '双地区套餐').text()).toBe('香港、日本')
+    expect(grantsCell(wrapper, '月度100G').text()).toBe('无（仅默认组）')
+    expect(grantsCell(wrapper, '两个隔离组').text()).toBe('美国精品、日本精品')
   })
 
-  it('超过 3 个地区只列前 3 个再补「+N」', async () => {
+  it('勾了组又勾了单台 → 组名后补「+N 台」', async () => {
     const wrapper = await mountPage()
-
-    expect(regionCell(wrapper, '五地区套餐').text()).toBe('香港、日本、美国 +2')
+    expect(grantsCell(wrapper, '带单台').text()).toBe('美国精品 +2 台')
   })
 
-  it('地区接口挂了不影响套餐列表：不弹错，有 region_ids 的只报个数', async () => {
-    adminApi.listRegions = vi.fn(() => Promise.reject({ message: '404 page not found' }))
+  it('地区接口挂了不影响套餐列表：不崩，有勾选的只报个数', async () => {
+    adminApi.listRegions = vi.fn(() => Promise.reject(new Error('boom')))
     const wrapper = await mountPage()
-
-    expect(rowOf(wrapper, '双地区套餐')).toBeTruthy()
-    expect(regionCell(wrapper, '双地区套餐').text()).toBe('已选 2 个地区')
-    // 没有 region_ids → 仍然「全部」，不受地区接口影响
-    expect(regionCell(wrapper, '月度100G').text()).toBe('全部')
+    // 组名查不到 → 报个数，绝不谎报「无（仅默认组）」
+    expect(grantsCell(wrapper, '两个隔离组').text()).toContain('已选 2 个组')
+    expect(grantsCell(wrapper, '月度100G').text()).toBe('无（仅默认组）')
     expect(toast.error).not.toHaveBeenCalled()
   })
 })
 
-describe('Plans.vue — 保存时的 region_ids', () => {
-  it('编辑套餐勾 2 个地区 → 提交 region_ids:[1,2]', async () => {
-    const wrapper = await mountPage()
+describe('Plans.vue — 弹窗里的隔离组勾选', () => {
+  const STRICT_NODES = {
+    11: [
+      { id: 37, name: 'US2' },
+      { id: 45, name: 'US01' },
+    ],
+  }
 
-    // 点第一行的编辑按钮（pl-actions 里第一个）
-    await rowOf(wrapper, '月度100G').findAll('button')[0].trigger('click')
-    await flushPromises()
-
-    // 弹窗里列出全部地区，按勾选顺序就是 region_ids 的顺序
-    expect(modalCheckboxes()).toHaveLength(REGIONS.length)
-
-    await toggleBox(0) // 香港
-    await toggleBox(1) // 日本
-
-    await clickFooterButton('保存')
-
-    expect(adminApi.updatePlan).toHaveBeenCalledTimes(1)
-    const [id, payload] = adminApi.updatePlan.mock.calls[0]
-    expect(id).toBe(7)
-    expect(payload.region_ids).toEqual([1, 2])
+  beforeEach(() => {
+    adminApi.listRegionNodes = vi.fn((id) => Promise.resolve({ nodes: STRICT_NODES[id] ?? [] }))
   })
 
-  it('新建套餐一个地区都不勾 → 提交 region_ids:null（不是 []）', async () => {
+  const regionBox = (id) => document.querySelector(`[data-test="grant-region-${id}"]`)
+  const nodeBox = (id) => document.querySelector(`[data-test="grant-node-${id}"]`)
+  const expandBtn = (id) => document.querySelector(`[data-test="grant-expand-${id}"]`)
+
+  it('只列严格组，默认组不出现', async () => {
     const wrapper = await mountPage()
+    await openCreate(wrapper)
 
-    const createBtn = wrapper.findAll('.pl-head button').find((b) => b.text().includes('新建套餐'))
-    await createBtn.trigger('click')
+    expect(regionBox(11)).toBeTruthy()
+    expect(regionBox(12)).toBeTruthy()
+    expect(regionBox(1)).toBeFalsy() // 香港是默认组，不参与套餐勾选
+  })
+
+  it('弹窗里不再有「可用地区」勾选（已收进组级模型）', async () => {
+    const wrapper = await mountPage()
+    await openCreate(wrapper)
+    expect(document.body.textContent).not.toContain('可用地区')
+    expect(document.body.textContent).not.toContain('不勾选 = 所有地区都能用')
+  })
+
+  it('勾整组 → plan_grants.regions 带该组，nodes 为空', async () => {
+    const wrapper = await mountPage()
+    await openCreate(wrapper)
+
+    regionBox(11).click()
     await flushPromises()
-
-    expect(modalCheckboxes()).toHaveLength(REGIONS.length)
-    expect(document.body.textContent).toContain('不勾选 = 所有地区都能用（默认）')
-
     await clickFooterButton('保存')
 
-    expect(adminApi.createPlan).toHaveBeenCalledTimes(1)
     const payload = adminApi.createPlan.mock.calls[0][0]
-    expect(payload.region_ids).toBeNull()
+    expect(payload.plan_grants).toEqual({ regions: [11], nodes: [], inbounds: [] })
   })
 
-  it('把已勾的地区全取消 → 也回落到 null', async () => {
+  it('不勾整组、只展开勾单台 → plan_grants.nodes 带该机器（regions 为空）', async () => {
     const wrapper = await mountPage()
+    await openCreate(wrapper)
 
-    await rowOf(wrapper, '双地区套餐').findAll('button')[0].trigger('click')
+    // 「只给组里某几台」不该被迫先勾整组（那样等于全给）
+    expandBtn(11).click()
     await flushPromises()
-
-    // 原来勾着香港 + 日本，再点一次取消
-    await toggleBox(0)
-    await toggleBox(1)
-
+    nodeBox(45).click()
+    await flushPromises()
     await clickFooterButton('保存')
 
-    const [, payload] = adminApi.updatePlan.mock.calls[0]
-    expect(payload.region_ids).toBeNull()
+    const payload = adminApi.createPlan.mock.calls[0][0]
+    expect(payload.plan_grants).toEqual({ regions: [], nodes: [45], inbounds: [] })
+  })
+
+  it('组里「只有端口、机器不在本组」时也能勾到（入站页改归属分组的那种）', async () => {
+    // 「家宽」组 0 台机器，只有一个端口归过来（机器本身属于别的组）——这正是线上遇到的场景
+    adminApi.listRegionPorts = vi.fn(() =>
+      Promise.resolve({
+        inbounds: [
+          { id: 78, node_id: 991302, node_name: 'ZZTEST-德国-02', tag: 'test', protocol: 'vless', port: 443, enabled: true },
+        ],
+      }),
+    )
+    const wrapper = await mountPage()
+    await openCreate(wrapper)
+
+    expandBtn(11).click()
+    await flushPromises()
+    const portBox = document.querySelector('[data-test="grant-port-78"]')
+    expect(portBox, '展开后应列出该组里的端口（即使机器不在本组）').toBeTruthy()
+    portBox.click()
+    await flushPromises()
+    await clickFooterButton('保存')
+
+    const payload = adminApi.createPlan.mock.calls[0][0]
+    expect(payload.plan_grants).toEqual({ regions: [], nodes: [], inbounds: [78] })
+  })
+
+  it('勾整组后：单台勾选变禁用，并提示「整组全给」', async () => {
+    const wrapper = await mountPage()
+    await openCreate(wrapper)
+
+    regionBox(11).click()
+    await flushPromises()
+    // 勾整组会自动展开
+    expect(nodeBox(37)).toBeTruthy()
+    expect(nodeBox(37).disabled).toBe(true)
+    expect(document.body.querySelector('[data-test="grant-allhint"]')).toBeTruthy()
+  })
+
+  it('勾整组会清掉该组已选的单台（避免取消整组后莫名残留）', async () => {
+    const wrapper = await mountPage()
+    await openCreate(wrapper)
+
+    // 先只勾单台
+    expandBtn(11).click()
+    await flushPromises()
+    nodeBox(45).click()
+    await flushPromises()
+    // 再勾整组
+    regionBox(11).click()
+    await flushPromises()
+    await clickFooterButton('保存')
+
+    const payload = adminApi.createPlan.mock.calls[0][0]
+    expect(payload.plan_grants).toEqual({ regions: [11], nodes: [], inbounds: [] })
+  })
+
+
+  it('不勾本地/第三方但勾了隔离组 → 不再提示「订阅将为空」', async () => {
+    const wrapper = await mountPage()
+    await openCreate(wrapper)
+    // 关掉「本地节点」（默认勾着）
+    const localBox = [...document.body.querySelectorAll('input[type=checkbox]')].find(
+      (el) => el.closest('label')?.textContent.includes('本地节点'),
+    )
+    if (localBox && localBox.checked) {
+      localBox.click()
+      await flushPromises()
+    }
+    // 只勾一个隔离组里的单台
+    document.querySelector('[data-test="grant-expand-11"]').click()
+    await flushPromises()
+    document.querySelector('[data-test="grant-node-45"]').click()
+    await flushPromises()
+
+    expect(document.body.textContent).not.toContain('用户订阅将为空')
+    expect(document.body.textContent).toContain('只下发下面勾选的隔离组内容')
+    await clickFooterButton('保存')
+
+    const payload = adminApi.createPlan.mock.calls[0][0]
+    expect(payload.include_local).toBe(false)
+    expect(payload.plan_grants).toEqual({ regions: [], nodes: [45], inbounds: [] })
+  })
+
+  it('本地/第三方/隔离组全都不勾 → 仍提示订阅将为空', async () => {
+    const wrapper = await mountPage()
+    await openCreate(wrapper)
+    const localBox = [...document.body.querySelectorAll('input[type=checkbox]')].find(
+      (el) => el.closest('label')?.textContent.includes('本地节点'),
+    )
+    if (localBox && localBox.checked) {
+      localBox.click()
+      await flushPromises()
+    }
+    expect(document.body.textContent).toContain('用户订阅将为空')
+  })
+
+  it('一个都不勾 → plan_grants:null（不是空对象）', async () => {
+    const wrapper = await mountPage()
+    await openCreate(wrapper)
+    await clickFooterButton('保存')
+
+    const payload = adminApi.createPlan.mock.calls[0][0]
+    expect(payload.plan_grants).toBeNull()
+  })
+
+  it('保存时不再提交 region_ids（旧的「可用地区」已废弃，不动原值）', async () => {
+    const wrapper = await mountPage()
+    await openCreate(wrapper)
+    await clickFooterButton('保存')
+
+    const payload = adminApi.createPlan.mock.calls[0][0]
+    expect(payload).not.toHaveProperty('region_ids')
+  })
+
+  it('编辑已有套餐时回填 plan_grants', async () => {
+    const wrapper = await mountPage()
+    await rowOf(wrapper, '带单台').findAll('button')[0].trigger('click')
+    await flushPromises()
+
+    expect(regionBox(11).checked).toBe(true)
+    // 单台勾选在展开后的列表里（懒加载）
+    await flushPromises()
+    expect(nodeBox(37).checked).toBe(true)
+    expect(nodeBox(45).checked).toBe(true)
   })
 })
-

@@ -89,12 +89,21 @@ var region10DDL = []string{
 		enabled tinyint(1) NOT NULL DEFAULT 1,
 		capacity int DEFAULT NULL,
 		region_id bigint unsigned DEFAULT NULL,
+		driver_config json DEFAULT NULL,
 		client_targets json DEFAULT NULL,
 		dispatch_mode varchar(16) NOT NULL DEFAULT 'inherit',
 		created_at timestamp NULL DEFAULT NULL,
 		updated_at timestamp NULL DEFAULT NULL,
 		PRIMARY KEY (id),
 		KEY idx_nodes_region (region_id)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+	`CREATE TABLE xray_inbounds (
+		id bigint unsigned NOT NULL AUTO_INCREMENT,
+		node_id bigint unsigned NOT NULL,
+		region_id bigint unsigned DEFAULT NULL,
+		enabled tinyint(1) NOT NULL DEFAULT 1,
+		PRIMARY KEY (id),
+		KEY idx_node (node_id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	`CREATE TABLE users (
 		id bigint unsigned NOT NULL AUTO_INCREMENT,

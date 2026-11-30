@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"controlhub-server/internal/crypto"
+	"controlhub-server/internal/groupdispatch"
 )
 
 // 全量配置渲染：逐行对齐 backend/app/Drivers/Xray/XrayConfigService.php。
@@ -42,9 +43,15 @@ const (
 //   - Subscriptions   enabledFor() 的 priority, id
 //   - RelayClients    clientsForInbound() 的 id
 type RenderData struct {
-	Node          RenderNode
-	Users         []RenderUser
-	Inbounds      []RenderInbound
+	Node RenderNode
+	// Users 是「能看这台机器」的人（节点级口径）。渲染默认组 / 裸机入站时用它。
+	Users []RenderUser
+	// UsersByInbound 是按入站再筛过的人（入站级口径）。
+	//
+	// 一台机器上的入站可能分属不同严格组：只按节点粒度注入，会把「只买了 A 组」的用户
+	// 写进 B 组的入站里 —— 订阅里看不到，但拿到地址就能连（越权）。见返工说明 2.3。
+	UsersByInbound map[int64][]RenderUser
+	Inbounds       []RenderInbound
 	Outbounds     []RenderOutbound
 	Balancers     []RenderBalancer
 	RoutingRules  []RenderRoutingRule
@@ -79,13 +86,22 @@ type RenderUser struct {
 	Protocol     string     `json:"protocol"`
 	TrafficLimit int64      `json:"traffic_limit"`
 	ExpiredAt    *time.Time `json:"expired_at"`
+	// Grants 是该用户套餐的组级勾选范围（plan_grants 解析结果）。
+	//
+	// 渲染层要按入站再筛一遍「这个人该不该被注入到这条入站」：一台机器上的入站可能
+	// 分属不同严格组，只按节点粒度过滤会把 A 组用户注入进 B 组入口（返工说明 2.3）。
+	Grants *groupdispatch.Scope `json:"-"`
 }
 
 // RenderInbound 是启用入站的一行。
 //
 // ID 只用于把中转凭据（xray_relay_clients.inbound_id）挂回对应入站，不参与渲染输出。
 type RenderInbound struct {
-	ID                int64           `json:"id"`
+	ID int64 `json:"id"`
+	// RegionID 是入站自己的组归属（nil = 跟随节点）。
+	// 渲染层按入站过滤 clients 时要用：一台机器上的入站可能分属不同严格组，
+	// 不按入站过滤就会把「只买了 A 组」的用户注入到 B 组的入站里（订阅看不到但能连）。
+	RegionID          *int64          `json:"region_id"`
 	Tag               string          `json:"tag"`
 	Remark            *string         `json:"remark"`
 	Protocol          string          `json:"protocol"`
@@ -332,6 +348,19 @@ func listenOr(listen string) string {
 	return listen
 }
 
+// usersForInbound 返回该入站应该注入的人。
+//
+// 有按入站算好的集合就用它（正常路径）；没有（管理端预览路径 Data.Users 为空）退回节点级集合。
+func (d *RenderData) usersForInbound(ib RenderInbound) []RenderUser {
+	if d.UsersByInbound != nil {
+		if list, ok := d.UsersByInbound[ib.ID]; ok {
+			return list
+		}
+		return nil
+	}
+	return d.Users
+}
+
 // clientsFor 复刻 clientsFor()：shadowsocks 单凭据模式不注入 clients。
 //
 // SS-2022 多用户（2022-blake3-aes-*-gcm）例外：凭据在用户维度，每用户一把由 uuid
@@ -356,7 +385,7 @@ func clientsFor(d *RenderData, ib RenderInbound) (Array, bool, error) {
 	// spec.Build 为空 = 该协议没有逐用户凭据（socks / http / tunnel / wireguard 与未知协议）。
 	clients := Array{}
 	if spec.Build != nil {
-		for _, u := range d.Users {
+		for _, u := range d.usersForInbound(ib) {
 			client := spec.Build(u, env)
 			if spec.Flow && streamAllowsFlow(ib) {
 				client = append(client, Member{Key: "flow", Value: FLOW})

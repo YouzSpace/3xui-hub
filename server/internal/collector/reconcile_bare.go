@@ -44,6 +44,7 @@ package collector
 // 表达 —— 所以 Disabled 档在真机上基本不会触发，留着是给「带 enable 的配置形态」兜底。）
 
 import (
+	"controlhub-server/internal/nodestore"
 	"context"
 	"crypto/md5"
 	"database/sql"
@@ -1133,54 +1134,9 @@ func (c *Collector) bareReconcileWait() time.Duration {
 
 // bumpConfigVersion 行锁内递增 nodes.driver_config.config_version，并写 config_changed_at。
 //
-// 与 admin 侧 NodeStore.BumpConfigVersion 同一套语义（节点页按 config_changed_at 显示
-// 「配置滞后 N 秒」）。差异只在键序：这里用 encoding/json + UseNumber 就地改一个键，
-// 不重排、不丢精度；键序对读取方没有语义（两侧都是按 key 解析），不必引入保序编码器。
+// 实现已收口到 internal/nodestore（scheduler 迁移后也要 bump，两处共用一份）。
 func (c *Collector) bumpConfigVersion(ctx context.Context, nodeID int64) (int64, error) {
-	tx, err := c.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var raw sql.NullString
-	if err := tx.QueryRowContext(ctx,
-		"SELECT driver_config FROM nodes WHERE id = ? FOR UPDATE", nodeID).Scan(&raw); err != nil {
-		return 0, err
-	}
-
-	cfg := map[string]any{}
-	if raw.Valid && strings.TrimSpace(raw.String) != "" {
-		dec := json.NewDecoder(strings.NewReader(raw.String))
-		dec.UseNumber()
-		var parsed any
-		if err := dec.Decode(&parsed); err == nil {
-			if obj, ok := parsed.(map[string]any); ok {
-				cfg = obj
-			}
-		}
-	}
-
-	version := int64(1)
-	if cur, ok := asInt64(cfg["config_version"]); ok {
-		version = cur + 1
-	}
-	cfg["config_version"] = version
-	cfg["config_changed_at"] = c.now().UTC().Format("2006-01-02T15:04:05+00:00")
-
-	body, err := json.Marshal(cfg)
-	if err != nil {
-		return 0, err
-	}
-	if _, err := tx.ExecContext(ctx,
-		"UPDATE nodes SET driver_config = ?, updated_at = ? WHERE id = ?",
-		string(body), dbDateTime(c.now()), nodeID); err != nil {
-		return 0, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return version, nil
+	return nodestore.BumpConfigVersion(ctx, c.db, nodeID, c.now())
 }
 
 // truncateForLog 截断日志里的回执片段（runes，避免把半个 UTF-8 也打出来）。

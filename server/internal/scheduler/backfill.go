@@ -29,7 +29,7 @@ import (
 	"fmt"
 	"sort"
 
-	"controlhub-server/internal/planregion"
+	"controlhub-server/internal/groupdispatch"
 )
 
 const (
@@ -93,8 +93,8 @@ type backfillRegion struct {
 // restricted=false 表示不限地区（plans.region_ids 为 NULL / 空数组 / 解析失败）；
 // restricted=true 时只处理 allowed 里的地区。
 type backfillScope struct {
-	restricted bool
-	allowed    map[int64]bool
+	// isolated = 套餐有任何严格勾选 → 不参与默认组回填。
+	isolated bool
 }
 
 // Backfill 执行一次老用户批量入组。
@@ -146,8 +146,8 @@ func (s *Scheduler) Backfill(ctx context.Context, opts BackfillOptions) (Backfil
 
 		for i := range users {
 			u := users[i]
-			if scope := scopes[u.planID]; scope.restricted && !scope.allowed[region.id] {
-				continue // 套餐不允许这个地区，安静跳过（不算失败）
+			if scope := scopes[u.planID]; scope.isolated {
+				continue // 隔离套餐不参与回填（严格组全给，不占容量）
 			}
 			nodeID, ok := pickAndUse(cands)
 			if !ok {
@@ -254,9 +254,12 @@ func (s *Scheduler) backfillCandidates(ctx context.Context, limit int) ([]backfi
 }
 
 // backfillRegions 取地区字典（sort 升序、id 升序，与 unboundRegions 的顺序一致）。
+//
+// 只取**默认组**（regions.strict = 0）：严格组天然隔离、套餐勾了就整组下发，
+// 不参与「每人 1 台」的均衡，因此也不该给它批量入组（见 unboundRegions 的说明）。
 func (s *Scheduler) backfillRegions(ctx context.Context) ([]backfillRegion, error) {
 	rows, err := s.db.QueryContext(ctx,
-		"SELECT r.id, r.name FROM regions r ORDER BY r.sort, r.id")
+		"SELECT r.id, r.name FROM regions r WHERE r.strict = 0 ORDER BY r.sort, r.id")
 	if err != nil {
 		return nil, fmt.Errorf("查询地区列表失败: %w", err)
 	}
@@ -292,26 +295,24 @@ func (s *Scheduler) backfillPlanScopes(ctx context.Context, users []backfillUser
 	return scopes, nil
 }
 
-// backfillPlanScope 读一个套餐的 region_ids；套餐行不存在按「不限地区」处理
-// （与 planregion.Allowed 的兼容口径一致：宁可多分，不能因脏数据让人看不到节点）。
+// backfillPlanScope 读一个套餐的组级勾选（plans.plan_grants）。
+//
+// 隔离套餐（有任何严格勾选）**不参与回填**：严格组是「勾了就全给」，不占容量、不写绑定
+// （设计说明 §5）。普通套餐回填全部默认组，不再受旧的 region_ids 限制。
 func (s *Scheduler) backfillPlanScope(ctx context.Context, planID uint64) (backfillScope, error) {
 	var raw sql.NullString
-	err := s.db.QueryRowContext(ctx, "SELECT region_ids FROM plans WHERE id = ?", planID).Scan(&raw)
+	err := s.db.QueryRowContext(ctx, "SELECT plan_grants FROM plans WHERE id = ?", planID).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return backfillScope{}, nil
 	}
 	if err != nil {
-		return backfillScope{}, fmt.Errorf("查询套餐地区失败: %w", err)
+		return backfillScope{}, fmt.Errorf("查询套餐组级勾选失败: %w", err)
 	}
-	ids, restricted := planregion.Parse(raw)
-	if !restricted {
-		return backfillScope{}, nil
+	scope, perr := groupdispatch.ParseGrants(raw.String)
+	if perr != nil {
+		return backfillScope{}, perr
 	}
-	allowed := make(map[int64]bool, len(ids))
-	for _, id := range ids {
-		allowed[id] = true
-	}
-	return backfillScope{restricted: true, allowed: allowed}, nil
+	return backfillScope{isolated: scope.AnyGrants}, nil
 }
 
 // presentBackfillNodeCounts 把节点分布压成 id 升序的数组（输出稳定，前端好对账）。

@@ -13,7 +13,6 @@ package nodeapi
 // 表结构 / 种子 / 断言复用同包的 region02* 辅助（同 schema.sql 的列）。
 
 import (
-	"context"
 	"database/sql"
 	"fmt"
 	"os"
@@ -69,62 +68,24 @@ func newDispatchModeRepo(t *testing.T) *Repo {
 	return NewRepo(db)
 }
 
-// TestDispatchModeEligibleUsers 覆盖五种 dispatch_mode × 绑定组合。
-// 种子沿用 seedRegion02Users：u1/u2/u3 合格，u4 无套餐 / u5 禁用 / u6 流量禁用。
-func TestDispatchModeEligibleUsers(t *testing.T) {
+// TestDispatchModeIsLegacyOnly 钉住「dispatch_mode 只是历史列」：
+//
+// 老机器上可能还留着 full / group / inherit，但组级下发模型下**一律按组判定**，
+// 不再按 dispatch_mode 切分用户。所以同一台裸机无论历史值是什么，注入结果都一样。
+func TestDispatchModeIsLegacyOnly(t *testing.T) {
 	r := newDispatchModeRepo(t)
 	seedRegion02Users(t, r)
 
-	// 100 = 有绑定（u1、u2），101 = 无任何绑定。
-	const (
-		nodeBound  int64 = 100
-		nodeNoBind int64 = 101
-	)
-	bindRegion02(t, r, nodeBound, 1, 2)
-
-	ctx := context.Background()
-
-	// 兜底：种子必须真进去，否则断言会「整齐地」全红/全绿。
-	var userCount, bindCount int
-	if err := r.DB.QueryRow("SELECT COUNT(*) FROM users").Scan(&userCount); err != nil {
-		t.Fatalf("统计 users 失败: %v", err)
+	const nodeID int64 = 300
+	if _, err := r.DB.Exec("INSERT INTO nodes (id, region_id) VALUES (?, NULL)", nodeID); err != nil {
+		t.Fatalf("插入节点失败: %v", err)
 	}
-	if err := r.DB.QueryRow("SELECT COUNT(*) FROM user_nodes").Scan(&bindCount); err != nil {
-		t.Fatalf("统计 user_nodes 失败: %v", err)
-	}
-	if userCount != 6 || bindCount != 2 {
-		t.Fatalf("种子数据不对：users=%d（期望 6）user_nodes=%d（期望 2）", userCount, bindCount)
-	}
+	bindRegion02(t, r, nodeID, 1, 2) // 有旧绑定也不影响裸机的全量语义
 
-	t.Run("1_full_有绑定→全量", func(t *testing.T) {
-		assertIDs(t, "full 节点（有绑定也全量）", eligibleIDs(t, r, nodeMode(nodeBound, DispatchFull)), []int64{1, 2, 3})
-	})
-
-	t.Run("2_group_有绑定→只返回绑定用户", func(t *testing.T) {
-		assertIDs(t, "group 节点（绑 u1/u2）", eligibleIDs(t, r, nodeMode(nodeBound, DispatchGroup)), []int64{1, 2})
-	})
-
-	t.Run("3_group_无绑定→空", func(t *testing.T) {
-		assertIDs(t, "group 节点（无任何绑定）", eligibleIDs(t, r, nodeMode(nodeNoBind, DispatchGroup)), []int64{})
-	})
-
-	t.Run("4_inherit_有绑定→只返回绑定用户", func(t *testing.T) {
-		assertIDs(t, "inherit 节点（绑 u1/u2）", eligibleIDs(t, r, nodeMode(nodeBound, DispatchInherit)), []int64{1, 2})
-	})
-
-	t.Run("5_inherit_无绑定→全量", func(t *testing.T) {
-		assertIDs(t, "inherit 节点（无任何绑定）", eligibleIDs(t, r, nodeMode(nodeNoBind, DispatchInherit)), []int64{1, 2, 3})
-		// 空字符串（旧行 / 未扫到列）按 inherit 处理：本节点无绑定 → 全量。
-		assertIDs(t, "inherit 缺省（空串）节点（无绑定）", eligibleIDs(t, r, Node{ID: nodeNoBind}), []int64{1, 2, 3})
-	})
-
-	// 顺带确认：不合格用户即使绑定且 group 也不返回（过滤与模式正交）。
-	bindRegion02(t, r, nodeBound, 4, 5, 6)
-	users, err := r.eligibleUsers(ctx, nodeMode(nodeBound, DispatchGroup))
-	if err != nil {
-		t.Fatalf("eligibleUsers 报错: %v", err)
-	}
-	if len(users) != 2 {
-		t.Fatalf("group 节点绑了不合格用户后仍应只返回 u1/u2，实际 %d 个", len(users))
+	// u3 的套餐勾了严格组 8 → 隔离套餐，裸机不注入；u1/u2 是普通套餐。
+	want := []int64{1, 2}
+	for _, mode := range []string{"full", "group", "inherit", ""} {
+		got := eligibleIDs(t, r, Node{ID: nodeID, DispatchMode: mode})
+		assertIDs(t, "裸机（历史 dispatch_mode="+mode+"）", got, want)
 	}
 }

@@ -8,7 +8,7 @@ import (
 	"math"
 	"sort"
 
-	"controlhub-server/internal/planregion"
+	"controlhub-server/internal/groupdispatch"
 )
 
 // Assign 为该用户在「还没有绑定记录的每一个地区」里各分配一个节点。
@@ -85,63 +85,59 @@ func (s *Scheduler) boundNodeInRegion(ctx context.Context, userID uint64, region
 	return nodeID, true, nil
 }
 
-// PrunePlanRegions 删除该用户在「当前套餐不允许地区」里的节点绑定，返回删除行数（#地区功能-15）。
+// PrunePlanRegions 清理该用户「新套餐用不上」的节点绑定，返回删除行数（设计说明 §3.5 #15）。
 //
-// 换套餐用：只删新套餐不允许地区的绑定，其余绑定原样保留（不做全删，避免无谓断线），
-// 之后调 Assign 就会把「一条绑定都没有的地区」补齐。
+// 换套餐用：
+//   - **隔离套餐**（plan_grants 有任何勾选）→ 删掉全部绑定：它不发默认组，绑定只会白占容量；
+//   - **普通套餐** → 一条都不删：默认组仍靠绑定做「每人 1 台」，删了会把人从原有机器上踢掉。
 //
-// 口径与订阅过滤完全一致：套餐不限地区（region_ids 为 NULL）→ 一条都不删；
-// n.region_id IS NULL 的老节点不受套餐地区限制，同样不删。
+// 只删绑定、不改用户其它状态；之后调 Assign 就会把「一条绑定都没有的默认组」补齐。
 func (s *Scheduler) PrunePlanRegions(ctx context.Context, userID uint64) (int64, error) {
-	allowed, restricted, _, err := planregion.Allowed(ctx, s.db, userID)
+	scope, err := groupdispatch.LoadScope(ctx, s.db, userID)
 	if err != nil {
 		return 0, err
 	}
-	if !restricted {
+	if !scope.AnyGrants {
 		return 0, nil
 	}
-	list, listArgs := planregion.In(allowed)
-	args := append([]any{userID}, listArgs...)
-	res, err := s.db.ExecContext(ctx, `
-		DELETE un
-		FROM user_nodes un
-		JOIN nodes n ON n.id = un.node_id
-		WHERE un.user_id = ? AND n.region_id IS NOT NULL AND n.region_id NOT IN `+list, args...)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM user_nodes WHERE user_id = ?`, userID)
 	if err != nil {
-		return 0, fmt.Errorf("解除套餐不允许地区的绑定失败: %w", err)
+		return 0, fmt.Errorf("解除隔离套餐的旧绑定失败: %w", err)
 	}
 	return res.RowsAffected()
 }
 
 // unboundRegions 返回该用户「一条绑定记录都没有」的地区，按 regions.sort、id 排序。
 //
-// 套餐地区过滤（#地区功能-15）：套餐绑了地区就只在这些地区里分配；
-// 套餐不限地区（region_ids 为 NULL，老套餐）时 SQL 与升级前完全一致。
+// 组级下发模型（设计说明 §5）：
+//   - 只对**默认组**（regions.strict = 0）做「每人 1 台」的分配与均衡；
+//   - **严格组不参与均衡**：套餐勾了就整组下发，不需要按人头绑定；
+//   - **隔离套餐（plan_grants 有任何勾选）完全不分配**：它不占容量、不写 user_nodes。
+//
+// 口径必须与可见性一致：能被分配到 → 一定看得到；看得到默认组 → 一定在某个默认组分配过。
 func (s *Scheduler) unboundRegions(ctx context.Context, userID uint64) ([]int64, error) {
-	allowed, restricted, _, err := planregion.Allowed(ctx, s.db, userID)
+	scope, err := groupdispatch.LoadScope(ctx, s.db, userID)
 	if err != nil {
 		return nil, err
+	}
+	// 隔离套餐：不分配（严格组全给，勾选本身就是通行证）。
+	if scope.AnyGrants {
+		return nil, nil
 	}
 
 	query := `
 		SELECT r.id
 		FROM regions r
-		WHERE r.id NOT IN (
+		WHERE r.strict = 0
+		  AND r.id NOT IN (
 			SELECT n.region_id
 			FROM user_nodes un
 			JOIN nodes n ON n.id = un.node_id
 			WHERE un.user_id = ? AND n.region_id IS NOT NULL
-		)`
-	args := []any{userID}
-	if restricted {
-		clause, extra := planregion.RegionFilter(allowed)
-		query += clause
-		args = append(args, extra...)
-	}
-	query += `
+		)
 		ORDER BY r.sort, r.id`
 
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.db.QueryContext(ctx, query, userID)
 	if err != nil {
 		return nil, fmt.Errorf("查询未绑定的地区失败: %w", err)
 	}
@@ -189,6 +185,13 @@ func (s *Scheduler) candidates(ctx context.Context, regionID int64) ([]candidate
 		FROM nodes n
 		LEFT JOIN user_nodes un ON un.node_id = n.id
 		WHERE n.enabled = 1 AND n.status = 'online' AND n.region_id = ?
+		  -- 端口全部归严格组的机器不参与均衡（它没有入口给默认组用户，
+		  -- 分给他只会写一条用不上的绑定、白占容量）。
+		  AND (NOT EXISTS (SELECT 1 FROM xray_inbounds xi0 WHERE xi0.node_id = n.id AND xi0.enabled = 1)
+		       OR EXISTS (SELECT 1 FROM xray_inbounds xi1
+		                  LEFT JOIN regions r1 ON r1.id = xi1.region_id
+		                  WHERE xi1.node_id = n.id AND xi1.enabled = 1
+		                    AND (xi1.region_id IS NULL OR COALESCE(r1.strict, 0) = 0)))
 		GROUP BY n.id, n.capacity
 		ORDER BY n.id`, regionID)
 	if err != nil {

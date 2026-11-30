@@ -21,7 +21,7 @@ import { usePagedList } from '@/composables/usePagedList'
 const toast = useToast()
 const plans = ref([])
 const thirdSubs = ref([]) // 第三方订阅选项（勾选进套餐用）
-const regions = ref([]) // 地区列表（套餐「可用地区」多选用）
+const regions = ref([]) // 地区列表（套餐「隔离组」勾选 + 列表列显示组名）
 
 const { page, loading, loadError, pagination, hasPrev, hasNext, prev, next, fetchPage } = usePagedList()
 
@@ -40,7 +40,9 @@ const form = ref({
   total_traffic_gb: 0,
   include_local: true,
   third_ids: [],
-  region_ids: [],})
+  // 组级下发：严格组 / 该组内单台服务器的勾选（后端 plans.plan_grants）
+  grants: { regions: [], nodes: [], inbounds: [] },
+})
 const GB = 1024 * 1024 * 1024
 const typeOptions = [
   { label: '周期套餐', value: 'period' },
@@ -87,7 +89,7 @@ const loadThirdSubs = async () => {
   }
 }
 
-// 地区列表（套餐「可用地区」多选 + 列表列显示地区名）
+// 地区列表（套餐「隔离组」勾选 + 列表列显示组名）
 // 后端 GET /admin-api/regions 回 { regions: [...] }，也兼容直接给数组的形态；
 // 地区接口挂了只让多选区空着，不能连累套餐列表。
 const loadRegions = async () => {
@@ -101,16 +103,106 @@ const loadRegions = async () => {
 
 const regionName = (id) => regions.value.find((r) => r.id === id)?.name || ''
 
-// 列表列口径：不勾 = 全部；超过 3 个只列前 3 个再补「+N」
-const regionLabel = (p) => {
-  const ids = p?.region_ids ?? []
-  if (!ids.length) return '全部'
+// 列表「隔离组」列口径（组级下发模型）：
+//   一个都不勾 = 只拿裸机 + 默认组（绝大多数套餐就是这样）；
+//   勾了就列组名，超过 3 个补「+N」；组被删了只报个数，别谎报「全部」。
+const grantsLabel = (p) => {
+  const ids = p?.plan_grants?.regions ?? []
+  const nodeCount = (p?.plan_grants?.nodes ?? []).length
+  if (!ids.length && !nodeCount) return '无（仅默认组）'
   const names = ids.map(regionName).filter(Boolean)
-  // 地区被删了 / 地区接口没拉到：只报个数，别谎报「全部」
-  if (!names.length) return `已选 ${ids.length} 个地区`
-  if (names.length <= 3) return names.join('、')
-  return `${names.slice(0, 3).join('、')} +${names.length - 3}`
+  let text = !ids.length
+    ? ''
+    : (names.length ? names.slice(0, 3).join('、') + (names.length > 3 ? ` +${names.length - 3}` : '')
+                    : `已选 ${ids.length} 个组`)
+  if (nodeCount) text = text ? `${text} +${nodeCount} 台` : `${nodeCount} 台`
+  return text
 }
+
+// ===== 组级下发：严格组勾选（plans.plan_grants）=====
+// 只有「严格组」需要套餐勾选才下发；默认组自动对所有人可用，不用在这里勾。
+//
+// 两种粒度，**互相独立**：
+//   - 勾「整组」  → 写 regions[]，该组全部机器都给；
+//   - 展开选「单台」→ 写 nodes[]，只给选中的几台。
+// 展开/收起 是纯 UI 状态，与「勾没勾整组」解耦 —— 否则「只想要 1、3 两台」
+// 会被迫先勾整组（等于全给），单台选择就永远表达不出来。
+const strictRegions = computed(() => regions.value.filter((r) => !!r.strict))
+// 严格组的节点列表（按地区 id 缓存），展开时懒加载。
+const strictRegionNodes = ref({})
+// 严格组里「直接归属的端口」（入站）——机器不在该组、只有端口归过来时，仍要能勾到。
+const strictRegionPorts = ref({})
+// 展开状态（与勾选无关）
+const grantsExpanded = ref({})
+const toggleExpandRegion = async (id) => {
+  grantsExpanded.value = { ...grantsExpanded.value, [id]: !grantsExpanded.value[id] }
+  if (grantsExpanded.value[id]) await loadStrictRegionContents(id)
+}
+const toggleGrantsRegion = async (id) => {
+  const arr = form.value.grants.regions
+  const i = arr.indexOf(id)
+  if (i >= 0) {
+    arr.splice(i, 1)
+    return
+  }
+  arr.push(id)
+  // 整组已全给，组内单台/单端口勾选就失去意义：清掉，避免「取消整组后突然留下几台」的迷惑状态
+  const ids = new Set((strictRegionNodes.value[id] ?? []).map((n) => n.id))
+  form.value.grants.nodes = form.value.grants.nodes.filter((nid) => !ids.has(nid))
+  const portIDs = new Set((strictRegionPorts.value[id] ?? []).map((p) => p.id))
+  form.value.grants.inbounds = (form.value.grants.inbounds ?? []).filter((iid) => !portIDs.has(iid))
+  await loadStrictRegionContents(id)
+  // 勾了整组自动展开，让管理员看到组里到底有哪些机器
+  grantsExpanded.value = { ...grantsExpanded.value, [id]: true }
+}
+// loadStrictRegionContents 一次拉齐「机器 + 端口」：两者都要，才能解释清楚这组里有啥。
+const loadStrictRegionContents = async (id) => {
+  await Promise.all([loadStrictRegionNodes(id), loadStrictRegionPorts(id)])
+}
+const loadStrictRegionNodes = async (id) => {
+  if (strictRegionNodes.value[id]) return
+  try {
+    const data = await adminApi.listRegionNodes(id)
+    strictRegionNodes.value = { ...strictRegionNodes.value, [id]: data?.nodes ?? [] }
+  } catch {
+    strictRegionNodes.value = { ...strictRegionNodes.value, [id]: [] }
+  }
+}
+const loadStrictRegionPorts = async (id) => {
+  if (strictRegionPorts.value[id]) return
+  try {
+    const data = await adminApi.listRegionPorts(id)
+    strictRegionPorts.value = { ...strictRegionPorts.value, [id]: data?.inbounds ?? [] }
+  } catch {
+    strictRegionPorts.value = { ...strictRegionPorts.value, [id]: [] }
+  }
+}
+// hasAnyGrants：套餐是否勾了任何「隔离组」内容（整组 / 单台 / 单端口）。
+// 它决定「订阅会不会为空」——只勾隔离组也是合法套餐（纯严格组/静态套餐）。
+const hasAnyGrants = computed(
+  () =>
+    form.value.grants.regions.length > 0 ||
+    form.value.grants.nodes.length > 0 ||
+    (form.value.grants.inbounds ?? []).length > 0,
+)
+const grantsRegionChecked = (id) => form.value.grants.regions.includes(id)
+const grantsNodeChecked = (id) => form.value.grants.nodes.includes(id)
+const toggleGrantsNode = (id) => {
+  const arr = form.value.grants.nodes
+  const i = arr.indexOf(id)
+  if (i >= 0) arr.splice(i, 1)
+  else arr.push(id)
+}
+const grantsPortChecked = (id) => (form.value.grants.inbounds ?? []).includes(id)
+const toggleGrantsPort = (id) => {
+  if (!form.value.grants.inbounds) form.value.grants.inbounds = []
+  const arr = form.value.grants.inbounds
+  const i = arr.indexOf(id)
+  if (i >= 0) arr.splice(i, 1)
+  else arr.push(id)
+}
+
+// 列表列口径：不勾 = 全部；超过 3 个只列前 3 个再补「+N」
 
 watch(page, load)
 
@@ -127,7 +219,7 @@ const openCreate = () => {
     total_traffic_gb: 0,
     include_local: true,
     third_ids: [],
-    region_ids: [],
+    grants: { regions: [], nodes: [], inbounds: [] },
   }
   loadThirdSubs()
   loadRegions()
@@ -147,9 +239,20 @@ const openEdit = (p) => {
     total_traffic_gb: p.total_traffic ? Math.round((p.total_traffic / GB) * 100) / 100 : 0,
     include_local: p.include_local !== false,
     third_ids: [...(p.third_party_sub_ids ?? [])],
-    region_ids: [...(p.region_ids ?? [])],  }
+    grants: {
+      regions: [...(p.plan_grants?.regions ?? [])],
+      nodes: [...(p.plan_grants?.nodes ?? [])],
+      inbounds: [...(p.plan_grants?.inbounds ?? [])],
+    },
+  }
   loadThirdSubs()
   loadRegions()
+  // 编辑时把所有严格组展开并拉出机器列表：这样才能看清这张套餐到底勾了哪几台
+  //（只勾了单台、没勾整组时，光看复选框是看不出来的）。
+  for (const r of strictRegions.value) {
+    grantsExpanded.value = { ...grantsExpanded.value, [r.id]: true }
+    loadStrictRegionContents(r.id)
+  }
   modalOpen.value = true
 }
 
@@ -163,9 +266,19 @@ const save = async () => {
       type: form.value.type,
       include_local: !!form.value.include_local,
       third_party_sub_ids: [...form.value.third_ids],
-      // 不勾地区 = 不限地区，显式传 null（后端按 null 处理「全部地区」，
-      // 传 [] 在后端会变成「一个地区都不许用」的空集合语义）
-      region_ids: form.value.region_ids.length ? [...form.value.region_ids] : null,    }
+      // 组级下发：只提交「隔离组 / 单台」勾选。都不勾传 null（= 只拿裸机 + 默认组）。
+      // 老的「可用地区」(region_ids) 已不再由本页维护：不传 = 后端保持原值不动。
+      plan_grants:
+        form.value.grants.regions.length ||
+        form.value.grants.nodes.length ||
+        (form.value.grants.inbounds ?? []).length
+          ? {
+              regions: [...form.value.grants.regions],
+              nodes: [...form.value.grants.nodes],
+              inbounds: [...(form.value.grants.inbounds ?? [])],
+            }
+          : null,
+    }
     if (form.value.type === 'period') {
       payload.months = Number(form.value.months)
       payload.monthly_traffic = Math.round(Number(form.value.monthly_traffic_gb) * GB)
@@ -247,7 +360,7 @@ onActivated(load)
               <th>名称</th>
               <th>价格</th>
               <th>类型</th>
-              <th>可用地区</th>
+              <th>隔离组</th>
               <th>状态</th>
               <th>规则</th>
               <th>操作</th>
@@ -262,7 +375,7 @@ onActivated(load)
                   {{ p.type === 'period' ? '周期' : '总量' }}
                 </Badge>
               </td>
-              <td class="pl-regions-cell" :title="regionLabel(p)">{{ regionLabel(p) }}</td>
+              <td class="pl-regions-cell" :title="grantsLabel(p)">{{ grantsLabel(p) }}</td>
               <td>
                 <Badge :variant="p.is_active ? 'success' : 'warning'" dot>
                   {{ p.is_active ? '已上架' : '已下架' }}
@@ -374,27 +487,104 @@ onActivated(load)
           <p v-else class="pl-hint">
             <router-link to="/admin/upstream/third-party" class="pl-link">去「上游 · 第三方」页</router-link> 接入线路后，可在此勾选进套餐。
           </p>
-          <p v-if="!form.include_local && !form.third_ids.length" class="pl-warn">
-            当前该套餐不含任何节点（本地与第三方都没勾）——用户订阅将为空。
+          <!-- 只有「本地 + 第三方 + 严格勾选」三样都没有时，订阅才真的空。
+               关掉「本地节点」+ 勾严格组 = 纯严格组套餐，是合法卖法，不能报空。 -->
+          <p v-if="!form.include_local && !form.third_ids.length && !hasAnyGrants" class="pl-warn">
+            当前该套餐不含任何节点（本地、第三方、隔离组都没勾）——用户订阅将为空。
+          </p>
+          <p v-else-if="!form.include_local && !form.third_ids.length && hasAnyGrants" class="pl-hint">
+            不含公共线路（裸机 / 普通组），只下发下面勾选的隔离组内容。
           </p>
         </div>
 
-        <!-- 可用地区：勾了才允许分配到这些地区；一个都不勾 = 不限 -->
-        <div class="pl-regions">
-          <span class="pl-nodes-title">可用地区</span>
-          <p class="pl-sub-label">不勾选 = 所有地区都能用（默认）</p>
-          <div v-if="regions.length" class="pl-region-list">
-            <label v-for="r in regions" :key="r.id" class="pl-nodes-row">
-              <input type="checkbox" :value="r.id" v-model="form.region_ids" />
-              <span>{{ r.name }}</span>
-            </label>
-          </div>
-          <p v-else class="pl-hint">
-            还没有地区，先去
-            <router-link to="/admin/regions" class="pl-link">「地区」页</router-link>
-            建一个（不建也不影响：套餐默认对所有地区可用）。
+        <!-- 组级下发：严格组（隔离组）要在这里勾了才下发；默认组自动可用，不用勾 -->
+        <div class="pl-regions" data-test="plan-grants">
+          <span class="pl-nodes-title">隔离组（严格组）</span>
+          <p class="pl-sub-label">
+            不勾选 = 这些组不下发。勾「整组」= 该组全部机器都给；
+            只想给其中某几台，就点「展开」只勾那几台（不用勾整组）。
           </p>
-        </div>      </div>
+          <template v-if="strictRegions.length">
+            <div v-for="r in strictRegions" :key="r.id" class="pl-grant-group">
+              <div class="pl-grant-head">
+                <label class="pl-nodes-row pl-grant-label">
+                  <input
+                    type="checkbox"
+                    :checked="grantsRegionChecked(r.id)"
+                    :data-test="`grant-region-${r.id}`"
+                    @change="toggleGrantsRegion(r.id)"
+                  />
+                  <span class="pl-grant-name">{{ r.name }}</span>
+                  <span class="pl-grant-badge">整组</span>
+                </label>
+                <button
+                  type="button"
+                  class="pl-grant-toggle"
+                  :data-test="`grant-expand-${r.id}`"
+                  :aria-expanded="!!grantsExpanded[r.id]"
+                  @click="toggleExpandRegion(r.id)"
+                >
+                  {{ grantsExpanded[r.id] ? '收起' : '展开选单台 / 单端口' }}
+                  <span class="pl-grant-caret" :class="{ 'is-open': !!grantsExpanded[r.id] }"></span>
+                </button>
+              </div>
+              <div v-if="grantsExpanded[r.id]" class="pl-grant-body">
+                <p v-if="grantsRegionChecked(r.id)" class="pl-hint" data-test="grant-allhint">
+                  已勾「整组」= 该组全部机器都给，下面的单台 / 单端口勾选不再需要。
+                </p>
+                <label
+                  v-for="n in strictRegionNodes[r.id] ?? []"
+                  :key="n.id"
+                  class="pl-grant-item"
+                  :class="{ 'is-muted': grantsRegionChecked(r.id) }"
+                >
+                  <input
+                    type="checkbox"
+                    :checked="grantsRegionChecked(r.id) || grantsNodeChecked(n.id)"
+                    :disabled="grantsRegionChecked(r.id)"
+                    :data-test="`grant-node-${n.id}`"
+                    @change="toggleGrantsNode(n.id)"
+                  />
+                  <span class="pl-grant-item-name">{{ n.name }}</span>
+                  <span class="pl-grant-type">单台</span>
+                </label>
+                <!-- 端口：在「入站」页把「归属分组」选成本组即可，机器本身可以不在本组 -->
+                <label
+                  v-for="pt in strictRegionPorts[r.id] ?? []"
+                  :key="`p${pt.id}`"
+                  class="pl-grant-item"
+                  :class="{ 'is-muted': grantsRegionChecked(r.id) }"
+                  :title="`${pt.node_name} · ${pt.tag}`"
+                >
+                  <input
+                    type="checkbox"
+                    :checked="grantsRegionChecked(r.id) || grantsPortChecked(pt.id)"
+                    :disabled="grantsRegionChecked(r.id)"
+                    :data-test="`grant-port-${pt.id}`"
+                    @change="toggleGrantsPort(pt.id)"
+                  />
+                  <span class="pl-grant-item-name">{{ pt.node_name }}</span>
+                  <span class="pl-grant-port">:{{ pt.port }}</span>
+                  <span class="pl-grant-type">单端口 · {{ pt.protocol }}<template v-if="!pt.enabled"> · 已停用</template></span>
+                </label>
+                <p
+                  v-if="(strictRegionNodes[r.id] ?? []).length === 0 && (strictRegionPorts[r.id] ?? []).length === 0"
+                  class="pl-hint"
+                >
+                  该组还没有机器、也没有端口。去
+                  <router-link to="/admin/regions" class="pl-link">「地区」页</router-link>
+                  加机器，或在「入站」页把某个入站的「归属分组」选成本组。
+                </p>
+              </div>
+            </div>
+          </template>
+          <p v-else class="pl-hint">
+            还没有严格组。去
+            <router-link to="/admin/regions" class="pl-link">「地区」页</router-link>
+            给某个地区打开「严格」开关，它就会出现在这里。
+          </p>
+        </div>
+      </div>
       <template #footer>
         <Button variant="secondary" size="sm" @click="modalOpen = false">取消</Button>
         <Button variant="primary" size="sm" :disabled="saving" :success="saved" @click="save">{{ saving ? '保存中...' : '保存' }}</Button>

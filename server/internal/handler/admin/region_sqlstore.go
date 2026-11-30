@@ -199,6 +199,41 @@ func (s *regionSQLStore) RegionNodeCount(ctx context.Context, id uint64) (int64,
 	return n, err
 }
 
+// RegionInboundCount 是「直接归到该地区的入站」条数（删组守卫生用）。
+func (s *regionSQLStore) RegionInboundCount(ctx context.Context, id uint64) (int64, error) {
+	var n int64
+	err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM xray_inbounds WHERE region_id = ?", id).Scan(&n)
+	return n, err
+}
+
+// RegionPorts 返回「直接归属到这个组的端口」。
+//
+// 与 RegionNodes 的区别：这里按**入站**的 region_id 查，不要求机器本身在该组。
+// 所以「机器归 A 组、某个端口单独归 B 组」时，B 组的端口列表里能看到它 —— 套餐
+// 按端口勾选（plan_grants.inbounds）就靠这份数据。
+func (s *regionSQLStore) RegionPorts(ctx context.Context, id uint64) ([]RegionPort, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT xi.id, xi.node_id, n.name, xi.tag, xi.protocol, xi.port, xi.enabled
+		FROM xray_inbounds xi
+		INNER JOIN nodes n ON n.id = xi.node_id
+		WHERE xi.region_id = ?
+		ORDER BY n.id ASC, xi.sort ASC, xi.id ASC`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []RegionPort{}
+	for rows.Next() {
+		var p RegionPort
+		if err := rows.Scan(&p.ID, &p.NodeID, &p.NodeName, &p.Tag, &p.Protocol, &p.Port, &p.Enabled); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 // regionNodeQuery 是「地区节点 / 未归属节点」共用的列与统计口径。
 const regionNodeQuery = `
 	SELECT n.id, n.name, n.host, n.driver_type, n.status, n.capacity, n.region_id, n.dispatch_mode,
@@ -362,20 +397,15 @@ func (s *regionSQLStore) NodeBinding(ctx context.Context, nodeID uint64) (region
 	return regionID, capacity, nil
 }
 
-// NodeSetRegion 设置节点归属（nil = 移出地区），并同步分发模式：
-//   - 归入地区 → dispatch_mode='group'（只发组内）；
-//   - 移出地区 → region_id=NULL 且 dispatch_mode='full'（全量下发）。
+// NodeSetRegion 设置节点归属（nil = 移出地区）。
 //
-// 移出不删 user_nodes 绑定：绑定保留，以后重新归组（group 模式）还能接着用。
+// ⚠️ 组级下发模型：这里**不再顺带改 dispatch_mode**。
+// 旧实现「归入地区就置 group / 移出就置 full」正是「改地区顺手把节点切成 group、
+// 又因零绑定渲染 0 客户端导致整节点用户全断」的事故根因（issue #163）。下发与否
+// 现在只由「组是否严格 + 套餐勾选」决定，节点归到哪个组不再改变它的下发口径。
+// 绑定（user_nodes）仍保留：重新归组做均衡时接着用。
 func (s *regionSQLStore) NodeSetRegion(ctx context.Context, nodeID uint64, regionID *uint64) error {
-	if regionID != nil {
-		return s.execNodeUpdate(ctx,
-			"UPDATE nodes SET region_id = ?, dispatch_mode = 'group' WHERE id = ?",
-			nodeValue(regionID), nodeID)
-	}
-	return s.execNodeUpdate(ctx,
-		"UPDATE nodes SET region_id = NULL, dispatch_mode = 'full' WHERE id = ?",
-		nodeID)
+	return s.execNodeUpdate(ctx, "UPDATE nodes SET region_id = ? WHERE id = ?", nodeValue(regionID), nodeID)
 }
 
 // NodeSetCapacity 设置节点容量（nil = 不限）。
@@ -383,16 +413,7 @@ func (s *regionSQLStore) NodeSetCapacity(ctx context.Context, nodeID uint64, cap
 	return s.execNodeUpdate(ctx, "UPDATE nodes SET capacity = ? WHERE id = ?", nodeValue(capacity), nodeID)
 }
 
-// NodeSetDispatchMode 设置节点的分发模式（inherit / group / full）。
-//
-// 与 NodeSetRegion 分开：region 决定「归哪一组」，dispatch_mode 决定「发给谁」。
-// 两者分开的收益是「移出分组」不再是 region_id 置空的副作用，而是显式记录，
-// 老机器（region_id 全空）不会被误判成全量。
-func (s *regionSQLStore) NodeSetDispatchMode(ctx context.Context, nodeID uint64, mode string) error {
-	return s.execNodeUpdate(ctx, "UPDATE nodes SET dispatch_mode = ? WHERE id = ?", mode, nodeID)
-}
-
-// RegionSetStrict 设置分组严格模式（true = 只输出组内的机器）。
+// RegionSetStrict 设置分组严格模式（true = 隔离组：默认不下发，要套餐勾选才给）。
 //
 // 不能复用 execNodeUpdate：那个函数在 0 行时查的是 nodes 表，这里要查 regions。
 func (s *regionSQLStore) RegionSetStrict(ctx context.Context, id uint64, strict bool) error {
