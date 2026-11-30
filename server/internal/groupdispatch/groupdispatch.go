@@ -34,10 +34,10 @@ const (
 	KindInbound = "inbound" // 勾单个入站（端口）
 )
 
-// Scope 是一个用户当前套餐的「组级下发范围」。
+// Scope 是一个用户当前套餐的「组级下发范围」（plans.plan_grants 解析结果）。
 //
-// UserBound=true 表示该用户在本模型下已经有绑定（说明参与过分组/均衡）；
-// 但判定本身不再依赖它——是否可见完全由「裸机 / 默认组 / 严格组勾选」决定。
+// 只描述「套餐额外勾了哪些严格控制」，不描述用户绑定：默认组的「每人 1 台」由
+// user_nodes 的组内跟随现算（见 UserSeesNode 的 userBoundToNode / userHasBindingInGroup）。
 type Scope struct {
 	// AnyGrants 表示套餐是否有任何「严格控制」勾选。
 	AnyGrants bool
@@ -60,7 +60,7 @@ func newScope() *Scope {
 // UnrestrictedScope 返回「没有任何严格勾选」的范围（裸机 + 默认组）。
 func UnrestrictedScope() *Scope { return newScope() }
 
-// Grant 记录一条严格勾选（内部用）。
+// grant 记录一条严格勾选（ParseGrants 内部用；id<=0 视为无效忽略）。
 func (s *Scope) grant(kind string, id int64) {
 	if id <= 0 {
 		return
