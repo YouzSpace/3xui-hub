@@ -9,6 +9,10 @@ package admin
 // 任何变更后 bump 该节点 config_version → 节点秒级拉取。
 
 import (
+	"context"
+	"errors"
+	"strconv"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -42,6 +46,92 @@ func (d *NodeDomain) xrayInboundIndex(c *gin.Context) {
 		"hop_supported", agentSupportsHop(node),
 		"hop_min_agent_version", minHopAgentVersion,
 	))
+}
+
+// xrayInboundLister 是跨节点入站分页的可选存储能力。
+//
+// 「节点」页选「全部服务器」时不再逐台并发拉入站 + 出站（7 台 = 15 个请求、无分页），
+// 而是这一条：所有 xray 节点的入站按 node_id, sort, id 扁平分页，每条带
+// node_id / node_name / node_online / relayed。
+//
+// 用可选接口而不是往 NodeStore 里加方法：仓库里有几个嵌入式 fake store，
+// 给主接口加方法会让它们悄悄实现成「零值调用即 panic」。
+type xrayInboundLister interface {
+	AllXrayInboundsPage(ctx context.Context, q XrayInboundPageQuery) ([]XrayInboundNodeIn, int64, error)
+}
+
+// xrayInboundPagePerPage 是跨节点入站列表的默认每页条数（前端全部模式每页 50）。
+const xrayInboundPagePerPage = 50
+
+// xrayInboundPageFilter 解析 /admin-api/xray-inbounds 的筛选参数（都可选，都不传 = 不过滤）。
+//
+// status 只能取 running / issue / disabled（与前端 statusOf() 同一套键）；未知取值按
+// 「不筛选」处理，而不是把它当成 ill-formed 的 SQL 条件。
+//
+// region 同时接受 id（数字）与名称：前端地区下拉的 value 是地区名，直接原样下推。
+func xrayInboundPageFilter(c *gin.Context) XrayInboundPageFilter {
+	var f XrayInboundPageFilter
+	if v := queryStringOr(c, "q"); v != "" {
+		f.Query = v
+	}
+	if v := queryStringOr(c, "protocol"); v != "" {
+		f.Protocol = v
+	}
+	switch v := queryStringOr(c, "status"); v {
+	case "running", "issue", "disabled":
+		f.Status = v
+	}
+	if v := queryStringOr(c, "region"); v != "" {
+		if id, err := strconv.ParseUint(v, 10, 64); err == nil && id > 0 {
+			f.RegionID = &id
+		} else {
+			f.RegionName = v
+		}
+	}
+	return f
+}
+
+// xrayInboundPage 对齐 /admin-api/xray-inbounds?page=&per_page=&q=&protocol=&status=&region=。
+//
+// issue #160 后续：筛选必须下推到同一条 SQL（COUNT 与取页共用 WHERE），
+// 否则「全部服务器」只能在当前页的 50 行里搜，其它页的命中永远看不到。
+func (d *NodeDomain) xrayInboundPage(c *gin.Context) {
+	lister, ok := d.store.(xrayInboundLister)
+	if !ok {
+		d.failServer(c, "查询入站", errors.New("当前存储不支持跨节点入站分页"))
+		return
+	}
+	page, perPage := pageParams(c, xrayInboundPagePerPage, 200)
+
+	entries, total, err := lister.AllXrayInboundsPage(ctxOf(c), XrayInboundPageQuery{
+		Filter:  xrayInboundPageFilter(c),
+		Page:    page,
+		PerPage: perPage,
+	})
+	if err != nil {
+		d.failServer(c, "查询入站", err)
+		return
+	}
+
+	regionNames := d.regionNames(c)
+	// userCounts 用全局面板口径（与单台接口在「全量下发」节点上的 client_count 一致）。
+	// 不再按节点逐台算：那会把一个列表请求放大成 N 次统计查询。
+	counts, err := d.store.EligibleProtocolCounts(ctxOf(c), 0)
+	if err != nil {
+		d.failServer(c, "统计可用用户", err)
+		return
+	}
+
+	items := make([]any, 0, len(entries))
+	for _, entry := range entries {
+		row := presentXrayInboundWithRegion(entry.Inbound, counts, regionNames)
+		row.put("node_id", entry.Inbound.NodeID)
+		row.put("node_name", entry.NodeName)
+		row.put("node_online", entry.NodeOnline)
+		row.put("relayed", entry.Relayed)
+		items = append(items, row)
+	}
+	d.successPage(c, items, page, perPage, total)
 }
 
 // xrayInboundStore 对齐 store()。

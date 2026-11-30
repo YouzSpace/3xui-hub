@@ -206,14 +206,22 @@ const xrayInboundColumns = `id, node_id, region_id, client_targets, tag, remark,
 	sniffing, reality_private_key, salamander_password, enabled, sort, created_at, updated_at`
 
 func (s *nodeSQLStore) scanXrayInbound(row interface{ Scan(...any) error }) (*XrayInboundRecord, error) {
+	return s.scanXrayInboundExtra(row)
+}
+
+// scanXrayInboundExtra 在 scanXrayInbound 的列之后继续扫 extra 目标（跨节点分页要一并取
+// 节点名 / 在线状态 / 中转标记，见 AllXrayInboundsPage）。
+func (s *nodeSQLStore) scanXrayInboundExtra(row interface{ Scan(...any) error }, extra ...any) (*XrayInboundRecord, error) {
 	var ib XrayInboundRecord
 	var remark, clientHost, settings, stream, sniffing, privateKey, salamander sql.NullString
 	var clientTargets sql.NullString
 	var regionID sql.NullInt64
 	var enabled int
 	var createdAt, updatedAt sql.NullTime
-	if err := row.Scan(&ib.ID, &ib.NodeID, &regionID, &clientTargets, &ib.Tag, &remark, &ib.Protocol, &ib.Port, &ib.Listen,
-		&clientHost, &settings, &stream, &sniffing, &privateKey, &salamander, &enabled, &ib.Sort, &createdAt, &updatedAt); err != nil {
+	dest := []any{&ib.ID, &ib.NodeID, &regionID, &clientTargets, &ib.Tag, &remark, &ib.Protocol, &ib.Port, &ib.Listen,
+		&clientHost, &settings, &stream, &sniffing, &privateKey, &salamander, &enabled, &ib.Sort, &createdAt, &updatedAt}
+	dest = append(dest, extra...)
+	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
 	if regionID.Valid {
@@ -251,6 +259,174 @@ func (s *nodeSQLStore) XrayInboundsByNode(ctx context.Context, nodeID uint64) ([
 	}
 	return out, rows.Err()
 }
+
+// XrayInboundNodeIn 是跨节点列表查询要一并取的节点侧字段（入站行 + 所在节点状态）。
+type XrayInboundNodeIn struct {
+	Inbound *XrayInboundRecord
+	// NodeName / NodeOnline 来自 nodes 表：列表要显示「服务器」列和按节点状态算运行态。
+	NodeName   string
+	NodeOnline bool
+	// Relayed：存在任一启用的中转出站把 (本行 node, 本行入站) 当作落地目标。
+	// 由同一条 SQL 里 EXISTS 现算，不让前端逐台拉出站再自己拼。
+	Relayed bool
+}
+
+// XrayInboundPageFilter 是跨节点入站分页的筛选条件；零值 = 不过滤（与旧版行为一致）。
+//
+// status 口径必须与前端 components/admin/inbound/inboundDisplay.js 的 statusOf() 一致：
+// 面板没有逐入站探活，运行态只看「入站 enabled」+「所在节点在线」两个输入。
+type XrayInboundPageFilter struct {
+	// Query 关键词：tag / remark / 端口 / 协议展示名 / 节点名，子串匹配、不区分大小写。
+	Query string
+	// Protocol 协议精确匹配（vless / vmess / ...）。
+	Protocol string
+	// Status 运行态：running / issue / disabled；其余取值忽略。
+	Status string
+	// RegionID 入站归属地区 id（优先于 RegionName）。
+	RegionID *uint64
+	// RegionName 入站归属地区名称（前端地区下拉的 value 就是名称）。
+	RegionName string
+}
+
+// XrayInboundPageQuery 是跨节点入站分页的完整查询条件。
+type XrayInboundPageQuery struct {
+	// NodeIDs 为空表示所有 xray 节点，否则只取这几台。
+	NodeIDs []uint64
+	Filter  XrayInboundPageFilter
+	Page    int64
+	PerPage int64
+}
+
+// xrayInboundProtocolLabelSQL 把协议映射成前端的展示名（inboundDisplay.js 的 PROTOCOL_LABEL），
+// 关键词搜索要能像前端一样用「HY2」「VLESS」这类展示名命中。
+const xrayInboundProtocolLabelSQL = `CASE i.protocol
+		WHEN 'vless' THEN 'VLESS'
+		WHEN 'vmess' THEN 'VMess'
+		WHEN 'trojan' THEN 'Trojan'
+		WHEN 'shadowsocks' THEN 'SS'
+		WHEN 'hysteria' THEN 'HY2'
+		WHEN 'socks' THEN 'SOCKS'
+		WHEN 'http' THEN 'HTTP'
+		WHEN 'tunnel' THEN 'Tunnel'
+		WHEN 'wireguard' THEN 'WG'
+		ELSE i.protocol END`
+
+// escapeLike 转义 LIKE 通配符（`!` 作转义符，避开 sql_mode=NO_BACKSLASH_ESCAPES 的坑）。
+// 关键词仍然走 ? 占位，这里只处理通配符本身。
+func escapeLike(s string) string {
+	return strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(s)
+}
+
+// xrayInboundPageWhere 拼跨节点入站分页的 WHERE 与参数：COUNT 与取页共用同一份条件，
+// 保证 total 与当页行永远一致。
+func xrayInboundPageWhere(nodeIDs []uint64, f XrayInboundPageFilter) (string, []any) {
+	var b strings.Builder
+	b.WriteString(" WHERE n.driver_type = 'xray'")
+	args := []any{}
+	if len(nodeIDs) > 0 {
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(nodeIDs)), ",")
+		b.WriteString(" AND i.node_id IN (" + placeholders + ")")
+		for _, id := range nodeIDs {
+			args = append(args, id)
+		}
+	}
+	if f.Protocol != "" {
+		b.WriteString(" AND i.protocol = ?")
+		args = append(args, f.Protocol)
+	}
+	if f.RegionID != nil {
+		b.WriteString(" AND i.region_id = ?")
+		args = append(args, *f.RegionID)
+	} else if f.RegionName != "" {
+		b.WriteString(" AND EXISTS (SELECT 1 FROM regions rg WHERE rg.id = i.region_id AND rg.name = ?)")
+		args = append(args, f.RegionName)
+	}
+	// 与前端 statusOf() 同口径：disabled 只看 enabled；running = 启用且节点在线；
+	// issue = 启用但节点不在线。`<=>` 是 NULL 安全的等值比较，与 JS 的 `n.status === 'online'`
+	// 一致（status 为 NULL 时算「不在线」= issue，而不是被 SQL 三值逻辑悄悄丢掉）。
+	switch f.Status {
+	case "disabled":
+		b.WriteString(" AND i.enabled = 0")
+	case "running":
+		b.WriteString(" AND i.enabled = 1 AND n.status <=> 'online'")
+	case "issue":
+		b.WriteString(" AND i.enabled = 1 AND NOT (n.status <=> 'online')")
+	}
+	if f.Query != "" {
+		// 搜索口径与前端 haystack 对齐：tag / remark / 端口 / 协议展示名 / 节点名。
+		b.WriteString(" AND LOWER(CONCAT_WS(' ', i.tag, COALESCE(i.remark, ''), CAST(i.port AS CHAR), ")
+		b.WriteString(xrayInboundProtocolLabelSQL)
+		b.WriteString(", n.name)) LIKE LOWER(?) ESCAPE '!'")
+		args = append(args, "%"+escapeLike(f.Query)+"%")
+	}
+	return b.String(), args
+}
+
+// AllXrayInboundsPage 跨节点扁平分页：按 node_id, sort, id 排序后取一页，返回当页行与总行数。
+//
+// 只查 xray_inbounds + nodes + xray_outbounds（+ 地区筛选时的 regions 子查询）：
+// 入站分页是列表页的主路径，不能按「节点数」放大成 N 次查询。
+func (s *nodeSQLStore) AllXrayInboundsPage(ctx context.Context, q XrayInboundPageQuery) ([]XrayInboundNodeIn, int64, error) {
+	where, args := xrayInboundPageWhere(q.NodeIDs, q.Filter)
+	page, perPage := q.Page, q.PerPage
+	if perPage < 1 {
+		perPage = xrayInboundPagePerPage
+	}
+
+	var total int64
+	if err := s.db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM xray_inbounds i JOIN nodes n ON n.id = i.node_id"+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	if total == 0 {
+		return []XrayInboundNodeIn{}, 0, nil
+	}
+
+	if page < 1 {
+		page = 1
+	}
+	lastPage := (total + perPage - 1) / perPage
+	if lastPage < 1 {
+		lastPage = 1
+	}
+	if page > lastPage {
+		page = lastPage
+	}
+
+	query := "SELECT " + inboundNodeColumns +
+		" FROM xray_inbounds i JOIN nodes n ON n.id = i.node_id" + where +
+		" ORDER BY i.node_id, i.sort, i.id LIMIT ? OFFSET ?"
+	args = append(args, perPage, (page-1)*perPage)
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	out := []XrayInboundNodeIn{}
+	for rows.Next() {
+		var entry XrayInboundNodeIn
+		var nodeOnline, relayed int
+		ib, err := s.scanXrayInboundExtra(rows, &entry.NodeName, &nodeOnline, &relayed)
+		if err != nil {
+			return nil, 0, err
+		}
+		entry.Inbound = ib
+		entry.NodeOnline = nodeOnline != 0
+		entry.Relayed = relayed != 0
+		out = append(out, entry)
+	}
+	return out, total, rows.Err()
+}
+
+// inboundNodeColumns 是跨节点分页的整段 SELECT 列表（入站列 + 节点名/在线/中转标记）。
+// 入站列必须与 xrayInboundColumns 顺序一致（scanXrayInboundExtra 按同一顺序扫描）。
+const inboundNodeColumns = `i.id, i.node_id, i.region_id, i.client_targets, i.tag, i.remark, i.protocol,
+	i.port, i.listen, i.client_host, i.settings, i.stream_settings, i.sniffing, i.reality_private_key,
+	i.salamander_password, i.enabled, i.sort, i.created_at, i.updated_at,
+	n.name, (n.status = 'online'), ` +
+	`EXISTS (SELECT 1 FROM xray_outbounds o WHERE o.enabled = 1
+		AND o.relay_target_node_id = i.node_id AND o.relay_target_inbound_id = i.id)`
 
 func (s *nodeSQLStore) XrayInboundByID(ctx context.Context, nodeID, id uint64) (*XrayInboundRecord, error) {
 	return s.scanXrayInbound(s.db.QueryRowContext(ctx, "SELECT "+xrayInboundColumns+
