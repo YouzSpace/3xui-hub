@@ -59,6 +59,7 @@ import (
 	"time"
 
 	"controlhub-server/internal/driver/threexui"
+	"controlhub-server/internal/groupdispatch"
 )
 
 // ReconcileReport 是一轮全量比对的统计（日志口径，字段名固定，改动要同步调用方）。
@@ -1328,42 +1329,76 @@ func (c *Collector) pendingOrRecentDeliveryUsers(ctx context.Context) (map[int64
 	return out, rows.Err()
 }
 
+// nodeInboundIDs 取节点启用入站的 id（严格组按「单入站勾选」判用户可见性时用）。
+func (c *Collector) nodeInboundIDs(ctx context.Context, nodeID int64) ([]int64, error) {
+	rows, err := c.db.QueryContext(ctx, "SELECT id FROM xray_inbounds WHERE node_id = ? AND enabled = 1", nodeID)
+	if err != nil {
+		return nil, fmt.Errorf("查询节点入站 id 失败: %w", err)
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // reconcileUsers 取「参与本节点比对」的面板用户（意图在 Go 侧算，不再用 SQL 排除带标记的人）。
 //
-// nodeID > 0 时按节点取，判据与 nodeapi.eligibleUsers / subscription / api 一致
-// （nodes.dispatch_mode）：
-//   - full → 取全量（不看绑定）；
-//   - group → 只取绑到该节点的用户；
-//   - inherit（默认，老数据）→ 本节点一条绑定都没有 → 取全量；否则只取绑定到本节点的用户
-//     （本函数的原判据，升级后行为逐字节一致）。
+// nodeID > 0 时按节点取，判据与 nodeapi.eligibleUsers / subscription / api 完全一致
+// （组级下发模型，见 internal/groupdispatch）：
+//   - 裸机（region_id IS NULL）/ 显式 full → 取全量；
+//   - 默认组（regions.strict=0）→ 组内跟随：本组一条绑定都没有 → 取全量；否则只取绑到本节点的用户；
+//   - 严格组（regions.strict=1）→ 只取套餐 plan_grants 勾了整组/整台/该入站的用户。
 //
-// nodeID <= 0 → 不过滤（全量）。
-//
-// 为什么按绑定分片的节点必须只取绑定用户：全量用户逐节点比对时，「绑到别的节点的用户」
-// 在每台按绑定分片的节点上都会被判成「节点上缺人」→ 每轮补挂 → bump config_version → 内核反复重启。
+// 必须与下发口径一致：对账若比下发「多算」或「少算」，会把正常用户判成缺人/多余，
+// 每轮补挂 → bump config_version → 内核反复重启（issue #163 类事故）。
 func (c *Collector) reconcileUsers(ctx context.Context, nodeID int64) ([]reconcileUser, error) {
 	query := "SELECT u.id, u.uuid, u.protocol, u.enabled, u.traffic_disabled_at, u.expired_at, u.traffic_limit, " +
-		"u.traffic_used, u.monthly_traffic_used, u.monthly_traffic_limit, u.plan_id, p.type, u.email " +
+		"u.traffic_used, u.monthly_traffic_used, u.monthly_traffic_limit, u.plan_id, p.type, u.email, COALESCE(p.plan_grants, '') " +
 		"FROM users u LEFT JOIN plans p ON p.id = u.plan_id "
 	var args []any
+	strict := false
+	var strictRegion int64
+	var strictInboundIDs []int64
 	if nodeID > 0 {
-		var dispatchMode sql.NullString
-		if err := c.db.QueryRowContext(ctx, "SELECT dispatch_mode FROM nodes WHERE id = ?", nodeID).Scan(&dispatchMode); err != nil {
+		var (
+			regionID     sql.NullInt64
+			dispatchMode sql.NullString
+		)
+		if err := c.db.QueryRowContext(ctx, "SELECT region_id, dispatch_mode FROM nodes WHERE id = ?", nodeID).
+			Scan(&regionID, &dispatchMode); err != nil {
 			if err == sql.ErrNoRows {
 				return nil, fmt.Errorf("节点 %d 不存在", nodeID)
 			}
-			return nil, fmt.Errorf("查询节点分发模式失败: %w", err)
+			return nil, fmt.Errorf("查询节点组状态失败: %w", err)
 		}
-		switch dispatchMode.String {
-		case "full":
-			// 全量下发：不加过滤。
-		case "group":
-			query += "WHERE EXISTS (SELECT 1 FROM user_nodes un WHERE un.node_id = ? AND un.user_id = u.id) "
-			args = append(args, nodeID)
-		default: // inherit
-			query += "WHERE (NOT EXISTS (SELECT 1 FROM user_nodes un0 WHERE un0.node_id = ?) " +
-				"OR EXISTS (SELECT 1 FROM user_nodes un WHERE un.node_id = ? AND un.user_id = u.id)) "
-			args = append(args, nodeID, nodeID)
+		switch {
+		case dispatchMode.String == "full" || !regionID.Valid:
+			// 裸机 / 显式 full：全量，不加过滤。
+		default:
+			isStrict, serr := groupdispatch.RegionStrict(ctx, c.db, regionID.Int64)
+			if serr != nil {
+				return nil, serr
+			}
+			if isStrict {
+				// 严格组：逐用户按 plan_grants 过滤（在下方循环里做），这里不加 SQL 过滤。
+				strict = true
+				strictRegion = regionID.Int64
+				if strictInboundIDs, serr = c.nodeInboundIDs(ctx, nodeID); serr != nil {
+					return nil, serr
+				}
+			} else {
+				// 默认组：组内跟随（按「本组」判空，不是按本节点）。
+				query += "WHERE (NOT EXISTS (SELECT 1 FROM user_nodes un0 JOIN nodes n0 ON n0.id = un0.node_id " +
+					"WHERE un0.user_id = u.id AND n0.region_id = ?) " +
+					"OR EXISTS (SELECT 1 FROM user_nodes un WHERE un.node_id = ? AND un.user_id = u.id)) "
+				args = append(args, regionID.Int64, nodeID)
+			}
 		}
 	}
 	query += "ORDER BY u.id"
@@ -1388,10 +1423,19 @@ func (c *Collector) reconcileUsers(ctx context.Context, nodeID int64) ([]reconci
 			used     int64
 			monthly  int64
 			monthLim int64
+			grantRaw sql.NullString
 		)
 		if err := rows.Scan(&u.ID, &u.UUID, &u.Protocol, &enabled, &flagAt, &expired, &u.Limit,
-			&used, &monthly, &monthLim, &planID, &planType, &email); err != nil {
+			&used, &monthly, &monthLim, &planID, &planType, &email, &grantRaw); err != nil {
 			return nil, fmt.Errorf("读取对账用户失败: %w", err)
+		}
+		// 严格组：套餐没勾到本节点的用户不参与比对（不注入，也就不该被判漂移）。
+		if strict {
+			scope, _ := groupdispatch.ParseGrants(grantRaw.String)
+			reg := strictRegion
+			if !groupdispatch.UserSeesNode(scope, &reg, true, nodeID, strictInboundIDs, false, false, false) {
+				continue
+			}
 		}
 		u.Email = email.String
 		row := userRow{

@@ -86,8 +86,8 @@ func (d *RegionDomain) Register(r gin.IRouter) {
 	// 节点归属 / 容量：挂在现有 /nodes/:node 之下，只增两条子路径。
 	r.PUT("/nodes/:node/region", d.nodeRegion)
 	r.PUT("/nodes/:node/capacity", d.nodeCapacity)
-	// 分发模式（inherit / group / full）与分组严格模式，与 region/capacity 分开的显式开关。
-	r.POST("/nodes/:node/dispatch-mode", d.nodeDispatchMode)
+	// 分发方式由「组」决定（组级下发模型）：节点不再单独选模式，故不再提供
+	// POST /nodes/:node/dispatch-mode。旧 nodes.dispatch_mode 列只作只读兼容。
 	r.POST("/regions/:region/strict", d.regionStrict)
 	// 容量建议：只读，与上面的 PUT 同前缀不同后缀（静态段在 gin 里不会和 :node 冲突）。
 	r.GET("/nodes/:node/capacity-recommend", d.nodeCapacityRecommend)
@@ -453,39 +453,11 @@ func (d *RegionDomain) nodeCapacity(c *gin.Context) {
 	d.success(c, jo("id", nodeID, "capacity", nullableInt(capacity)), "保存成功")
 }
 
-// nodeDispatchMode 设置节点的分发模式（inherit / group / full）。
-// POST /admin-api/nodes/:node/dispatch-mode {dispatch_mode}
-//
-// 与 region / capacity 分开的显式开关：移出分组不再是「region_id 置空」的副作用，
-// 老机器（region_id 全空但 user_nodes 里有历史绑定）不会被误判成全量。
-func (d *RegionDomain) nodeDispatchMode(c *gin.Context) {
-	nodeID, ok := parseUint(c.Param("node"))
-	if !ok {
-		d.notFound(c)
-		return
-	}
-	input := jsonInput(c)
-	mode, _ := input["dispatch_mode"].(string)
-	switch mode {
-	case "inherit", "group", "full":
-	default:
-		d.fail(c, "dispatch_mode 只能是 inherit / group / full", 422)
-		return
-	}
-	if err := d.store.NodeSetDispatchMode(ctxOf(c), nodeID, mode); err != nil {
-		if d.noRowsToNotFound(c, err) {
-			return
-		}
-		d.failServer(c, "设置分发模式", err)
-		return
-	}
-	d.success(c, jo("id", nodeID, "dispatch_mode", mode), "保存成功")
-}
-
-// regionStrict 设置分组严格模式。
+// regionStrict 设置分组严格模式（组级下发模型的唯一「下发开关」）。
 // POST /admin-api/regions/:region/strict {strict}
 //
-// 开 = 只输出该组的机器；未归组和显式全量的节点都不再下发。
+// 开 = 该组成为「隔离组」：默认谁都不下发，只有套餐 plan_grants 勾了整组 / 整台 / 单个入站才给。
+// 关 = 默认组：自动对所有人可用，组内按人头分 1 台（组内跟随）。
 func (d *RegionDomain) regionStrict(c *gin.Context) {
 	id, ok := parseUint(c.Param("region"))
 	if !ok {
