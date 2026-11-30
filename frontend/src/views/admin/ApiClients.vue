@@ -12,14 +12,17 @@ import Button from '@/components/ui/Button.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Icon from '@/components/ui/Icon.vue'
 import Select from '@/components/ui/Select.vue'
+import Modal from '@/components/ui/Modal.vue'
 import { adminApi } from '@/api/admin'
 import { useToast } from '@/components/ui/Toast.vue'
+import { useConfirm } from '@/composables/useConfirm'
 
 const props = defineProps({
   platform: { type: Object, required: true },
 })
 
 const toast = useToast()
+const { confirm } = useConfirm()
 
 const list = ref([])
 const loading = ref(false)
@@ -31,11 +34,22 @@ const createForm = ref({ name: '', balance: '', remark: '' })
 
 // 详情抽屉
 const detail = ref(null)
+const detailOpen = ref(false)
+const allPlans = ref([])
+const selectedPlans = ref([])
+const savingPlans = ref(false)
 const logs = ref([])
 const detailLoading = ref(false)
 const recharging = ref(false)
 const rechargeForm = ref({ amount: '', note: '' })
 const newSecret = ref('')
+
+// 凭证展示弹窗（新建后 / 查看密钥，都用项目自己的 Modal，不用浏览器 alert）
+const credOpen = ref(false)
+const credTitle = ref('')
+const credKey = ref('')
+const credSecret = ref('')
+const credHint = ref('')
 
 const platformKey = computed(() => props.platform?.key || '')
 
@@ -95,6 +109,8 @@ async function submitCreate() {
 
 async function openDetail(row) {
   detail.value = row
+  selectedPlans.value = Array.isArray(row.allowed_plans) ? [...row.allowed_plans] : []
+  detailOpen.value = true
   detailLoading.value = true
   newSecret.value = ''
   rechargeForm.value = { amount: '', note: '' }
@@ -145,18 +161,102 @@ async function submitRecharge() {
   }
 }
 
+// secretShown 控制抽屉里是打码还是明文；点「查看」时才去后端要
+const secretShown = ref(false)
+
+async function showSecret() {
+  if (secretShown.value) {
+    secretShown.value = false
+    credSecret.value = ''
+    return
+  }
+  try {
+    const res = await adminApi.apiGetSecret(detail.value.id)
+    credSecret.value = res?.secret || ''
+    secretShown.value = true
+  } catch (e) {
+    toast.error(e.message || '读取密钥失败')
+  }
+}
+
+async function copyText(text, label) {
+  try {
+    await navigator.clipboard.writeText(text)
+    toast.success(label + ' 已复制')
+  } catch (e) {
+    toast.error('复制失败，请手动选中复制')
+  }
+}
+
 async function resetSecret() {
   if (!confirm('重置后旧 Secret 立即失效，对方的请求会全部 401。确定继续？')) return
   try {
     const res = await adminApi.apiResetSecret(detail.value.id)
     newSecret.value = res?.secret || ''
-    toast.success('已重置')
+    credTitle.value = '密钥已重置'
+    credKey.value = detail.value.api_key_full || ''
+    credSecret.value = newSecret.value
+    credHint.value = '旧密钥已失效，对方的请求会全部 401。请把新 Secret 发给对方。'
+    credOpen.value = true
+    secretShown.value = true
   } catch (e) {
     toast.error(e.message || '重置失败')
   }
 }
 
-onMounted(load)
+// removeClient 删除对接方（订单保留，Key/Secret 立即失效）
+async function removeClient() {
+  const d = detail.value
+  if (!d) return
+  if (
+    !(await confirm({
+      title: '删除对接方',
+      message: `删除「${d.name}」？它的 Key / Secret 会立刻失效，对方所有请求将 401。已经下过的订单会保留。`,
+      danger: true,
+    }))
+  )
+    return
+  try {
+    await adminApi.apiDeleteClient(d.id)
+    detailOpen.value = false
+    detail.value = null
+    toast.success('已删除')
+    await load()
+  } catch (e) {
+    toast.error(e.message || '删除失败')
+  }
+}
+
+// 可售套餐：一个都不勾 = 不限
+async function savePlans() {
+  const d = detail.value
+  if (!d) return
+  savingPlans.value = true
+  try {
+    await adminApi.apiUpdateClient(d.id, { allowed_plans: selectedPlans.value })
+    toast.success('可售套餐已保存')
+    await load()
+  } catch (e) {
+    toast.error(e.message || '保存失败')
+  } finally {
+    savingPlans.value = false
+  }
+}
+
+async function loadAllPlans() {
+  try {
+    const res = await adminApi.listPlans({ page: 1, page_size: 200 })
+    const rows = Array.isArray(res) ? res : res?.items || res?.list || []
+    allPlans.value = rows.filter((p) => p.is_active !== 0 && p.is_active !== false)
+  } catch (e) {
+    allPlans.value = []
+  }
+}
+
+onMounted(() => {
+  load()
+  loadAllPlans()
+})
 </script>
 
 <template>
@@ -181,7 +281,7 @@ onMounted(load)
             <th>名称</th>
             <th>API Key</th>
             <th class="ta-r">余额</th>
-            <th class="ta-r">可售套餐</th>
+            <th>可售套餐</th>
             <th>最后调用</th>
             <th>状态</th>
             <th></th>
@@ -195,7 +295,7 @@ onMounted(load)
             </td>
             <td class="apic-mono">{{ row.api_key }}</td>
             <td class="ta-r apic-money">¥{{ yuan(row.balance) }}</td>
-            <td class="ta-r">
+            <td>
               {{ row.allowed_plans?.length ? row.allowed_plans.length + ' 个' : '全部' }}
             </td>
             <td class="apic-sub">{{ row.last_called_at || '从未' }}</td>
@@ -238,70 +338,215 @@ onMounted(load)
       </Card>
     </div>
 
-    <!-- 详情抽屉 -->
-    <div v-if="detail" class="apic-mask" @click.self="detail = null">
-      <div class="apic-drawer">
-        <div class="apic-drawer-head">
-          <div>
-            <h3>{{ detail.name }}</h3>
-            <p class="apic-sub">{{ platform.label }} · {{ detail.status === 1 ? '启用中' : '已停用' }}</p>
-          </div>
-          <button type="button" class="apic-close" @click="detail = null">×</button>
-        </div>
+    <!-- 详情弹窗：结构和「余额 → 调整余额」那页一致（.ch-form + .ch-field） -->
+    <Modal v-model="detailOpen" :title="detail?.name || '对接方'" width="520px">
+      <div class="ch-form">
+        <p class="ch-desc">
+          {{ platform.label }} · {{ detail?.status === 1 ? '启用中' : '已停用' }}
+        </p>
 
-        <section class="apic-sec">
-          <h4>凭证</h4>
-          <div class="apic-kv">
-            <span>API Key</span>
-            <code>{{ detail.api_key_full }}</code>
+        <label class="ch-field">
+          <span>API Key</span>
+          <div class="apic-line">
+            <code>{{ detail?.api_key_full }}</code>
+            <button type="button" class="apic-link" @click="copyText(detail?.api_key_full || '', 'API Key')">
+              复制
+            </button>
           </div>
-          <div class="apic-kv">
-            <span>Secret</span>
-            <code>••••••••••••</code>
+        </label>
+
+        <label class="ch-field">
+          <span>Secret</span>
+          <div class="apic-line">
+            <code>{{ secretShown ? credSecret || '…' : '••••••••••••••••' }}</code>
+            <button type="button" class="apic-link" @click="showSecret">
+              {{ secretShown ? '隐藏' : '查看' }}
+            </button>
             <button type="button" class="apic-link" @click="resetSecret">重置</button>
           </div>
-          <div v-if="newSecret" class="apic-warn">
-            新 Secret（只显示这一次）：<code>{{ newSecret }}</code>
-          </div>
-        </section>
+        </label>
 
-        <section class="apic-sec">
-          <h4>余额</h4>
-          <div class="apic-balance">¥{{ yuan(detail.balance) }}</div>
-          <div class="apic-inline">
-            <Input v-model="rechargeForm.amount" placeholder="金额，负数为扣减" />
-            <Input v-model="rechargeForm.note" placeholder="备注" />
-            <Button size="sm" variant="primary" :loading="recharging" @click="submitRecharge">记账</Button>
-          </div>
-          <ul class="apic-logs">
-            <li v-for="l in logs" :key="l.id">
-              <span class="apic-sub">{{ String(l.created_at).replace('T', ' ').slice(0, 16) }}</span>
-              <span :class="l.amount > 0 ? 'apic-plus' : 'apic-minus'">
+        <label class="ch-field">
+          <span>当前余额</span>
+          <div class="apic-amount">¥{{ yuan(detail?.balance) }}</div>
+        </label>
+
+        <div class="apic-inline">
+          <label class="ch-field apic-grow">
+            <span>金额（元，负数为扣减）</span>
+            <Input v-model="rechargeForm.amount" placeholder="例如 100.00" />
+          </label>
+          <label class="ch-field apic-grow">
+            <span>备注（可选）</span>
+            <Input v-model="rechargeForm.note" placeholder="例如 银行转账" />
+          </label>
+          <Button
+            size="sm"
+            variant="primary"
+            :loading="recharging"
+            class="apic-inline-btn"
+            @click="submitRecharge"
+          >
+            记账
+          </Button>
+        </div>
+
+        <div class="apic-logs">
+          <p class="apic-logs-title">最近流水</p>
+          <ul v-if="logs.length" class="apic-logs-list">
+            <li v-for="l in logs" :key="l.id" class="apic-log">
+              <span class="apic-log-amt" :class="l.amount > 0 ? 'is-in' : 'is-out'">
                 {{ l.amount > 0 ? '+' : '' }}{{ yuan(l.amount) }}
               </span>
               <span class="apic-sub">余 {{ yuan(l.balance_after) }}</span>
-              <span class="apic-sub apic-ellipsis">{{ l.note }}</span>
+              <span class="apic-sub">{{ String(l.created_at).replace('T', ' ').slice(0, 16) }}</span>
+              <span class="apic-sub apic-ellipsis" :title="l.note">{{ l.note }}</span>
             </li>
-            <li v-if="!logs.length && !detailLoading" class="apic-sub">还没有流水</li>
           </ul>
-        </section>
+          <p v-else class="apic-sub">{{ detailLoading ? '加载中…' : '还没有余额变动' }}</p>
+        </div>
 
-        <section class="apic-sec">
-          <h4>可售套餐</h4>
-          <p class="apic-hint">
-            {{
-              detail.allowed_plans?.length
-                ? '已限定的套餐：' + detail.allowed_plans.join(', ')
-                : '当前不限（所有上架套餐都能卖）。要限定请在下面接口里设置 allowed_plans。'
-            }}
-          </p>
-        </section>
+        <div class="ch-field">
+          <span>可售套餐</span>
+          <div class="apic-plans">
+            <label v-for="p in allPlans" :key="p.id" class="ch-check-row">
+              <input v-model="selectedPlans" type="checkbox" :value="p.id" />
+              <span class="apic-plan-name">{{ p.name }}</span>
+              <span class="apic-sub">{{ p.months }} 个月 · ¥{{ yuan(Math.round(Number(p.price || 0) * 100)) }}</span>
+            </label>
+            <p v-if="!allPlans.length" class="apic-sub">后台还没有套餐</p>
+          </div>
+          <div class="apic-plan-actions">
+            <Button size="sm" variant="secondary" :loading="savingPlans" @click="savePlans">保存</Button>
+            <span class="apic-sub">一个都不勾 = 不限，所有上架套餐都能卖</span>
+          </div>
+        </div>
       </div>
-    </div>
+
+      <template #footer>
+        <Button variant="danger" size="sm" @click="removeClient">删除</Button>
+        <Button variant="secondary" size="sm" @click="detailOpen = false">关闭</Button>
+      </template>
+    </Modal>
+
+    <!-- 凭证展示：新建 / 重置 / 查看都用它 -->
+    <Modal v-model="credOpen" :title="credTitle" width="520px">
+      <div class="apic-cred">
+        <div class="apic-cred-row">
+          <span>API Key</span>
+          <code>{{ credKey }}</code>
+          <button type="button" class="apic-link" @click="copyText(credKey, 'API Key')">复制</button>
+        </div>
+        <div class="apic-cred-row">
+          <span>Secret</span>
+          <code>{{ credSecret }}</code>
+          <button type="button" class="apic-link" @click="copyText(credSecret, 'Secret')">复制</button>
+        </div>
+        <p class="apic-hint">{{ credHint }}</p>
+      </div>
+    </Modal>
   </div>
 </template>
 
 <style scoped>
+/* 凭证行：标签在上、值是一块可复制的内容 + 右侧操作 */
+.apic-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.apic-line code {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  word-break: break-all;
+  color: var(--text-primary);
+}
+.apic-amount {
+  font-size: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+/* 记账：两个输入 + 按钮同一行，按钮贴底对齐输入框 */
+.apic-inline {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-2);
+}
+.apic-grow {
+  flex: 1;
+  min-width: 0;
+}
+.apic-inline-btn {
+  margin-bottom: 1px;
+}
+.apic-logs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.apic-logs-title {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+.apic-logs-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  max-height: 180px;
+  overflow-y: auto;
+}
+.apic-log {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-xs);
+  padding: 5px 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.apic-log:last-child {
+  border-bottom: 0;
+}
+.apic-log-amt {
+  min-width: 72px;
+  font-variant-numeric: tabular-nums;
+}
+.apic-log-amt.is-in {
+  color: var(--success, #16a34a);
+}
+.apic-log-amt.is-out {
+  color: var(--danger, #dc2626);
+}
+.apic-plans {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 2px 0;
+}
+.apic-plan-name {
+  color: var(--text-primary);
+}
+.apic-plan-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+.apic-wrap {
+  margin: 0;
+  line-height: 1.6;
+}
 .apic {
   display: flex;
   flex-direction: column;
@@ -413,108 +658,6 @@ onMounted(load)
   color: var(--text-muted);
   line-height: 1.6;
 }
-.apic-drawer {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  width: min(520px, 100vw);
-  background: var(--bg-surface);
-  padding: var(--space-4);
-  overflow-y: auto;
-  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.12);
-}
-.apic-drawer-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  margin-bottom: var(--space-4);
-}
-.apic-drawer-head h3 {
-  margin: 0;
-  font-size: var(--text-lg);
-}
-.apic-close {
-  background: none;
-  border: none;
-  font-size: 22px;
-  line-height: 1;
-  color: var(--text-muted);
-  cursor: pointer;
-}
-.apic-sec {
-  padding: var(--space-3) 0;
-  border-top: 1px solid var(--border-subtle);
-}
-.apic-sec h4 {
-  margin: 0 0 var(--space-2);
-  font-size: var(--text-sm);
-  color: var(--text-secondary);
-}
-.apic-kv {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 4px 0;
-  font-size: var(--text-sm);
-}
-.apic-kv > span {
-  min-width: 72px;
-  color: var(--text-muted);
-}
-.apic-kv code {
-  font-family: var(--font-mono, monospace);
-  font-size: var(--text-xs);
-  background: var(--bg-elevated);
-  padding: 2px 6px;
-  border-radius: 4px;
-  word-break: break-all;
-}
-.apic-warn {
-  margin-top: var(--space-2);
-  padding: var(--space-2);
-  border-radius: var(--radius-md);
-  background: var(--bg-elevated);
-  font-size: var(--text-xs);
-  color: var(--warning, #b45309);
-  line-height: 1.6;
-}
-.apic-balance {
-  font-size: 26px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  margin-bottom: var(--space-2);
-}
-.apic-inline {
-  display: flex;
-  gap: var(--space-2);
-  margin-bottom: var(--space-3);
-}
-.apic-logs {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  font-size: var(--text-xs);
-}
-.apic-logs li {
-  display: flex;
-  gap: var(--space-2);
-  padding: 5px 0;
-  border-bottom: 1px solid var(--border-subtle);
-}
-.apic-plus {
-  color: var(--success, #16a34a);
-  font-variant-numeric: tabular-nums;
-}
-.apic-minus {
-  color: var(--danger, #dc2626);
-  font-variant-numeric: tabular-nums;
-}
-.apic-ellipsis {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 @media (max-width: 767px) {
   .apic-table th:nth-child(2),
   .apic-table td:nth-child(2),
@@ -524,6 +667,26 @@ onMounted(load)
   }
   .apic-inline {
     flex-direction: column;
+    align-items: stretch;
+  }
+  .apic-inline-btn {
+    margin-bottom: 0;
+    width: 100%;
+  }
+  .apic-plans {
+    max-height: 180px;
+  }
+  /* 窄屏：值占满一行，复制/查看/重置换到下一行，避免和长密钥挤在一起 */
+  .apic-line {
+    flex-wrap: wrap;
+  }
+  .apic-line code {
+    flex-basis: 100%;
+  }
+  .apic-plan-actions {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
   }
 }
 </style>
