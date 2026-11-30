@@ -2,7 +2,7 @@
 
 企业级跨境电商网络服务运营平台 | Enterprise Cross-border Network Service Platform
 
-**版本：3.5.0**
+**版本：3.5.1**
 
 <!-- PROJECT SHIELDS -->
 [![Version][version-shield]][version-url]
@@ -178,7 +178,7 @@ MIT License
 
 Enterprise cross-border network service platform — centralized management of nodes, users, plans, orders and payments.
 
-**Version: 3.5.0**
+**Version: 3.5.1**
 
 ## Screenshots
 
