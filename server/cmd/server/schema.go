@@ -14,6 +14,43 @@ import (
 // 所以每新增一张表 / 一列，都要在这里补一条幂等语句，保证老用户升级全自动。
 func ensureSchema(db *sql.DB) error {
 	stmts := []string{
+		// 对外 API 的对接方（下游站/自建系统）。一个对接方 = 一套 key/secret + 一个余额池。
+		// 余额单位是分，和 users.balance 同口径。
+		`CREATE TABLE IF NOT EXISTS api_clients (
+			id bigint unsigned NOT NULL AUTO_INCREMENT,
+			name varchar(100) NOT NULL,
+			platform varchar(20) NOT NULL DEFAULT 'open',
+			api_key varchar(64) NOT NULL,
+			api_secret_enc text NOT NULL,
+			balance bigint NOT NULL DEFAULT 0,
+			status tinyint NOT NULL DEFAULT 1,
+			allowed_plans text,
+			plan_prices text,
+			rate_limit int NOT NULL DEFAULT 60,
+			ip_whitelist text,
+			remark varchar(255) NOT NULL DEFAULT '',
+			last_called_at timestamp NULL DEFAULT NULL,
+			created_at timestamp NULL DEFAULT NULL,
+			updated_at timestamp NULL DEFAULT NULL,
+			PRIMARY KEY (id),
+			UNIQUE KEY uk_api_clients_key (api_key)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='对外 API 对接方'`,
+
+		// 对接方余额流水。amount 正=充值、负=扣费；balance_after 存快照便于对账。
+		`CREATE TABLE IF NOT EXISTS api_client_logs (
+			id bigint unsigned NOT NULL AUTO_INCREMENT,
+			api_client_id bigint unsigned NOT NULL,
+			amount bigint NOT NULL,
+			type varchar(20) NOT NULL,
+			balance_after bigint NOT NULL,
+			order_id bigint unsigned NOT NULL DEFAULT 0,
+			note varchar(255) NOT NULL DEFAULT '',
+			operator_id bigint unsigned NOT NULL DEFAULT 0,
+			created_at timestamp NULL DEFAULT NULL,
+			PRIMARY KEY (id),
+			KEY idx_api_client_logs_client (api_client_id, id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='对接方余额流水'`,
+
 		// 多 SMTP 账号池（#66）：备用发信账号，主号风控时自动轮换。
 		`CREATE TABLE IF NOT EXISTS smtp_accounts (
 			id bigint unsigned NOT NULL AUTO_INCREMENT,
@@ -278,6 +315,11 @@ func ensureSchema(db *sql.DB) error {
 		// 日限额 / 冷却 / 停用约束），它不可用时才按「最久未用」轮换其它号。
 		// 默认账号只允许有一个；接口里「设为默认」会把其它行清零。
 		{"smtp_accounts", "is_default", "tinyint(1) NOT NULL DEFAULT 0 COMMENT '1=默认优先使用的账号'"},
+		// 对外 API 的订单来源：0 = 面板自营（老数据全是 0，行为不变），
+		// 非 0 = 该单由某个 API 对接方下的，用来对账和按渠道统计。
+		{"orders", "api_client_id", "bigint unsigned NOT NULL DEFAULT 0 COMMENT 'API 对接方 id，0=面板自营'"},
+		// 下游自己的订单号，幂等键：同一个号重复提交直接返回原订单，不重复扣款。
+		{"orders", "api_order_no", "varchar(64) DEFAULT NULL COMMENT '下游订单号（幂等键）'"},
 	}
 	for _, c := range columns {
 		if err := ensureColumn(db, c.table, c.column, c.definition); err != nil {

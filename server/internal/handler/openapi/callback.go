@@ -1,0 +1,110 @@
+package openapi
+
+// 开通完成后通知下游。
+//
+// 对方下单时会传 callback_url，我们事后 POST 一个结果过去。它是尽力而为：
+// 失败只记日志，下游照样可以轮询 GET /orders/{id} 拿到同样的内容。
+//
+// 关键细节：签名用的 path **固定**是 /api/v1/upstream/callback，
+// 与你实际的 callback 地址无关（对方实现里写死的常量）。不按这个算，验签必挂。
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// dujiaoCallbackPath 回调签名固定路径。
+const dujiaoCallbackPath = "/api/v1/upstream/callback"
+
+// callbackClient 回调专用：超时短，避免下游挂了把 goroutine 拖死。
+var callbackClient = &http.Client{Timeout: 10 * time.Second}
+
+// notifyDownstream 异步把开通结果推给下游。
+func (s *Service) notifyDownstream(client *Client, callbackURL string, res *CreateOrderResult) {
+	if client == nil || res == nil || res.Order == nil {
+		return
+	}
+	url := strings.TrimSpace(callbackURL)
+	if url == "" || (!strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://")) {
+		return
+	}
+
+	secret, err := s.decryptSecret(client)
+	if err != nil {
+		s.logger.Printf("openapi: 回调签名失败（secret 解不出）client=%d", client.ID)
+		return
+	}
+
+	payload := map[string]any{
+		"ok":       true,
+		"order_id": res.Order.ID,
+		"order_no": res.Order.OrderNo,
+		"status":   "delivered",
+		"amount":   centsToDecimal(res.Order.Amount),
+		"currency": res.Order.Currency,
+	}
+	if d := res.Delivery; d != nil {
+		payload["delivery"] = map[string]any{
+			"email":       d.Email,
+			"login_url":   d.LoginURL,
+			"expired_at":  d.ExpiredAt,
+			"is_new_user": d.IsNewUser,
+		}
+	}
+
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+
+	apiKey := client.APIKey
+	orderNo := res.Order.OrderNo
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+
+		ts := time.Now().Unix()
+		sig := dujiaoSign(secret, http.MethodPost, dujiaoCallbackPath, ts, body)
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+		if err != nil {
+			s.logger.Printf("openapi: 构建回调请求失败 order=%s url=%s err=%v", orderNo, url, err)
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(headerDujiaoKey, apiKey)
+		req.Header.Set(headerDujiaoTimestamp, strconv.FormatInt(ts, 10))
+		req.Header.Set(headerDujiaoSignature, sig)
+
+		resp, err := callbackClient.Do(req)
+		if err != nil {
+			s.logger.Printf("openapi: 回调发送失败 order=%s url=%s err=%v", orderNo, url, err)
+			return
+		}
+		defer resp.Body.Close()
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		if resp.StatusCode >= 300 {
+			s.logger.Printf("openapi: 回调返回非 2xx order=%s url=%s status=%d body=%s",
+				orderNo, url, resp.StatusCode, string(respBody))
+			return
+		}
+		s.logger.Printf("openapi: 回调成功 order=%s url=%s", orderNo, url)
+	}()
+}
+
+// siteTitle 取站点名（ping 里回报给下游）。
+func (s *Service) siteTitle(ctx context.Context) string {
+	var v string
+	if err := s.db.QueryRowContext(ctx,
+		"SELECT value FROM site_configs WHERE `key` = 'site_title' LIMIT 1").Scan(&v); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(v)
+}

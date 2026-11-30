@@ -122,6 +122,8 @@ const routes = [
 
       // ── 订阅（套餐 / 订单 / 第三方机场 / 订阅配置）──
       { path: 'subscription', name: 'admin-subscription', component: () => import('@/views/admin/SubscriptionHub.vue') },
+      // 对外 API：平台 → 对接方/订单/文档（两层 tab 都在页面内）
+      { path: 'api', name: 'admin-api', component: () => import('@/views/admin/ApiHub.vue') },
       { path: 'plans', redirect: { path: '/admin/subscription', query: { section: 'plans' } } },
       { path: 'orders', redirect: { path: '/admin/subscription', query: { section: 'orders' } } },
       { path: 'upstream/third-party', redirect: { path: '/admin/subscription', query: { section: 'third-party' } } },

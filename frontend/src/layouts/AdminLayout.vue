@@ -72,6 +72,7 @@ const groups = [
     items: [
       { to: '/admin/users', name: 'admin-users', label: '用户', icon: 'users' },
       { to: '/admin/subscription', name: 'admin-subscription', label: '订阅', icon: 'package' },
+      { to: '/admin/api', name: 'admin-api', label: 'API', icon: 'key' },
     ],
   },
   {
