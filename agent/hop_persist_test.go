@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -139,11 +140,13 @@ const healthyNat = "-P PREROUTING ACCEPT\n" +
 
 // stubHopEnv 全面桩化对账依赖：iptables 探测/读写、systemctl、rules.v4 读取。
 type stubHopEnv struct {
-	enableSvc   bool          // systemctl is-enabled 返回 enabled？
-	natText     string        // iptables -t nat -S 输出
-	rulesV4     string        // rules.v4 内容（空 = 读取失败）
-	enableCalls int           // systemctl enable 调用次数
-	writes      []string      // 写入型 iptables 调用记录
+	enableSvc   bool     // systemctl is-enabled 返回 enabled？
+	noSystemctl bool     // 节点没有 systemctl（容器部署）
+	enableFail  bool     // systemctl enable 失败
+	natText     string   // iptables -t nat -S 输出
+	rulesV4     string   // rules.v4 内容（空 = 读取失败）
+	enableCalls int      // systemctl enable 调用次数
+	writes      []string // 写入型 iptables 调用记录
 	prevRun     cmdRunner
 	prevDetect  func(context.Context) hopBackend
 	prevRead    func() ([]byte, error)
@@ -233,7 +236,7 @@ func (f *stubHopEnv) setup() {
 	iptablesDetect = func(ctx context.Context) hopBackend {
 		return hopBackend{Name: "iptables-nft", Bin: "iptables"}
 	}
-	binExists = func(name string) bool { return true }
+	binExists = func(name string) bool { return !(f.noSystemctl && name == "systemctl") }
 	rulesV4Read = func() ([]byte, error) {
 		if f.rulesV4 == "" {
 			return nil, os.ErrNotExist
@@ -264,6 +267,9 @@ func (f *stubHopEnv) setup() {
 			}
 			if len(args) >= 1 && args[0] == "enable" {
 				f.enableCalls++
+				if f.enableFail {
+					return "Failed to enable unit: unit not found", errors.New("exit status 1")
+				}
 				f.enableSvc = true
 			}
 			return "", nil
@@ -461,6 +467,103 @@ func TestRulesV4ContainsEntry(t *testing.T) {
 		if got := rulesV4ContainsEntry("HY2HOP-27"); got != c.want {
 			t.Errorf("rulesV4ContainsEntry(%q)=%v，期望 %v", c.text, got, c.want)
 		}
+	}
+}
+
+// ── apply 持久化：无 systemctl 降级，有 systemctl 严格 ─────
+
+const hopApplyPayload = `{"inbound_id":27,"main_port":2096,"ports":"20300-20499","proto":"udp"}`
+
+// 容器节点（无 systemctl）：规则照常写入并自验，回执成功但 persisted=false，
+// 原因明确为 no_systemd —— 不能因为「没法开机恢复」把整次 apply 判失败（老版本行为）。
+func TestApplyWithoutSystemctlDegradesToUnpersisted(t *testing.T) {
+	p := tempPaths(t)
+	f := newStubHopEnv()
+	f.noSystemctl = true
+	f.natText = "-P PREROUTING ACCEPT\n" // 从零开始，确保规则真的被写入
+	f.setup()
+	defer f.teardown()
+
+	res := applyHopCore(context.Background(), p, hopSpec{InboundID: 27, MainPort: 2096, Ports: "20300-20499", Proto: "udp"})
+	if !res.Verified {
+		t.Fatalf("无 systemctl 时规则应写入并自验通过: %+v", res)
+	}
+	if res.Persisted {
+		t.Fatalf("无 systemctl 时不应判 persisted=true")
+	}
+	if !strings.Contains(res.Reason, "no_systemd") {
+		t.Fatalf("回执原因应含 no_systemd，实得 %q", res.Reason)
+	}
+	joined := strings.Join(f.writes, "\n")
+	if !strings.Contains(joined, "-N HY2HOP-27") || !strings.Contains(joined, "REDIRECT --to-ports 2096") {
+		t.Fatalf("规则应已写入: %v", f.writes)
+	}
+	if f.persistSaves == 0 {
+		t.Fatalf("仍应尝试 save（有 netfilter-persistent 时）")
+	}
+
+	ack := runFirewallHopApply(p, Command{ID: 1, Payload: []byte(hopApplyPayload)})
+	if !ack.Success {
+		t.Fatalf("无 systemctl 时面板指令应回执成功，实得 output=%s", ack.Output)
+	}
+	if !strings.Contains(ack.Output, `"persisted":false`) {
+		t.Fatalf("回执 JSON 应诚实标注 persisted=false，实得 %s", ack.Output)
+	}
+}
+
+// 有 systemctl 但 enable 失败：必须仍判失败（S1 修复不能被削弱）。
+func TestApplyFailsWhenEnableFails(t *testing.T) {
+	p := tempPaths(t)
+	f := newStubHopEnv()
+	f.enableSvc = false
+	f.enableFail = true
+	f.natText = "-P PREROUTING ACCEPT\n"
+	f.setup()
+	defer f.teardown()
+
+	res := applyHopCore(context.Background(), p, hopSpec{InboundID: 27, MainPort: 2096, Ports: "20300-20499", Proto: "udp"})
+	if !res.Verified {
+		t.Fatalf("规则本身应写入成功: %+v", res)
+	}
+	if res.Persisted {
+		t.Fatalf("enable 失败时不应判 persisted=true")
+	}
+	if f.enableCalls == 0 {
+		t.Fatalf("应尝试 enable")
+	}
+
+	ack := runFirewallHopApply(p, Command{ID: 1, Payload: []byte(hopApplyPayload)})
+	if ack.Success {
+		t.Fatalf("enable 失败时面板指令应回执失败，实得 output=%s", ack.Output)
+	}
+}
+
+// 有 systemctl 且 enable 正常：persisted=true、回执成功。
+func TestApplyPersistsWhenSystemctlHealthy(t *testing.T) {
+	p := tempPaths(t)
+	f := newStubHopEnv()
+	f.enableSvc = false // 未启用 → 走 enable 成功的正常路径
+	f.natText = "-P PREROUTING ACCEPT\n"
+	f.setup()
+	defer f.teardown()
+
+	res := applyHopCore(context.Background(), p, hopSpec{InboundID: 27, MainPort: 2096, Ports: "20300-20499", Proto: "udp"})
+	if !res.Verified || !res.Persisted {
+		t.Fatalf("systemctl 正常时应 verified+persisted，实得 %+v", res)
+	}
+	if res.Reason != "" {
+		t.Fatalf("正常路径不应带失败原因，实得 %q", res.Reason)
+	}
+	if f.enableCalls == 0 {
+		t.Fatalf("未启用时应调用 enable")
+	}
+
+	ack := runFirewallHopApply(p, Command{ID: 1, Payload: []byte(hopApplyPayload)})
+	if !ack.Success {
+		t.Fatalf("正常路径应回执成功，实得 output=%s", ack.Output)
+	}
+	if !strings.Contains(ack.Output, `"persisted":true`) {
+		t.Fatalf("回执 JSON 应标注 persisted=true，实得 %s", ack.Output)
 	}
 }
 

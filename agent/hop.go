@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -671,15 +672,33 @@ func persistEnabled(ctx context.Context) bool {
 	return err == nil && (out == "enabled" || out == "enabled-runtime")
 }
 
+// errNoSystemd 节点没有 systemctl（容器/无 systemd 的极简系统）：
+// 持久化能力不可用，不是操作失败。调用方据此降级为 Persisted=false 而非整次失败。
+var errNoSystemd = errors.New("no_systemd")
+
+// persistUnavailableReason 持久化不可用时回执 reason 的取值：errNoSystemd 的文案，
+// 面板与日志靠它区分「真失败」与「环境不支持持久化」。
+func persistUnavailableReason(err error) string {
+	if errors.Is(err, errNoSystemd) {
+		return errNoSystemd.Error()
+	}
+
+	return err.Error()
+}
+
 // ensurePersistEnabled 服务未启用就 enable，enable 后复核。
 // 返回错误时调用方让整次 apply/remove 显式失败：规则已写入但开机不会恢复，
 // 静默成功比失败更坑（面板当场弹给管理员去修）。
+//
+// 唯一例外是节点根本没有 systemctl（容器部署）：这种节点上没有任何开机恢复机制，
+// 老版本（只 save、不 enable）也从未启用过服务。此时返回 errNoSystemd 供调用方
+// 降级为「持久化不可用」，规则照常写入并自验 —— 否则升级后 apply 由成功变失败，属回退。
 func ensurePersistEnabled(ctx context.Context) error {
 	if persistEnabled(ctx) {
 		return nil
 	}
 	if !binExists("systemctl") {
-		return fmt.Errorf("无 systemctl，无法启用 netfilter-persistent（重启后规则会消失，请手工处理）")
+		return fmt.Errorf("%w：无法启用 netfilter-persistent（重启后规则会消失）", errNoSystemd)
 	}
 	if _, err := runCmd(ctx, "systemctl", nil, "enable", "netfilter-persistent"); err != nil {
 		return fmt.Errorf("systemctl enable netfilter-persistent 失败（重启后规则会消失）: %w", err)
@@ -996,6 +1015,11 @@ type hopChangeResult struct {
 	Installed []string `json:"installed,omitempty"`
 	Changes   []string `json:"changes,omitempty"`
 	Reason    string   `json:"reason,omitempty"`
+
+	// persistUnavailable 节点无 systemctl（容器部署）导致持久化能力不可用：
+	// 规则已写入且自验通过，只是重启后不会自动恢复。不落 JSON（面板仍只认
+	// verified/persisted），仅用于回执 success 判定，避免把环境限制当失败。
+	persistUnavailable bool
 }
 
 // hopChainRuleArgs 链内 REDIRECT 规则的完整 iptables 参数（-t nat -A <chain> …）。
@@ -1029,7 +1053,8 @@ func runFirewallHopApply(p Paths, cmd Command) AckResult {
 
 	ctx := context.Background()
 	res := applyHopCore(ctx, p, spec)
-	ok := res.Verified && res.Persisted
+	// 持久化不可用（无 systemctl）时规则本身已成立：仍回执成功，persisted=false 诚实标注。
+	ok := res.Verified && (res.Persisted || res.persistUnavailable)
 
 	return marshalHopAck(cmd.ID, ok, res)
 }
@@ -1118,11 +1143,18 @@ func applyHopCore(ctx context.Context, p Paths, spec hopSpec) hopChangeResult {
 
 	// 持久化失败必须显式失败：重启后规则消失比不配更坑。
 	// save + enable + 落盘验证三者全过才算持久化成功（S1 事故修复）。
+	// 唯一例外：节点无 systemctl（容器），持久化能力不可用 —— 规则照常保留，
+	// 回执标注 persisted=false 与原因，不再把整次 apply 判失败（老版本行为，防升级回退）。
 	if err := ensurePersisted(ctx, chain); err != nil {
-		res.Reason = err.Error()
-		return res
+		if errors.Is(err, errNoSystemd) {
+			res.persistUnavailable = true
+			res.Reason = persistUnavailableReason(err)
+		} else {
+			res.Reason = err.Error()
+			return res
+		}
 	}
-	res.Persisted = true
+	res.Persisted = !res.persistUnavailable
 
 	// 期望状态落盘：启动/重连对账（reconcileHopOnce）以此为基准自愈。
 	if err := upsertHopExpect(p, spec); err != nil {
@@ -1152,15 +1184,16 @@ func runFirewallHopRemove(p Paths, cmd Command) AckResult {
 
 	ctx := context.Background()
 	res := removeHopCore(ctx, payload.InboundID)
+	done := res.Verified && (res.Persisted || res.persistUnavailable)
 	// 只在真正删干净后才清期望状态：remove 失败时保留 expect，
 	// 重连对账还能把规则补回来（面板知道失败后会重试）。
-	if res.Verified && res.Persisted {
+	if done {
 		if err := removeHopExpect(p, payload.InboundID); err != nil {
 			res.Reason = "警告：期望状态删除失败（对账可能误报）: " + err.Error()
 		}
 	}
 
-	return marshalHopAck(cmd.ID, res.Verified && res.Persisted, res)
+	return marshalHopAck(cmd.ID, done, res)
 }
 
 // removeHopCore remove 的主体：删跳转 → 清链 → 删链 → 自验 → save+enable+落盘验证。
@@ -1216,11 +1249,17 @@ func removeHopCore(ctx context.Context, inboundID int) hopChangeResult {
 
 	// remove 也必须持久化：重启后「删掉」同样要生效（否则自愈/开机恢复会把
 	// 已删除的规则又带回来）。验证方向与 apply 相反：落盘文件里该链的条目必须消失。
+	// 无 systemctl 节点与 apply 同口径：删除本身已成立，降级为 persisted=false。
 	if err := ensurePersistedRemoved(ctx, chain); err != nil {
-		res.Reason = err.Error()
-		return res
+		if errors.Is(err, errNoSystemd) {
+			res.persistUnavailable = true
+			res.Reason = persistUnavailableReason(err)
+		} else {
+			res.Reason = err.Error()
+			return res
+		}
 	}
-	res.Persisted = true
+	res.Persisted = !res.persistUnavailable
 
 	return res
 }
