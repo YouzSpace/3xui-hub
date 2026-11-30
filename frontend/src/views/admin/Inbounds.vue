@@ -17,6 +17,7 @@ import { ref, computed, watch, provide, onMounted } from 'vue'
 import Card from '@/components/ui/Card.vue'
 import Button from '@/components/ui/Button.vue'
 import Icon from '@/components/ui/Icon.vue'
+import Skeleton from '@/components/ui/Skeleton.vue'
 import Input from '@/components/ui/Input.vue'
 import Select from '@/components/ui/Select.vue'
 import { adminApi } from '@/api/admin'
@@ -470,7 +471,7 @@ const selectedIdsForTable = computed({
       <Select v-model="sortMode" :options="sortOptions" size="sm" wrapper-class="an-filter" aria-label="排序方式" />
       <Button v-if="hasFilters" variant="ghost" size="sm" @click="resetFilters">清除筛选</Button>
       <Button variant="primary" size="sm" title="新建入站" :disabled="!canCreate" @click="openCreate">
-        <Icon name="plus" :size="16" /> <span class="ib-btn-label">新建入站</span>
+        <Icon name="plus" :size="16" /> 新建入站
       </Button>
       <div class="an-viewswitch" role="group" aria-label="视图模式">
         <button
@@ -538,7 +539,9 @@ const selectedIdsForTable = computed({
   </div>
 
   <!-- ── 卡片视图（按服务器分组） ── -->
-  <div v-if="loading" class="ch-empty">加载中…</div>
+  <div v-if="loading" class="ch-empty">
+    <Skeleton :rows="4" :height="viewMode === 'cards' ? '120px' : '40px'" />
+  </div>
   <InboundCardView
     v-else-if="viewMode === 'cards'"
     :groups="groups"

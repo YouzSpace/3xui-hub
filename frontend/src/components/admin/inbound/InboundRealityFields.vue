@@ -69,9 +69,7 @@ const fingerprintOptions = [
     </label>
   </div>
   <p class="an-hint">
-    每个 serverName 必须是 <code>dest</code> 那台站点证书覆盖的域名 —— REALITY 会按客户端 SNI 向
-    dest 取证书，dest 给不出证书的域名会让分到它的用户全部连不上（且按用户固定分派，重拉订阅也修不好）。
-    建议点「检测目标」自动填：会取该目标证书的 SAN 全集，不会混进别家域名。
+    必须是 <code>dest</code> 证书覆盖的域名，否则分到它的用户全部连不上；点「检测目标」自动填。
   </p>
   <div class="an-grid">
     <label class="an-field">

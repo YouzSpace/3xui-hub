@@ -75,10 +75,7 @@ const currentPresetKey = computed(() => {
 <!-- 下发客户端（issue #152）：表单第一段，必须先于协议。
      选完之后协议/传输下拉按交集收窄，非法组合从源头选不出来。 -->
 <div class="an-section-title"><span>下发客户端</span></div>
-<p class="an-hint">
-  先选这条入站发给哪些客户端，再在下面挑协议 —— 协议与传输的可选项会自动收窄到所选客户端都支持的组合。
-  一个都不选 = <strong>公共组</strong>（三个客户端都发，与老数据行为一致）。
-</p>
+<p class="an-hint">一个都不选 = <strong>公共组</strong>（三个客户端都发）</p>
 <div class="an-client-chips">
   <button
     type="button"
@@ -100,10 +97,6 @@ const currentPresetKey = computed(() => {
   </button>
 </div>
 <p v-if="clientTargetsHint" class="an-hint an-hint--warn">{{ clientTargetsHint }}</p>
-<p class="an-hint">
-  当前：<strong>{{ targetsLabel(clientTargets) }}</strong>
-</p>
-
 <!-- 常用模板（仅新建时）：点一下自动填协议/传输/安全层，剩下的照常手填。
      编辑已有入站不给模板 —— 免得一次误点把线上配置的协议层换掉。 -->
 <template v-if="!editing">
@@ -152,18 +145,13 @@ const currentPresetKey = computed(() => {
   <span>地址族（入站绑定的协议栈）</span>
   <Select v-model="listenFamily" :options="listenOptions" />
 </label>
-<p class="an-hint">
-  选 IPv6（<code>::</code>）后，订阅链接里的地址改用节点表单填的「服务器 IPv6 地址」；
-  没填时仍回落到主地址。选「自定义」则不改绑定地址，只把订阅链接里的地址换成下面填的地址（CDN 场景）。
-</p>
+<p class="an-hint">IPv6 用节点填的 IPv6 地址；自定义只换订阅里的地址，绑定不变（CDN 用）</p>
 <template v-if="customAddress">
   <label class="an-field">
     <span>客户端连接地址（CDN 域名 / 另一个 IP；端口仍是本入站端口）</span>
     <Input v-model="form.client_host" mono placeholder="如 cdn.example.com" />
   </label>
-  <p class="an-hint">
-    客户端连这个地址，回源才连节点。证书 serverName、WS Host 仍按本入站自己的配置走。
-  </p>
+  <p class="an-hint">客户端连这个地址，回源连节点</p>
 </template>
 <label class="an-field">
   <span>标识 tag（留空自动生成，同节点内唯一；仅字母/数字/下划线/连字符）</span>

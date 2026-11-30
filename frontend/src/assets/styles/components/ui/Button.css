@@ -111,3 +111,24 @@
     transform: rotate(360deg);
   }
 }
+
+/* 次要 / 幽灵按钮的按下态：和主按钮同样的 0.98 缩放，
+   之前只有主按钮有，点了没反馈。 */
+.btn-secondary:active:not(.is-disabled):not(.is-loading),
+.btn-ghost:active:not(.is-disabled):not(.is-loading) {
+  transform: scale(0.98);
+}
+.btn-secondary,
+.btn-ghost {
+  transition: background-color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out),
+    transform 120ms var(--ease-out);
+}
+@media (prefers-reduced-motion: reduce) {
+  .btn-secondary:active,
+  .btn-ghost:active,
+  .btn-primary:active {
+    transform: none;
+  }
+}

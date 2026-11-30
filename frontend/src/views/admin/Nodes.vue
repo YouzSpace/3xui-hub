@@ -80,7 +80,6 @@ const sortOptions = [
   { label: '按名称', value: 'name' },
   { label: '按在线状态', value: 'online' },
   { label: '按流量', value: 'traffic' },
-  { label: '按到期时间（后端待接入）', value: 'expiry' },
 ]
 
 const isFiltering = computed(
@@ -144,10 +143,6 @@ const displayNodes = computed(() => {
       if (vb == null) return -1
       return vb - va
     })
-  }
-  if (sortKey.value === 'expiry') {
-    // 后端还没有到期时间字段：所有行并列，保持原顺序（不编日期）
-    return [...list]
   }
   return list
 })
@@ -247,10 +242,6 @@ const onDetailAction = async (key) => {
   if (key === 'delete') {
     detailOpen.value = false
     await remove(n)
-    return
-  }
-  if (key === 'billing') {
-    openBilling(n)
     return
   }
 }
@@ -762,16 +753,10 @@ const applyTune = async () => {
   }
 }
 
-// ── 价格与到期弹窗 ─────────────────────────────────────────────
+// ── 价格与到期：后端还没这两个字段，先不做入口（等接口再接） ──
 // 后端 nodes 表还没有到期时间 / 价格字段（见 schema.sql），这里只读展示现状并写明待接入；
 // 不给编辑入口、不发任何请求，避免「能点但存不进库」的假功能。
-const billingOpen = ref(false)
-const billingNode = ref(null)
 
-const openBilling = (n) => {
-  billingNode.value = n
-  billingOpen.value = true
-}
 
 // agent 自升级：只入队指令，节点取走后自己下载→校验→替换→重启（不断流，见 agent/upgrade.go）
 const upgradingAgent = ref(false)
@@ -1133,9 +1118,10 @@ onUnmounted(() => clearTimeout(searchTimer))
     <template v-if="viewMode === 'cards'">
       <div v-if="!loadError && displayNodes.length" class="an-cards" data-test="server-cards">
         <article
-          v-for="n in displayNodes"
+          v-for="(n, idx) in displayNodes"
           :key="n.id"
           class="an-card"
+          :style="{ '--i': idx }"
           data-test="server-card"
           role="button"
           tabindex="0"
@@ -1209,7 +1195,6 @@ onUnmounted(() => clearTimeout(searchTimer))
               <th>版本</th>
               <th>在线</th>
               <th>流量</th>
-              <th>到期</th>
               <th>操作</th>
             </tr>
           </thead>
@@ -1242,7 +1227,6 @@ onUnmounted(() => clearTimeout(searchTimer))
                 </span>
               </td>
               <td class="mono an-traffic">{{ trafficText(n) }}</td>
-              <td class="an-expiry">后端待接入</td>
               <td @click.stop>
                 <div class="ch-actions an-actions">
                   <Button variant="ghost" size="sm" :loading="testingId === n.id" title="测试连接" @click="test(n)"><Icon name="activity" :size="14" /></Button>
@@ -1253,13 +1237,13 @@ onUnmounted(() => clearTimeout(searchTimer))
               </td>
             </tr>
             <tr v-if="loadError">
-              <td colspan="8" class="ch-empty">
+              <td colspan="7" class="ch-empty">
                 加载失败：{{ loadError }}
                 <Button variant="secondary" size="sm" @click="load">重试</Button>
               </td>
             </tr>
             <tr v-else-if="!displayNodes.length">
-              <td colspan="8" class="ch-empty">
+              <td colspan="7" class="ch-empty">
                 <Skeleton v-if="loading" :rows="5" height="32px" />
                 <template v-else>{{ isFiltering ? '没有匹配的服务器' : '暂无服务器' }}</template>
               </td>
@@ -1568,21 +1552,6 @@ onUnmounted(() => clearTimeout(searchTimer))
       </template>
     </Modal>
 
-    <!-- ── 价格与到期：后端还没有这两个字段，只读展示 + 明写待接入 ── -->
-    <Modal v-model="billingOpen" title="价格与到期" width="460px">
-      <div class="ch-form">
-        <p class="an-line">服务器：{{ billingNode?.name }}</p>
-        <p class="an-line">到期时间：后端待接入</p>
-        <p class="an-line">续费价格：后端待接入</p>
-        <p class="an-hint">
-          当前后端服务器表只有基础连接信息，还没有到期时间 / 价格字段。
-          接入后这里会显示续费周期与金额，并在列表里标出即将到期的服务器。
-        </p>
-      </div>
-      <template #footer>
-        <Button variant="secondary" size="sm" @click="billingOpen = false">关闭</Button>
-      </template>
-    </Modal>
   </div>
 </template>
 

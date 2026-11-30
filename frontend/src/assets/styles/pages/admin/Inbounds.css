@@ -258,6 +258,19 @@
   background: var(--bg-surface);
   transition: border-color var(--duration-fast) var(--ease-out), box-shadow var(--duration-fast) var(--ease-out);
 }
+/* 和服务器页同一套进场：依次浮现，间隔 40ms */
+.ib-card {
+  animation: ib-card-in 300ms var(--ease-out) both;
+  animation-delay: calc(var(--i, 0) * 40ms);
+}
+@keyframes ib-card-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ib-card { animation: none; }
+}
+
 .ib-card:hover {
   border-color: var(--border-strong);
   box-shadow: var(--shadow-sm);

@@ -291,7 +291,7 @@ describe('XrayInbounds — 证书三项（#103）', () => {
     expect(document.body.textContent).not.toContain('证书 PEM')
     expect(document.body.textContent).not.toContain('私钥 PEM')
     // 换成一句「HY2 走证书库引用」的说明，别让用户以为漏了必填项
-    expect(document.body.textContent).toContain('HY2 不读内联 PEM')
+    expect(document.body.textContent).toContain('不读内联 PEM')
 
     // TLS 入站（vless/trojan）才是真必填：两个框必须还在
     wrapper.vm.form.protocol = 'trojan'

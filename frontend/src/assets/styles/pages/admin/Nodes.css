@@ -170,6 +170,20 @@
   cursor: pointer;
   transition: border-color var(--duration-fast) var(--ease-out), box-shadow var(--duration-fast) var(--ease-out);
 }
+/* 卡片依次浮现：间隔 40ms，从下往上 6px，300ms 收完。
+   只动 transform / opacity；系统开了「减少动效」就整体关掉。 */
+.an-card {
+  animation: an-card-in 300ms var(--ease-out) both;
+  animation-delay: calc(var(--i, 0) * 40ms);
+}
+@keyframes an-card-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .an-card { animation: none; }
+}
+
 .an-card:hover {
   border-color: var(--border-strong);
   box-shadow: var(--shadow-sm);

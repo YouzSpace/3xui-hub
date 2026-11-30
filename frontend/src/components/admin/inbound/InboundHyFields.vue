@@ -71,11 +71,7 @@ const hyCongestionOptions = [
       <Input v-model="form.hy_hop_interval" placeholder="5-10" />
     </label>
   </div>
-  <p class="an-hint">
-    主端口（上面的「端口」）不能落在跳跃区间内 —— 否则主端口自己的流量也会被节点侧的
-    REDIRECT 绕进跳跃链，连接直接断。区间由节点 agent 分配并配防火墙，面板只负责把
-    <code>mport</code> 写进订阅链接。
-  </p>
+  <p class="an-hint">主端口不能落在区间内，否则连接会断</p>
   <div class="an-grid">
     <label class="an-field">
       <span>QUIC 拥塞控制（留空 = 内核默认）</span>
@@ -86,10 +82,6 @@ const hyCongestionOptions = [
       <Input v-model.number="form.hy_udp_idle_timeout" type="number" placeholder="60" />
     </label>
   </div>
-  <p class="an-hint">
-    系统 TCP BBR 对 HY2 无效（HY2 走 UDP/QUIC）；HY2 自己的 BBR 就是这里的
-    <code>finalmask.quicParams.congestion</code>。
-  </p>
   <div v-if="isHyBrutal" class="an-grid">
     <label class="an-field">
       <span>brutal 上行带宽（Mbps，0 = 不写）</span>
@@ -100,10 +92,7 @@ const hyCongestionOptions = [
       <Input v-model.number="form.hy_brutal_down" type="number" placeholder="200" />
     </label>
   </div>
-  <p v-if="isHyBrutal" class="an-hint">
-    只对 brutal / force-brutal 生效：内核在做带宽整形，填的是线路实际带宽（单位 Mbps）；
-    其它拥塞算法下这两项会被忽略。选 force-brutal 时上行必填（内核要求，留空会让整份节点配置起不来）。
-  </p>
+  <p v-if="isHyBrutal" class="an-hint">单位 Mbps；force-brutal 必须填上行，否则整份配置起不来</p>
 
   <div class="an-section-title"><span>QUIC 接收窗口（留空 / 0 = 内核默认）</span></div>
   <div class="an-grid">
@@ -124,10 +113,7 @@ const hyCongestionOptions = [
       <Input v-model.number="form.hy_max_conn_window" type="number" placeholder="0" />
     </label>
   </div>
-  <p class="an-hint">
-    非 0 时内核要求至少 16384 字节（再小直接拒绝整份节点配置）。窗口越大越吃内存，
-    高延迟/高带宽线路才需要调，一般留空。
-  </p>
+  <p class="an-hint">最小 16384 字节；越大越吃内存，一般留空</p>
 
   <div class="an-section-title"><span>混淆（salamander，可留空）</span></div>
   <label class="an-field">
@@ -144,11 +130,7 @@ const hyCongestionOptions = [
     <input v-model="form.hy_salamander_clear" type="checkbox" />
     <span>清除已设置的密码（保存后不再启用 salamander 混淆）</span>
   </label>
-  <p class="an-hint">
-    密码加密存独立列，落库的入站配置里只留 <code>finalmask.udp</code> 的
-    <code>salamander</code> 占位，原文不进 <code>stream_settings</code>；下发节点配置时才解密注入。
-    两端的混淆密码必须一致，否则客户端能握手但连不通。
-  </p>
+  <p class="an-hint">两端密码必须一致，否则能握手但连不通</p>
 
   <div class="an-section-title"><span>伪装（masquerade）</span></div>
   <div class="an-grid">
@@ -186,19 +168,13 @@ const hyCongestionOptions = [
     <span>证书库条目（私钥留在库里，不写进入站配置）</span>
     <Select v-model="form.tls_cert_id" :options="certOptions" />
   </label>
-  <p v-if="!certificates.length" class="an-hint">
-    证书库还是空的：HY2 强制 TLS，没有证书内核起不来。请先到「TLS 证书库」添加一张，
-    再回来这里选。
-  </p>
+  <p v-if="!certificates.length" class="an-hint">HY2 需要证书，先去「TLS 证书库」添加一张</p>
   <p v-if="selectedCertProblem" class="an-hint">{{ selectedCertProblem }}</p>
   <p v-if="certificates.length && !hasFittingCert" class="an-hint">
     没有覆盖 <code>{{ certTargetHost }}</code> 的证书：先点上方「签发证书」签一张，签完会自动选中。
   </p>
   <p v-if="certificates.length" class="an-hint">
-    灰色条目的证书域名覆盖不到
-    <code>{{ certTargetHost || '当前节点' }}</code>
-    ，客户端按 SNI 握手会失败，所以不给选。「自动填充证书」会按 serverName / 节点域名挑一张
-    未过期的填进来；没有条目被置灰说明还判断不出该用哪个域名（serverName 与节点域名都空）。
+    灰色的证书覆盖不到 <code>{{ certTargetHost || '当前节点' }}</code>，选了会握手失败
   </p>
 
   <div class="an-section-title"><span>TLS 高级开关</span></div>
@@ -210,10 +186,7 @@ const hyCongestionOptions = [
     <input v-model="form.hy_session_resumption" type="checkbox" />
     <span>会话恢复（复用 TLS 会话，减少重复握手开销）</span>
   </label>
-  <p class="an-hint">
-    两项默认都不开（与内核一致）。开了「拒绝未知 SNI」后，客户端用伪装 SNI（
-    <code>insecure=1</code> 随便填个域名）会连不上，只有 SNI 和证书对得上才行。
-  </p>
+  <p class="an-hint">开了之后，SNI 和证书对不上就连不上（伪装 SNI 会失效）</p>
 </template>
 </template>
 

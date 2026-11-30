@@ -177,10 +177,10 @@ describe('Nodes.vue — 地区 / 绑定容量 / 配置来源', () => {
     adminApi.getNode = vi.fn((id) => Promise.resolve(REGION_NODES.find((n) => n.id === id)))
   })
 
-  it('列表列：状态 / 名称·地区 / IP / 版本 / 在线 / 流量 / 到期 / 操作', async () => {
+  it('列表列：状态 / 名称·地区 / IP / 版本 / 在线 / 流量 / 操作', async () => {
     const wrapper = await mountPage()
     const heads = wrapper.findAll('thead th').map((th) => th.text())
-    expect(heads).toEqual(['状态', '名称 / 地区', 'IP', '版本', '在线', '流量', '到期', '操作'])
+    expect(heads).toEqual(['状态', '名称 / 地区', 'IP', '版本', '在线', '流量', '操作'])
     // 地区名仍在「名称 / 地区」列内展示
     expect(rowOf(wrapper, '港A').find('.an-region').text()).toBe('香港')
   })
@@ -317,7 +317,7 @@ describe('Nodes.vue — 容量建议', () => {
  *  2. 后端没接口的（443 端口复用 / 回退）按钮显示为不可用，且 title 写明「后端待接入」；
  *  3. 可用按钮点了要发对应请求：调优 → sysctl、升级 → upgrade-agent、测试点 → test。
  */
-describe('Nodes.vue — 服务器详情弹窗 10 个操作', () => {
+describe('Nodes.vue — 服务器详情弹窗 9 个操作', () => {
   const XRAY = {
     ...nodeBase, id: 31, name: '裸机A', driver_type: 'xray', host: '1.1.1.1',
     status: 'online', agent_version: '1.0.9', agent_latest: '1.1.0',
@@ -337,11 +337,11 @@ describe('Nodes.vue — 服务器详情弹窗 10 个操作', () => {
 
   const actionButtons = () => [...document.body.querySelectorAll('[data-test="server-actions"] .sv-action')]
 
-  it('10 个操作全部在位，顺序固定', async () => {
+  it('9 个操作全部在位，顺序固定', async () => {
     const wrapper = await mountPage()
     await openDetailOf(wrapper, '裸机A')
     expect(actionButtons().map((b) => b.textContent.trim())).toEqual([
-      '监控', '安装命令', '调优', '443 端口复用', '编辑', '价格与到期', '测试点', '升级', '回退', '删除',
+      '监控', '安装命令', '调优', '443 端口复用', '编辑', '测试点', '升级', '回退', '删除',
     ])
   })
 
@@ -676,7 +676,7 @@ describe('Nodes.vue — 详情弹窗 概览 / 监控 / 安装命令 三个 tab',
     document.body.querySelector('[data-action="install"]').click()
     await flushPromises()
     expect(document.body.querySelector('[data-test="install-command"]').value).toBe('curl install.sh')
-    expect(detailActions().length).toBe(10)
+    expect(detailActions().length).toBe(9)
   })
 
   it('3x-ui 面板节点：内核信息只有面板版本，协议未配置不编造', async () => {
