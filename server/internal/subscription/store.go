@@ -251,19 +251,22 @@ func parseIDList(raw sql.NullString) []int64 {
 //
 // 套餐地区（#地区功能-15）走同一份口径（internal/planregion）：套餐不限地区时不加任何条件。
 func (r *SQLRepository) SubscribableNodes(ctx context.Context, protocol string, userID uint64) ([]Node, error) {
-	// api_key 必须一起取：它决定该节点走「并发组」还是「串行组」，
-	// 而 PHP 是先把并发组全部铺完、再跑串行组 —— 分组错了，链接顺序就会变。
-	// driver_config 必须一起取：host_v6 存在里面（nodes 表没有该列，老库也不做 ALTER），
-	// 订阅按入站地址族选地址时要用。
-	allowed, restricted, strict, err := planregion.Allowed(ctx, r.DB, userID)
+	// 组级下发模型（feat/group-level-dispatch）：节点可见性只由「裸机 / 默认组 / 严格组勾选」决定，
+	// 见 internal/groupdispatch。取代了旧的 nodes.dispatch_mode + planregion 地区过滤。
+	gscope, err := groupdispatch.LoadScope(ctx, r.DB, userID)
 	if err != nil {
 		return nil, err
 	}
+	strictMap, err := groupdispatch.RegionStrictMap(ctx, r.DB)
+	if err != nil {
+		return nil, err
+	}
+	visClause, visArgs := groupdispatch.NodeVisibilityFilter(gscope, strictMap)
 
 	query := `
 		SELECT n.id, n.name, n.host, n.port, n.enabled, n.driver_type, n.traffic_multiplier,
 		       n.api_key, n.password, n.scheme, n.web_base_path, n.username, n.verify_ssl, n.driver_config,
-		       n.region_id
+		       n.region_id, n.dispatch_mode
 		FROM nodes n
 		WHERE n.enabled = 1 AND n.status = 'online'
 		  AND (
@@ -273,20 +276,8 @@ func (r *SQLRepository) SubscribableNodes(ctx context.Context, protocol string, 
 				WHERE xi.node_id = n.id AND xi.enabled = 1
 			))
 		  )
-		  AND (
-			n.dispatch_mode = 'full'
-			OR EXISTS (SELECT 1 FROM user_nodes un WHERE un.user_id = ? AND un.node_id = n.id)
-			OR (n.dispatch_mode = 'inherit'
-			    AND NOT EXISTS (SELECT 1 FROM user_nodes un0 WHERE un0.user_id = ?))
-		  )`
-	args := []any{userID, userID}
-	if restricted {
-		// 按入站过滤（#入站级分组）：只留下「有效地区命中」入站的节点；
-		// 一个命中的入站都没有 → 整台节点不出现在订阅里。
-		clause, extra := planregion.InboundNodeFilter(allowed, strict)
-		query += clause
-		args = append(args, extra...)
-	}
+		  AND ` + visClause
+	args := append([]any{}, visArgs...)
 	query += `
 		ORDER BY n.id`
 
@@ -312,7 +303,7 @@ func (r *SQLRepository) SubscribableNodes(ctx context.Context, protocol string, 
 			regionID sql.NullInt64
 		)
 		if err := rows.Scan(&node.ID, &node.Name, &node.Host, &node.Port, &node.Enabled, &driverTy,
-			&traffic, &apiKey, &password, &scheme, &basePath, &username, &verify, &driverCf, &regionID); err != nil {
+			&traffic, &apiKey, &password, &scheme, &basePath, &username, &verify, &driverCf, &regionID, &node.DispatchMode); err != nil {
 			return nil, fmt.Errorf("扫描 nodes 失败: %w", err)
 		}
 		if regionID.Valid {
