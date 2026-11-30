@@ -21,69 +21,7 @@ func scopeWith(regionIDs, nodeIDs, inboundIDs []int64) *Scope {
 	return s
 }
 
-func TestNodeAllowed(t *testing.T) {
-	cases := []struct {
-		name         string
-		scope        *Scope
-		regionID     *int64
-		regionStrict bool
-		nodeID       int64
-		full         bool
-		want         bool
-	}{
-		{"裸机全量", UnrestrictedScope(), nil, false, 1, false, true},
-		{"默认组自动可用", UnrestrictedScope(), int64p(6), false, 1, false, true},
-		{"严格组未勾-不可见", UnrestrictedScope(), int64p(7), true, 1, false, false},
-		{"严格组勾整组-可见", scopeWith([]int64{7}, nil, nil), int64p(7), true, 1, false, true},
-		{"严格组勾整台-可见", scopeWith(nil, []int64{1}, nil), int64p(7), true, 1, false, true},
-		{"严格组只勾入站-整台不粗筛", scopeWith(nil, nil, []int64{100}), int64p(7), true, 1, false, false},
-		{"显式full兜底-可见", UnrestrictedScope(), int64p(7), true, 1, true, true},
-	}
-	for _, c := range cases {
-		got := c.scope.NodeAllowed(c.regionID, c.regionStrict, c.nodeID, c.full)
-		if got != c.want {
-			t.Fatalf("%s: got %v want %v", c.name, got, c.want)
-		}
-	}
-}
-
-func TestInboundAllowed(t *testing.T) {
-	cases := []struct {
-		name        string
-		scope       *Scope
-		nodeRegion  *int64
-		nodeStrict  bool
-		nodeID      int64
-		ibRegion    *int64
-		ibStrict    bool
-		ibID        int64
-		full        bool
-		bound       bool // 用户绑了这台
-		boundInGrp  bool // 用户在该组绑过任何一台
-		want        bool
-	}{
-		{"裸机全量", UnrestrictedScope(), nil, false, 1, nil, false, 100, false, false, false, true},
-		{"默认组未绑-可见全组", UnrestrictedScope(), int64p(6), false, 1, nil, false, 100, false, false, false, true},
-		{"默认组本组已绑别的-这台不可见", UnrestrictedScope(), int64p(6), false, 1, nil, false, 100, false, false, true, false},
-		{"默认组绑了这台-可见", UnrestrictedScope(), int64p(6), false, 1, nil, false, 100, false, true, true, true},
-		{"严格组未勾", UnrestrictedScope(), int64p(7), true, 1, nil, false, 100, false, false, false, false},
-		{"严格组勾整组", scopeWith([]int64{7}, nil, nil), int64p(7), true, 1, nil, false, 100, false, false, false, true},
-		{"严格组只勾该入站-放行", scopeWith(nil, nil, []int64{100}), int64p(7), true, 1, nil, false, 100, false, false, false, true},
-		{"严格组只勾另一入站-不放行", scopeWith(nil, nil, []int64{101}), int64p(7), true, 1, nil, false, 100, false, false, false, false},
-		{"入站归严格组B-未勾B", UnrestrictedScope(), int64p(6), false, 1, int64p(8), true, 100, false, false, false, false},
-		{"入站归默认组-放行", UnrestrictedScope(), int64p(7), true, 1, int64p(9), false, 100, false, false, false, true},
-		{"显式full兜底", UnrestrictedScope(), int64p(7), true, 1, nil, false, 100, true, false, false, true},
-	}
-	for _, c := range cases {
-		got := c.scope.InboundAllowed(c.nodeRegion, c.nodeStrict, c.nodeID, c.ibRegion, c.ibStrict, c.ibID, c.full, c.bound, c.boundInGrp)
-		if got != c.want {
-			t.Fatalf("%s: got %v want %v", c.name, got, c.want)
-		}
-	}
-}
-
-func TestUserSeesNode(t *testing.T) {
-	cases := []struct {
+func TestUserSeesNode(t *testing.T) {	cases := []struct {
 		name    string
 		scope   *Scope
 		region  *int64
@@ -108,6 +46,39 @@ func TestUserSeesNode(t *testing.T) {
 	}
 	for _, c := range cases {
 		got := UserSeesNode(c.scope, c.region, c.strict, c.nodeID, c.ibIDs, c.full, c.bound, c.boundGrp)
+		if got != c.want {
+			t.Fatalf("%s: got %v want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestInboundVisible(t *testing.T) {
+	strict := map[int64]bool{6: false, 7: true, 8: true, 9: false}
+	cases := []struct {
+		name       string
+		scope      *Scope
+		nodeRegion *int64
+		nodeID     int64
+		ibRegion   *int64
+		ibID       int64
+		full       bool
+		want       bool
+	}{
+		{"裸机-可见", UnrestrictedScope(), nil, 1, nil, 100, false, true},
+		{"默认组-可见", UnrestrictedScope(), int64p(6), 1, nil, 100, false, true},
+		{"严格组未勾-不可见", UnrestrictedScope(), int64p(7), 1, nil, 100, false, false},
+		{"严格组勾整组-可见", scopeWith([]int64{7}, nil, nil), int64p(7), 1, nil, 100, false, true},
+		{"严格组勾整台-可见", scopeWith(nil, []int64{1}, nil), int64p(7), 1, nil, 100, false, true},
+		{"严格组只勾该入站-放行", scopeWith(nil, nil, []int64{100}), int64p(7), 1, nil, 100, false, true},
+		{"严格组只勾别的入站-不放行", scopeWith(nil, nil, []int64{101}), int64p(7), 1, nil, 100, false, false},
+		// 入站优先：节点在默认组，但入站自己归严格组 8 且用户没勾 8 → 不放行。
+		{"入站归严格组8未勾-不放行", UnrestrictedScope(), int64p(6), 1, int64p(8), 100, false, false},
+		// 入站优先：节点在严格组 7（未勾），但入站归默认组 9 → 放行。
+		{"入站归默认组-放行", UnrestrictedScope(), int64p(7), 1, int64p(9), 100, false, true},
+		{"显式full兜底-可见", UnrestrictedScope(), int64p(7), 1, nil, 100, true, true},
+	}
+	for _, c := range cases {
+		got := InboundVisible(c.scope, c.nodeRegion, c.nodeID, c.ibRegion, strict, c.ibID, c.full)
 		if got != c.want {
 			t.Fatalf("%s: got %v want %v", c.name, got, c.want)
 		}
