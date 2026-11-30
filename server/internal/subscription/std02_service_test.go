@@ -105,13 +105,22 @@ func (r *std02Repo) PlanByID(_ context.Context, id int64) (*Plan, error) {
 	return &cp, nil
 }
 
-func (r *std02Repo) SubscribableNodes(_ context.Context, protocol string, _ uint64) ([]Node, error) {
+func (r *std02Repo) SubscribableNodes(_ context.Context, protocol string, userID uint64) ([]Node, error) {
 	if r.failNodes != nil {
 		return nil, r.failNodes
+	}
+	// 与生产同构：生产在 SQL 里按 groupdispatch 过滤，假仓储在这里做同样的筛选。
+	// 测试里的节点都是公共线路（裸机），所以「不含本地节点」就等于一台都不返回。
+	includePublic := true
+	if p := r.planForUser(userID); p != nil {
+		includePublic = p.IncludeLocal
 	}
 	out := make([]Node, 0, len(r.nodes))
 	for _, n := range r.nodes {
 		if !n.Enabled || n.Status != "online" {
+			continue
+		}
+		if !includePublic {
 			continue
 		}
 		out = append(out, n)
@@ -119,8 +128,23 @@ func (r *std02Repo) SubscribableNodes(_ context.Context, protocol string, _ uint
 	return out, nil
 }
 
-func (r *std02Repo) GroupDispatchContext(context.Context, uint64) (*groupdispatch.Scope, map[int64]bool, error) {
-	return groupdispatch.UnrestrictedScope(), map[int64]bool{}, nil
+// planForUser 按用户 id 找到它的套餐（假仓储的 users 以 token 为键）。
+func (r *std02Repo) planForUser(userID uint64) *Plan {
+	for _, u := range r.users {
+		if uint64(u.ID) == userID && u.PlanID != nil {
+			return r.plans[*u.PlanID]
+		}
+	}
+	return nil
+}
+
+func (r *std02Repo) GroupDispatchContext(_ context.Context, userID uint64) (*groupdispatch.Scope, map[int64]bool, error) {
+	// 与生产同构：scope 里的 IncludePublic 来自套餐的 include_local（默认 true）。
+	scope := groupdispatch.UnrestrictedScope()
+	if p := r.planForUser(userID); p != nil {
+		scope.IncludePublic = p.IncludeLocal
+	}
+	return scope, map[int64]bool{}, nil
 }
 
 func (r *std02Repo) NodeInboundIDs(_ context.Context, nodeID int64, _ string) ([]int64, error) {

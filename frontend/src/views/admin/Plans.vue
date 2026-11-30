@@ -41,7 +41,7 @@ const form = ref({
   include_local: true,
   third_ids: [],
   // 组级下发：严格组 / 该组内单台服务器的勾选（后端 plans.plan_grants）
-  grants: { regions: [], nodes: [] },
+  grants: { regions: [], nodes: [], inbounds: [] },
 })
 const GB = 1024 * 1024 * 1024
 const typeOptions = [
@@ -130,11 +130,13 @@ const grantsLabel = (p) => {
 const strictRegions = computed(() => regions.value.filter((r) => !!r.strict))
 // 严格组的节点列表（按地区 id 缓存），展开时懒加载。
 const strictRegionNodes = ref({})
+// 严格组里「直接归属的端口」（入站）——机器不在该组、只有端口归过来时，仍要能勾到。
+const strictRegionPorts = ref({})
 // 展开状态（与勾选无关）
 const grantsExpanded = ref({})
 const toggleExpandRegion = async (id) => {
   grantsExpanded.value = { ...grantsExpanded.value, [id]: !grantsExpanded.value[id] }
-  if (grantsExpanded.value[id]) await loadStrictRegionNodes(id)
+  if (grantsExpanded.value[id]) await loadStrictRegionContents(id)
 }
 const toggleGrantsRegion = async (id) => {
   const arr = form.value.grants.regions
@@ -144,12 +146,18 @@ const toggleGrantsRegion = async (id) => {
     return
   }
   arr.push(id)
-  // 整组已全给，组内单台勾选就失去意义：清掉，避免「取消整组后突然留下几台」的迷惑状态
+  // 整组已全给，组内单台/单端口勾选就失去意义：清掉，避免「取消整组后突然留下几台」的迷惑状态
   const ids = new Set((strictRegionNodes.value[id] ?? []).map((n) => n.id))
   form.value.grants.nodes = form.value.grants.nodes.filter((nid) => !ids.has(nid))
-  await loadStrictRegionNodes(id)
+  const portIDs = new Set((strictRegionPorts.value[id] ?? []).map((p) => p.id))
+  form.value.grants.inbounds = (form.value.grants.inbounds ?? []).filter((iid) => !portIDs.has(iid))
+  await loadStrictRegionContents(id)
   // 勾了整组自动展开，让管理员看到组里到底有哪些机器
   grantsExpanded.value = { ...grantsExpanded.value, [id]: true }
+}
+// loadStrictRegionContents 一次拉齐「机器 + 端口」：两者都要，才能解释清楚这组里有啥。
+const loadStrictRegionContents = async (id) => {
+  await Promise.all([loadStrictRegionNodes(id), loadStrictRegionPorts(id)])
 }
 const loadStrictRegionNodes = async (id) => {
   if (strictRegionNodes.value[id]) return
@@ -160,10 +168,27 @@ const loadStrictRegionNodes = async (id) => {
     strictRegionNodes.value = { ...strictRegionNodes.value, [id]: [] }
   }
 }
+const loadStrictRegionPorts = async (id) => {
+  if (strictRegionPorts.value[id]) return
+  try {
+    const data = await adminApi.listRegionPorts(id)
+    strictRegionPorts.value = { ...strictRegionPorts.value, [id]: data?.inbounds ?? [] }
+  } catch {
+    strictRegionPorts.value = { ...strictRegionPorts.value, [id]: [] }
+  }
+}
 const grantsRegionChecked = (id) => form.value.grants.regions.includes(id)
 const grantsNodeChecked = (id) => form.value.grants.nodes.includes(id)
 const toggleGrantsNode = (id) => {
   const arr = form.value.grants.nodes
+  const i = arr.indexOf(id)
+  if (i >= 0) arr.splice(i, 1)
+  else arr.push(id)
+}
+const grantsPortChecked = (id) => (form.value.grants.inbounds ?? []).includes(id)
+const toggleGrantsPort = (id) => {
+  if (!form.value.grants.inbounds) form.value.grants.inbounds = []
+  const arr = form.value.grants.inbounds
   const i = arr.indexOf(id)
   if (i >= 0) arr.splice(i, 1)
   else arr.push(id)
@@ -186,7 +211,7 @@ const openCreate = () => {
     total_traffic_gb: 0,
     include_local: true,
     third_ids: [],
-    grants: { regions: [], nodes: [] },
+    grants: { regions: [], nodes: [], inbounds: [] },
   }
   loadThirdSubs()
   loadRegions()
@@ -209,6 +234,7 @@ const openEdit = (p) => {
     grants: {
       regions: [...(p.plan_grants?.regions ?? [])],
       nodes: [...(p.plan_grants?.nodes ?? [])],
+      inbounds: [...(p.plan_grants?.inbounds ?? [])],
     },
   }
   loadThirdSubs()
@@ -217,7 +243,7 @@ const openEdit = (p) => {
   //（只勾了单台、没勾整组时，光看复选框是看不出来的）。
   for (const r of strictRegions.value) {
     grantsExpanded.value = { ...grantsExpanded.value, [r.id]: true }
-    loadStrictRegionNodes(r.id)
+    loadStrictRegionContents(r.id)
   }
   modalOpen.value = true
 }
@@ -235,8 +261,14 @@ const save = async () => {
       // 组级下发：只提交「隔离组 / 单台」勾选。都不勾传 null（= 只拿裸机 + 默认组）。
       // 老的「可用地区」(region_ids) 已不再由本页维护：不传 = 后端保持原值不动。
       plan_grants:
-        form.value.grants.regions.length || form.value.grants.nodes.length
-          ? { regions: [...form.value.grants.regions], nodes: [...form.value.grants.nodes] }
+        form.value.grants.regions.length ||
+        form.value.grants.nodes.length ||
+        (form.value.grants.inbounds ?? []).length
+          ? {
+              regions: [...form.value.grants.regions],
+              nodes: [...form.value.grants.nodes],
+              inbounds: [...(form.value.grants.inbounds ?? [])],
+            }
           : null,
     }
     if (form.value.type === 'period') {
@@ -482,7 +514,7 @@ onActivated(load)
               </div>
               <div v-if="grantsExpanded[r.id]" class="pl-grant-nodes">
                 <p v-if="grantsRegionChecked(r.id)" class="pl-hint" data-test="grant-allhint">
-                  已勾「整组」= 该组全部机器都给，下面的单台勾选不再需要。
+                  已勾「整组」= 该组全部机器都给，下面的单台 / 单端口勾选不再需要。
                 </p>
                 <label
                   v-for="n in strictRegionNodes[r.id] ?? []"
@@ -498,10 +530,32 @@ onActivated(load)
                   />
                   <span>{{ n.name }}<span class="pl-hint">（单台）</span></span>
                 </label>
-                <p v-if="(strictRegionNodes[r.id] ?? []).length === 0" class="pl-hint">
-                  该组还没有服务器，去
+                <!-- 端口：在「入站」页把「归属分组」选成本组即可，机器本身可以不在本组 -->
+                <label
+                  v-for="pt in strictRegionPorts[r.id] ?? []"
+                  :key="`p${pt.id}`"
+                  class="pl-nodes-row pl-grant-node"
+                  :title="`${pt.node_name} · ${pt.tag}`"
+                >
+                  <input
+                    type="checkbox"
+                    :checked="grantsRegionChecked(r.id) || grantsPortChecked(pt.id)"
+                    :disabled="grantsRegionChecked(r.id)"
+                    :data-test="`grant-port-${pt.id}`"
+                    @change="toggleGrantsPort(pt.id)"
+                  />
+                  <span>
+                    {{ pt.node_name }} : {{ pt.port }}
+                    <span class="pl-hint">（单端口 · {{ pt.protocol }}<template v-if="!pt.enabled"> · 已停用</template>）</span>
+                  </span>
+                </label>
+                <p
+                  v-if="(strictRegionNodes[r.id] ?? []).length === 0 && (strictRegionPorts[r.id] ?? []).length === 0"
+                  class="pl-hint"
+                >
+                  该组还没有机器、也没有端口。去
                   <router-link to="/admin/regions" class="pl-link">「地区」页</router-link>
-                  加机器。
+                  加机器，或在「入站」页把某个入站的「归属分组」选成本组。
                 </p>
               </div>
             </div>

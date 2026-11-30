@@ -39,9 +39,10 @@ var planRegion15DDL = []string{
 		is_active tinyint(1) NOT NULL DEFAULT 1,
 		include_local tinyint(1) NOT NULL DEFAULT 1,
 		third_party_sub_ids text COLLATE utf8mb4_unicode_ci,
-		region_ids json DEFAULT NULL,
 		created_at timestamp NULL DEFAULT NULL,
 		updated_at timestamp NULL DEFAULT NULL,
+		plan_grants json DEFAULT NULL,
+		region_ids json DEFAULT NULL,
 		PRIMARY KEY (id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	`CREATE TABLE regions (

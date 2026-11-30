@@ -421,6 +421,8 @@ CREATE TABLE `plans` (
   `is_active` tinyint(1) NOT NULL DEFAULT '1' COMMENT '是否上架可购买',
   `include_local` tinyint(1) NOT NULL DEFAULT '1' COMMENT '订阅是否包含本地节点',
   `third_party_sub_ids` text COLLATE utf8mb4_unicode_ci COMMENT '注入的第三方订阅 ID（JSON 数组，空 = 不含第三方）',
+  `region_ids` json DEFAULT NULL COMMENT '旧「可用地区」（只读，已由 plan_grants 取代）',
+  `plan_grants` json DEFAULT NULL COMMENT '组级勾选：{"regions":[],"nodes":[],"inbounds":[]}，空=普通套餐',
   `created_at` timestamp NULL DEFAULT NULL,
   `updated_at` timestamp NULL DEFAULT NULL,
   PRIMARY KEY (`id`)

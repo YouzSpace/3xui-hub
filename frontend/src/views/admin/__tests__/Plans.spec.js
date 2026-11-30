@@ -75,6 +75,7 @@ beforeEach(() => {
   // 后端口径：{ regions: [...] }
   adminApi.listRegions = vi.fn(() => Promise.resolve({ regions: REGIONS }))
   adminApi.listRegionNodes = vi.fn(() => Promise.resolve({ nodes: [] }))
+  adminApi.listRegionPorts = vi.fn(() => Promise.resolve({ inbounds: [] }))
   adminApi.createPlan = vi.fn(() => Promise.resolve({ id: 100 }))
   adminApi.updatePlan = vi.fn(() => Promise.resolve({}))
   vi.stubGlobal('confirm', vi.fn(() => true))
@@ -181,7 +182,7 @@ describe('Plans.vue — 弹窗里的隔离组勾选', () => {
     await clickFooterButton('保存')
 
     const payload = adminApi.createPlan.mock.calls[0][0]
-    expect(payload.plan_grants).toEqual({ regions: [11], nodes: [] })
+    expect(payload.plan_grants).toEqual({ regions: [11], nodes: [], inbounds: [] })
   })
 
   it('不勾整组、只展开勾单台 → plan_grants.nodes 带该机器（regions 为空）', async () => {
@@ -196,7 +197,31 @@ describe('Plans.vue — 弹窗里的隔离组勾选', () => {
     await clickFooterButton('保存')
 
     const payload = adminApi.createPlan.mock.calls[0][0]
-    expect(payload.plan_grants).toEqual({ regions: [], nodes: [45] })
+    expect(payload.plan_grants).toEqual({ regions: [], nodes: [45], inbounds: [] })
+  })
+
+  it('组里「只有端口、机器不在本组」时也能勾到（入站页改归属分组的那种）', async () => {
+    // 「家宽」组 0 台机器，只有一个端口归过来（机器本身属于别的组）——这正是线上遇到的场景
+    adminApi.listRegionPorts = vi.fn(() =>
+      Promise.resolve({
+        inbounds: [
+          { id: 78, node_id: 991302, node_name: 'ZZTEST-德国-02', tag: 'test', protocol: 'vless', port: 443, enabled: true },
+        ],
+      }),
+    )
+    const wrapper = await mountPage()
+    await openCreate(wrapper)
+
+    expandBtn(11).click()
+    await flushPromises()
+    const portBox = document.querySelector('[data-test="grant-port-78"]')
+    expect(portBox, '展开后应列出该组里的端口（即使机器不在本组）').toBeTruthy()
+    portBox.click()
+    await flushPromises()
+    await clickFooterButton('保存')
+
+    const payload = adminApi.createPlan.mock.calls[0][0]
+    expect(payload.plan_grants).toEqual({ regions: [], nodes: [], inbounds: [78] })
   })
 
   it('勾整组后：单台勾选变禁用，并提示「整组全给」', async () => {
@@ -226,7 +251,7 @@ describe('Plans.vue — 弹窗里的隔离组勾选', () => {
     await clickFooterButton('保存')
 
     const payload = adminApi.createPlan.mock.calls[0][0]
-    expect(payload.plan_grants).toEqual({ regions: [11], nodes: [] })
+    expect(payload.plan_grants).toEqual({ regions: [11], nodes: [], inbounds: [] })
   })
 
   it('一个都不勾 → plan_grants:null（不是空对象）', async () => {

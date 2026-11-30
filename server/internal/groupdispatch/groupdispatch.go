@@ -41,6 +41,11 @@ const (
 type Scope struct {
 	// AnyGrants 表示套餐是否有任何「严格控制」勾选。
 	AnyGrants bool
+	// IncludePublic 对应套餐的「本地节点（面板自有）」开关（plans.include_local）。
+	//
+	// **它只管公共线路**（裸机 + 显式 full + 默认组）；严格组永远由勾选决定，不受它影响。
+	// 所以「只卖家宽」= IncludePublic=false + 勾家宽；「面板节点 + 家宽」= 两者都要。
+	IncludePublic bool
 	// StrictRegions 是套餐勾选的完整严格组（region id）。
 	StrictRegions map[int64]bool
 	// StrictNodes 是套餐勾选的整台服务器（node id）。
@@ -51,6 +56,7 @@ type Scope struct {
 
 func newScope() *Scope {
 	return &Scope{
+		IncludePublic:  true, // 默认含公共线路（老套餐 include_local=1 的行为）
 		StrictRegions:  map[int64]bool{},
 		StrictNodes:    map[int64]bool{},
 		StrictInbounds: map[int64]bool{},
@@ -76,59 +82,155 @@ func (s *Scope) grant(kind string, id int64) {
 	}
 }
 
-// UserSeesNode 判断「这个用户（按套餐勾选范围 grants）是否能看到这台服务器」。
+// NodeCtx 是一台服务器「与组有关」的全部信息，一次查好供判定函数使用。
 //
-// 这是**唯一**的「按用户问节点」口径，四处共用：裸内核注入（nodeapi.eligibleUsers）、
+// 之所以打包成一个结构：可见性判定要同时看「节点属于哪个组」「这台机器上有哪些入站」
+// 「这些入站里有没有归到严格组的」——散着传参迟早漏一个，而漏一个就会变成越权下发。
+type NodeCtx struct {
+	NodeID int64
+	// RegionID 是节点归属的组；nil = 裸机。
+	RegionID *int64
+	// RegionStrict 是「节点所在组是否严格组」；RegionID 为 nil 时无意义。
+	RegionStrict bool
+	// ExplicitFull 是旧 dispatch_mode='full' 的兼容标记。
+	ExplicitFull bool
+	// InboundIDs 是这台机器上启用的入站 id（用于 StrictInbounds 命中判定）。
+	InboundIDs []int64
+	// StrictInboundRegions 是这台机器上「归到严格组的入站」所属的严格组 id（去重）。
+	//
+	// 为什么需要它：用户可能在默认组里早有绑定（于是这台机器「不是他那一台」），
+	// 但这台机器上挂着「他套餐勾了的严格组」的入站。此时节点必须放行，之后由
+	// InboundVisible 逐入站过滤 —— 否则那个严格组的入口永远看不到（返工说明 2.2）。
+	StrictInboundRegions []int64
+}
+
+// NodeVisible 判断「按这个勾选范围，这台服务器对该用户是否可见」。
+//
+// 这是**唯一**的「按用户问节点」口径，多处共用：裸内核注入（nodeapi.eligibleUsers）、
 // 对账（collector.reconcileUsers）、节点页协议分布（admin.EligibleProtocolCounts）。
-// 节点列表/订阅的批量筛选用 NodeVisibilityFilter（同一套语义压成 SQL），不要另写一份。
+// 节点列表 / 订阅的批量筛选用 NodeVisibilityFilter（同一套语义压成 SQL），不要另写一份。
 //
-//   - 显式 full / 裸机 → 该用户能看到（true）；
-//   - 默认组 → 组内跟随：本组还没绑过（!userHasBindingInGroup）→ 可见本组全部；绑过 → 只可见绑定的那台（userBoundToNode）；
-//   - 严格组 → 仅当套餐勾了整组、整台服务器、或这台机器上任一入站。
+// **两态模型**（设计说明 §2.1，没有任何例外、没有开关）：
 //
-// nodeInboundIDs 是这台机器上启用的入站 id（严格组单入站勾选时用来判断）。
-func UserSeesNode(grants *Scope, nodeRegion *int64, nodeStrict bool, nodeID int64, nodeInboundIDs []int64, explicitFull bool, userBoundToNode, userHasBindingInGroup bool) bool {
-	if explicitFull || nodeRegion == nil {
+//	隔离套餐（AnyGrants）= 只发勾选内容；裸机 / full / 默认组一律不发
+//	普通套餐（!AnyGrants）= 公共线路（裸机 / full / 默认组组内跟随），受「本地节点」开关控制
+//	严格组但套餐没勾它 → 永远不可见
+func (g *Scope) NodeVisible(n NodeCtx, userBoundToNode, userHasBindingInGroup bool) bool {
+	if g.AnyGrants {
+		// ① 整组被勾
+		if n.RegionID != nil && n.RegionStrict && g.StrictRegions[*n.RegionID] {
+			return true
+		}
+		// ② 整台被勾
+		if g.StrictNodes[n.NodeID] {
+			return true
+		}
+		// ③ 这台机器上某个入站被勾
+		for _, ib := range n.InboundIDs {
+			if g.StrictInbounds[ib] {
+				return true
+			}
+		}
+		// ④ 这台机器上挂着「被勾的严格组」的入站 → 放行节点，入站层再筛（§3.4 #16）
+		for _, rid := range n.StrictInboundRegions {
+			if g.StrictRegions[rid] {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 普通套餐：公共线路，受「本地节点」开关控制。
+	if !g.IncludePublic {
+		return false
+	}
+	if n.ExplicitFull || n.RegionID == nil {
 		return true
 	}
-	if !nodeStrict {
+	if !n.RegionStrict {
 		// 默认组：组内跟随（每人 1 台）。
 		return userBoundToNode || !userHasBindingInGroup
 	}
-	if grants.StrictRegions[*nodeRegion] || grants.StrictNodes[nodeID] {
-		return true
-	}
-	for _, ib := range nodeInboundIDs {
-		if grants.StrictInbounds[ib] {
-			return true
-		}
-	}
+	// 严格组但没勾它 → 不发。
 	return false
 }
 
 // InboundVisible 判断「这台服务器上的某个入站」对用户是否可见（订阅逐入站过滤用）。
 //
-// 与 UserSeesNode 的分工：节点级可见性已由 NodeVisibilityFilter 在 SQL 层筛过，这里只补
-// 「同节点上被划进别的严格组 / 未被勾选的入站」这一层。因此：
-//   - 显式 full / 有效组为 NULL（裸机）/ 有效组是默认组 → 可见（节点级已保证）；
-//   - 有效组是严格组 → 仅当勾了整组 / 整台 / 该入站。
-//
-// strictMap 是「region id → 是否严格」。
+// 与 NodeVisible 的分工：节点级可见性已由 NodeVisibilityFilter 在 SQL 层筛过，这里只补
+// 「同一台机器上、属于别的组 / 未被勾选的入站」这一层。有效归属 = COALESCE(入站, 节点)。
 func InboundVisible(grants *Scope, nodeRegion *int64, nodeID int64, inboundRegion *int64, strictMap map[int64]bool, inboundID int64, explicitFull bool) bool {
-	if explicitFull {
-		return true
-	}
 	eff := nodeRegion
 	if inboundRegion != nil {
 		eff = inboundRegion
 	}
-	if eff == nil {
+	effStrict := eff != nil && strictMap[*eff]
+
+	// 严格勾选命中：整组 / 整台 / 该入站 → 可见。
+	// **不受「本地节点」开关限制**：严格组只由套餐勾选决定。
+	if effStrict && grants.StrictRegions[*eff] {
 		return true
 	}
-	if !strictMap[*eff] {
+	if grants.StrictNodes[nodeID] {
 		return true
 	}
-	return grants.StrictRegions[*eff] || grants.StrictNodes[nodeID] || grants.StrictInbounds[inboundID]
+	if grants.StrictInbounds[inboundID] {
+		return true
+	}
+
+	if grants.AnyGrants {
+		// 隔离套餐：只发勾选内容，裸机 / full / 默认组一律不发（设计说明 §2.1）。
+		return false
+	}
+
+	// 普通套餐：公共线路（裸机 / full / 默认组），受「本地节点」开关控制。
+	if !grants.IncludePublic {
+		return false
+	}
+	if explicitFull || eff == nil {
+		return true
+	}
+	return !effStrict
+}
+
+// LoadNodeCtx 读一台服务器的组上下文：启用入站 id + 「归到严格组的入站」所属组 id。
+//
+// 一次查询搞定（不要分两次，几十台机器 × 两台查询会明显拖慢订阅渲染）。
+// regionID / regionStrict / explicitFull 由调用方已经查到的节点行传入，避免重复读 nodes。
+func LoadNodeCtx(ctx context.Context, db *sql.DB, nodeID int64, regionID *int64, regionStrict, explicitFull bool) (NodeCtx, error) {
+	n := NodeCtx{
+		NodeID:       nodeID,
+		RegionID:     regionID,
+		RegionStrict: regionStrict,
+		ExplicitFull: explicitFull,
+	}
+	rows, err := db.QueryContext(ctx, `
+		SELECT xi.id, xi.region_id, COALESCE(r.strict, 0)
+		FROM xray_inbounds xi
+		LEFT JOIN regions r ON r.id = xi.region_id
+		WHERE xi.node_id = ? AND xi.enabled = 1`, nodeID)
+	if err != nil {
+		return n, fmt.Errorf("查询节点入站归属失败: %w", err)
+	}
+	defer rows.Close()
+
+	seen := map[int64]bool{}
+	for rows.Next() {
+		var (
+			id     int64
+			region sql.NullInt64
+			strict bool
+		)
+		if err := rows.Scan(&id, &region, &strict); err != nil {
+			return n, err
+		}
+		n.InboundIDs = append(n.InboundIDs, id)
+		if region.Valid && strict && !seen[region.Int64] {
+			seen[region.Int64] = true
+			n.StrictInboundRegions = append(n.StrictInboundRegions, region.Int64)
+		}
+	}
+	return n, rows.Err()
 }
 
 // ---- DB 层：读一个用户的套餐范围；读一个地区是否严格 ----
@@ -137,19 +239,28 @@ func InboundVisible(grants *Scope, nodeRegion *int64, nodeID int64, inboundRegio
 //
 // 用户没有套餐 / 套餐行不存在 / 没有任何勾选 → 返回「不受限范围」（裸机 + 默认组）。
 func LoadScope(ctx context.Context, db *sql.DB, userID uint64) (*Scope, error) {
-	var raw sql.NullString
+	var (
+		raw          sql.NullString
+		includeLocal sql.NullBool
+	)
 	err := db.QueryRowContext(ctx, `
-		SELECT p.plan_grants
+		SELECT p.plan_grants, p.include_local
 		FROM users u
 		JOIN plans p ON p.id = u.plan_id
-		WHERE u.id = ?`, userID).Scan(&raw)
+		WHERE u.id = ?`, userID).Scan(&raw, &includeLocal)
 	if err == sql.ErrNoRows {
 		return UnrestrictedScope(), nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("查询套餐组级范围失败: %w", err)
 	}
-	return ParseGrants(raw.String)
+	scope, perr := ParseGrants(raw.String)
+	if perr != nil {
+		return nil, perr
+	}
+	// 「本地节点」开关只管公共线路；严格组永远由勾选决定（见 Scope.IncludePublic）。
+	scope.IncludePublic = includeLocal.Valid && includeLocal.Bool
+	return scope, nil
 }
 
 // ParseGrants 解析 plans.plan_grants（JSON：{"regions":[],"nodes":[],"inbounds":[]}）。
@@ -219,49 +330,40 @@ func RegionStrict(ctx context.Context, db *sql.DB, regionID int64) (bool, error)
 
 // NodeVisibilityFilter 生成「这台服务器/它某个入站，对该用户是否可能可见」的 SQL 谓词。
 //
-// 约束：nodes 的表别名必须是 n。返回的谓词**永远非空**（人人至少能看裸机+默认组）。
+// 约束：nodes 的表别名必须是 n。返回的谓词**永远非空**。
 // 返回的 args 需由调用方按顺序并进自己的 args（先把谓词参数并进去再拼后续条件）。
 //
 // strictRegions 是「region id → 是否严格」（RegionStrictMap 的结果）。userID 用于默认组的
 // 「组内跟随」判定。
 //
-// 命中任一即保留该节点：
-//   - 显式 full（兼容旧数据）            n.dispatch_mode = 'full'
-//   - 裸机                               n.region_id IS NULL
-//   - 默认组（组内跟随 = 每人 1 台）       n.region_id IN (默认组) 且（本组还没绑过 → 全组可见；绑过 → 只可见绑定的那台）
-//   - 严格组勾整组                        n.region_id IN (勾选整组ids) — 整组全给，不均衡
-//   - 严格组勾整台                        n.id IN (勾选整台ids)
-//   - 勾了该台某入站（严格组单入站）       EXISTS(xray_inbounds xi WHERE xi.node_id=n.id AND xi.id IN (勾选入站ids))
+// 两条互斥路径（返工说明 2.1「隔离只发隔离」）：
 //
-// 「组内跟随」正是升级前 inherit 的按组版本：user_nodes 空表时所有人都看到默认组全部机器
-// （老数据行为不变）；一旦给某人绑了某台，他就只看到那台 —— 这就是「默认组每人 1 台」。
+//	套餐有任意严格勾选 → **只**这三个条件，裸机 / full / 默认组一律不进谓词：
+//	  · 勾整组      n.region_id IN (严格组ids)
+//	  · 勾整台      n.id IN (整台ids)
+//	  · 勾单入站    EXISTS(xi.id IN (入站ids))
+//	  · 2.2：该机器上挂着「被勾的严格组」的入站
+//	                 EXISTS(xi.region_id IN (被勾的严格组ids))
+//
+//	套餐无严格勾选 → 裸机 / full 全量 + 默认组组内跟随（每人 1 台）；严格组不发。
+//
+// 「组内跟随」：本组还没绑过 → 全组可见；绑过 → 只可见绑定的那台。
 func NodeVisibilityFilter(scope *Scope, strictRegions map[int64]bool, userID int64) (string, []any) {
-	clauses := []string{"n.dispatch_mode = 'full'", "n.region_id IS NULL"}
 	var args []any
+	clauses := make([]string, 0, 6)
 
-	defaultRegionIDs := make([]int64, 0, len(strictRegions))
-	for id, strict := range strictRegions {
-		if !strict {
-			defaultRegionIDs = append(defaultRegionIDs, id)
-		}
+	// ① 严格勾选（不受「本地节点」开关限制）
+	strictRegionIDs := make([]int64, 0, len(scope.StrictRegions))
+	for id := range scope.StrictRegions {
+		strictRegionIDs = append(strictRegionIDs, id)
 	}
-	if len(defaultRegionIDs) > 0 {
-		ph, a := idPlaceholders(defaultRegionIDs)
-		// 组内跟随：本组还没绑过 → 全组可见；绑过 → 只可见绑定的那台。
-		clauses = append(clauses, "(n.region_id IN "+ph+
-			" AND (NOT EXISTS (SELECT 1 FROM user_nodes un0 JOIN nodes n0 ON n0.id = un0.node_id WHERE un0.user_id = ? AND n0.region_id = n.region_id)"+
-			"      OR EXISTS (SELECT 1 FROM user_nodes un WHERE un.user_id = ? AND un.node_id = n.id)))")
-		args = append(args, a...)
-		args = append(args, userID, userID)
-	}
-
-	if len(scope.StrictRegions) > 0 {
-		ids := make([]int64, 0, len(scope.StrictRegions))
-		for id := range scope.StrictRegions {
-			ids = append(ids, id)
-		}
-		ph, a := idPlaceholders(ids)
+	if len(strictRegionIDs) > 0 {
+		ph, a := idPlaceholders(strictRegionIDs)
 		clauses = append(clauses, "n.region_id IN "+ph)
+		args = append(args, a...)
+		// 2.2：机器不在该组、但上面挂着该严格组的入站 → 节点也要放行（入站层再筛）
+		clauses = append(clauses, "EXISTS (SELECT 1 FROM xray_inbounds xi WHERE xi.node_id = n.id "+
+			"AND xi.enabled = 1 AND xi.region_id IN "+ph+")")
 		args = append(args, a...)
 	}
 	if len(scope.StrictNodes) > 0 {
@@ -283,6 +385,33 @@ func NodeVisibilityFilter(scope *Scope, strictRegions map[int64]bool, userID int
 		args = append(args, a...)
 	}
 
+	// ② 公共线路：只有「普通套餐 + 含本地节点」时才进谓词
+	//
+	// 隔离套餐（AnyGrants）绝不加公共线路；严格组的可见性**不受** include_local 影响。
+	if !scope.AnyGrants && scope.IncludePublic {
+		clauses = append(clauses, "n.dispatch_mode = 'full'", "n.region_id IS NULL")
+
+		defaultRegionIDs := make([]int64, 0, len(strictRegions))
+		for id, strict := range strictRegions {
+			if !strict {
+				defaultRegionIDs = append(defaultRegionIDs, id)
+			}
+		}
+		if len(defaultRegionIDs) > 0 {
+			ph, a := idPlaceholders(defaultRegionIDs)
+			// 组内跟随：本组还没绑过 → 全组可见；绑过 → 只可见绑定的那台。
+			clauses = append(clauses, "(n.region_id IN "+ph+
+				" AND (NOT EXISTS (SELECT 1 FROM user_nodes un0 JOIN nodes n0 ON n0.id = un0.node_id WHERE un0.user_id = ? AND n0.region_id = n.region_id)"+
+				"      OR EXISTS (SELECT 1 FROM user_nodes un WHERE un.user_id = ? AND un.node_id = n.id)))")
+			args = append(args, a...)
+			args = append(args, userID, userID)
+		}
+	}
+
+	if len(clauses) == 0 {
+		// 既不含公共线路、又没有任何严格勾选 → 什么都不该发（不能退化成全发）。
+		return "(1 = 0)", nil
+	}
 	return "(" + strings.Join(clauses, " OR ") + ")", args
 }
 
