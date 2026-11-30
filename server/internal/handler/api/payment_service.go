@@ -827,6 +827,14 @@ func (s *PaymentService) afterPaid(ctx context.Context, order *Order) error {
 //
 // period：expired_at = now + months 个月（Carbon addMonths，**月溢出**：1-31 + 1 月 = 3-03），
 // next_traffic_reset_at = now + 30 天；total：expired_at = null。
+// BuildPlanFields 供其它包（对外 API）复用同一套开通计算。
+//
+// 开通口径只有这一份：到期时间、流量限额、月重置时间都在这里算。
+// 外部包不要自己再写一遍，否则以后改规则一定漏。
+func BuildPlanFields(plan *PlanRow, now time.Time) PlanFields {
+	return planFieldsForUser(0, plan, now)
+}
+
 func planFieldsForUser(_ uint64, plan *PlanRow, now time.Time) PlanFields {
 	fields := PlanFields{
 		PlanID:             sql.NullInt64{Int64: int64(plan.ID), Valid: true},
