@@ -74,7 +74,7 @@ func TestClientTargetsLegacyUnrestricted(t *testing.T) {
 	for _, format := range []Format{FormatBase64, FormatClash, FormatSingbox} {
 		t.Run(string(format), func(t *testing.T) {
 			skipped := newSkipStats()
-			uris, err := xraySubscriptionURIs(node, user, nil, context.Background(), repo, ClientForFormat(format), skipped)
+			uris, err := xraySubscriptionURIs(node, user, nil, nil, nil, context.Background(), repo, ClientForFormat(format), skipped)
 			if err != nil {
 				t.Fatalf("取链接失败: %v", err)
 			}
@@ -106,7 +106,7 @@ func TestClientTargetsFilter(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(string(tc.format), func(t *testing.T) {
 			skipped := newSkipStats()
-			uris, err := xraySubscriptionURIs(node, user, nil, context.Background(), repo, ClientForFormat(tc.format), skipped)
+			uris, err := xraySubscriptionURIs(node, user, nil, nil, nil, context.Background(), repo, ClientForFormat(tc.format), skipped)
 			if err != nil {
 				t.Fatalf("取链接失败: %v", err)
 			}
@@ -132,7 +132,7 @@ func TestHysteria2NeverDroppedByTargets(t *testing.T) {
 	for _, format := range []Format{FormatBase64, FormatClash, FormatSingbox} {
 		t.Run(string(format), func(t *testing.T) {
 			skipped := newSkipStats()
-			uris, err := xraySubscriptionURIs(node, user, nil, context.Background(), repo, ClientForFormat(format), skipped)
+			uris, err := xraySubscriptionURIs(node, user, nil, nil, nil, context.Background(), repo, ClientForFormat(format), skipped)
 			if err != nil {
 				t.Fatalf("取链接失败: %v", err)
 			}
@@ -163,7 +163,7 @@ func TestClientTargetsMixed(t *testing.T) {
 	for format, n := range want {
 		t.Run(string(format), func(t *testing.T) {
 			skipped := newSkipStats()
-			uris, err := xraySubscriptionURIs(node, user, nil, context.Background(), repo, ClientForFormat(format), skipped)
+			uris, err := xraySubscriptionURIs(node, user, nil, nil, nil, context.Background(), repo, ClientForFormat(format), skipped)
 			if err != nil {
 				t.Fatalf("取链接失败: %v", err)
 			}
@@ -182,11 +182,11 @@ func TestClientTargetsAllEqualsUnrestricted(t *testing.T) {
 	none := newInboundRepo(vlessInbound(1))
 
 	for _, format := range []Format{FormatBase64, FormatClash, FormatSingbox} {
-		a, err := xraySubscriptionURIs(node, user, nil, context.Background(), all, ClientForFormat(format), newSkipStats())
+		a, err := xraySubscriptionURIs(node, user, nil, nil, nil, context.Background(), all, ClientForFormat(format), newSkipStats())
 		if err != nil {
 			t.Fatalf("全选：取链接失败: %v", err)
 		}
-		b, err := xraySubscriptionURIs(node, user, nil, context.Background(), none, ClientForFormat(format), newSkipStats())
+		b, err := xraySubscriptionURIs(node, user, nil, nil, nil, context.Background(), none, ClientForFormat(format), newSkipStats())
 		if err != nil {
 			t.Fatalf("空目标：取链接失败: %v", err)
 		}

@@ -28,6 +28,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"controlhub-server/internal/groupdispatch"
+
 	_ "github.com/go-sql-driver/mysql"
 )
 
@@ -64,6 +66,9 @@ func (f *fakeRepo) UserByToken(_ context.Context, token string) (*User, error) {
 func (f *fakeRepo) PlanByID(context.Context, int64) (*Plan, error) { return nil, nil }
 func (f *fakeRepo) SubscribableNodes(context.Context, string, uint64) ([]Node, error) {
 	return nil, nil
+}
+func (f *fakeRepo) GroupDispatchContext(context.Context, uint64) (*groupdispatch.Scope, map[int64]bool, error) {
+	return groupdispatch.UnrestrictedScope(), map[int64]bool{}, nil
 }
 func (f *fakeRepo) NodeInboundIDs(context.Context, int64, string) ([]int64, error) {
 	return nil, nil

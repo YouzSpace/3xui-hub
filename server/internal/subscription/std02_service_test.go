@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"controlhub-server/internal/clientmatrix"
+	"controlhub-server/internal/groupdispatch"
 )
 
 // std02Repo 是「一台 3x-ui 节点 + 一台 xray 节点」的完整内存仓储。
@@ -116,6 +117,10 @@ func (r *std02Repo) SubscribableNodes(_ context.Context, protocol string, _ uint
 		out = append(out, n)
 	}
 	return out, nil
+}
+
+func (r *std02Repo) GroupDispatchContext(context.Context, uint64) (*groupdispatch.Scope, map[int64]bool, error) {
+	return groupdispatch.UnrestrictedScope(), map[int64]bool{}, nil
 }
 
 func (r *std02Repo) NodeInboundIDs(_ context.Context, nodeID int64, _ string) ([]int64, error) {
@@ -693,7 +698,7 @@ func TestStd02SubConcurrencyChunking(t *testing.T) {
 	results := svc.fetchBatchConcurrently(context.Background(), []nodeEntry{
 		{node: repo.nodes[0], inboundIDs: []int64{1}},
 		{node: Node{ID: 99, Name: "bad", Enabled: true, Status: "online"}}, // 面板没有链接
-	}, user, nil, "ch_user_7", &siteConfigReader{values: repo.configs}, &renderStats{}, clientmatrix.Xray, newSkipStats())
+	}, user, nil, nil, nil, "ch_user_7", &siteConfigReader{values: repo.configs}, &renderStats{}, clientmatrix.Xray, newSkipStats())
 	if len(results) != 2 {
 		t.Fatalf("结果数量 = %d，期望 2", len(results))
 	}
