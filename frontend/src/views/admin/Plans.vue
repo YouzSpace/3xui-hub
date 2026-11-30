@@ -40,7 +40,10 @@ const form = ref({
   total_traffic_gb: 0,
   include_local: true,
   third_ids: [],
-  region_ids: [],})
+  region_ids: [],
+  // 组级下发：严格组 / 该组内单台服务器的勾选（后端 plans.plan_grants）
+  grants: { regions: [], nodes: [] },
+})
 const GB = 1024 * 1024 * 1024
 const typeOptions = [
   { label: '周期套餐', value: 'period' },
@@ -101,6 +104,43 @@ const loadRegions = async () => {
 
 const regionName = (id) => regions.value.find((r) => r.id === id)?.name || ''
 
+// ===== 组级下发：严格组勾选（plans.plan_grants）=====
+// 只有「严格组」需要套餐勾选才下发；默认组自动对所有人可用，不用在这里勾。
+// 勾整组 = 该组全部机器都下发；只想给其中某几台就展开该组勾单台。
+const strictRegions = computed(() => regions.value.filter((r) => !!r.strict))
+// 严格组的节点列表（按地区 id 缓存），展开时懒加载。
+const strictRegionNodes = ref({})
+const toggleGrantsRegion = async (id) => {
+  const arr = form.value.grants.regions
+  const i = arr.indexOf(id)
+  if (i >= 0) {
+    arr.splice(i, 1)
+    // 取消整组时，连带清掉该组的单台勾选（否则会出现「没勾组却勾了组里的机器」的迷惑状态）
+    const ids = new Set((strictRegionNodes.value[id] ?? []).map((n) => n.id))
+    form.value.grants.nodes = form.value.grants.nodes.filter((nid) => !ids.has(nid))
+    return
+  }
+  arr.push(id)
+  await loadStrictRegionNodes(id)
+}
+const loadStrictRegionNodes = async (id) => {
+  if (strictRegionNodes.value[id]) return
+  try {
+    const data = await adminApi.listRegionNodes(id)
+    strictRegionNodes.value = { ...strictRegionNodes.value, [id]: data?.nodes ?? [] }
+  } catch {
+    strictRegionNodes.value = { ...strictRegionNodes.value, [id]: [] }
+  }
+}
+const grantsRegionChecked = (id) => form.value.grants.regions.includes(id)
+const grantsNodeChecked = (id) => form.value.grants.nodes.includes(id)
+const toggleGrantsNode = (id) => {
+  const arr = form.value.grants.nodes
+  const i = arr.indexOf(id)
+  if (i >= 0) arr.splice(i, 1)
+  else arr.push(id)
+}
+
 // 列表列口径：不勾 = 全部；超过 3 个只列前 3 个再补「+N」
 const regionLabel = (p) => {
   const ids = p?.region_ids ?? []
@@ -128,6 +168,7 @@ const openCreate = () => {
     include_local: true,
     third_ids: [],
     region_ids: [],
+    grants: { regions: [], nodes: [] },
   }
   loadThirdSubs()
   loadRegions()
@@ -147,7 +188,12 @@ const openEdit = (p) => {
     total_traffic_gb: p.total_traffic ? Math.round((p.total_traffic / GB) * 100) / 100 : 0,
     include_local: p.include_local !== false,
     third_ids: [...(p.third_party_sub_ids ?? [])],
-    region_ids: [...(p.region_ids ?? [])],  }
+    region_ids: [...(p.region_ids ?? [])],
+    grants: {
+      regions: [...(p.plan_grants?.regions ?? [])],
+      nodes: [...(p.plan_grants?.nodes ?? [])],
+    },
+  }
   loadThirdSubs()
   loadRegions()
   modalOpen.value = true
@@ -165,7 +211,13 @@ const save = async () => {
       third_party_sub_ids: [...form.value.third_ids],
       // 不勾地区 = 不限地区，显式传 null（后端按 null 处理「全部地区」，
       // 传 [] 在后端会变成「一个地区都不许用」的空集合语义）
-      region_ids: form.value.region_ids.length ? [...form.value.region_ids] : null,    }
+      region_ids: form.value.region_ids.length ? [...form.value.region_ids] : null,
+      // 组级下发：严格组 / 单台勾选。都不勾传 null（= 只拿裸机 + 默认组）。
+      plan_grants:
+        form.value.grants.regions.length || form.value.grants.nodes.length
+          ? { regions: [...form.value.grants.regions], nodes: [...form.value.grants.nodes] }
+          : null,
+    }
     if (form.value.type === 'period') {
       payload.months = Number(form.value.months)
       payload.monthly_traffic = Math.round(Number(form.value.monthly_traffic_gb) * GB)
@@ -394,7 +446,54 @@ onActivated(load)
             <router-link to="/admin/regions" class="pl-link">「地区」页</router-link>
             建一个（不建也不影响：套餐默认对所有地区可用）。
           </p>
-        </div>      </div>
+        </div>
+
+        <!-- 组级下发：严格组（隔离组）要在这里勾了才下发；默认组自动可用，不用勾 -->
+        <div class="pl-regions" data-test="plan-grants">
+          <span class="pl-nodes-title">隔离组（严格组）</span>
+          <p class="pl-sub-label">
+            不勾选 = 这些组不下发。勾整组 = 该组全部机器都给；只想给其中某几台就展开勾单台。
+          </p>
+          <template v-if="strictRegions.length">
+            <div v-for="r in strictRegions" :key="r.id" class="pl-region-list">
+              <label class="pl-nodes-row">
+                <input
+                  type="checkbox"
+                  :checked="grantsRegionChecked(r.id)"
+                  :data-test="`grant-region-${r.id}`"
+                  @change="toggleGrantsRegion(r.id)"
+                />
+                <span>{{ r.name }}（整组）</span>
+              </label>
+              <div v-if="grantsRegionChecked(r.id)" class="pl-grant-nodes">
+                <label
+                  v-for="n in strictRegionNodes[r.id] ?? []"
+                  :key="n.id"
+                  class="pl-nodes-row pl-grant-node"
+                >
+                  <input
+                    type="checkbox"
+                    :checked="grantsNodeChecked(n.id)"
+                    :data-test="`grant-node-${n.id}`"
+                    @change="toggleGrantsNode(n.id)"
+                  />
+                  <span>{{ n.name }}<span class="pl-hint">（单台）</span></span>
+                </label>
+                <p v-if="(strictRegionNodes[r.id] ?? []).length === 0" class="pl-hint">
+                  该组还没有服务器，去
+                  <router-link to="/admin/regions" class="pl-link">「地区」页</router-link>
+                  加机器。
+                </p>
+              </div>
+            </div>
+          </template>
+          <p v-else class="pl-hint">
+            还没有严格组。去
+            <router-link to="/admin/regions" class="pl-link">「地区」页</router-link>
+            给某个地区打开「严格」开关，它就会出现在这里。
+          </p>
+        </div>
+      </div>
       <template #footer>
         <Button variant="secondary" size="sm" @click="modalOpen = false">取消</Button>
         <Button variant="primary" size="sm" :disabled="saving" :success="saved" @click="save">{{ saving ? '保存中...' : '保存' }}</Button>
