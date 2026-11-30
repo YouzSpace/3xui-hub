@@ -129,8 +129,9 @@ type RegionStore interface {
 	NodeBinding(ctx context.Context, nodeID uint64) (regionID *uint64, capacity *int64, err error)
 	NodeSetRegion(ctx context.Context, nodeID uint64, regionID *uint64) error
 	NodeSetCapacity(ctx context.Context, nodeID uint64, capacity *int64) error
-	// NodeSetDispatchMode 设置节点的分发模式（inherit / group / full）。
-	NodeSetDispatchMode(ctx context.Context, nodeID uint64, mode string) error
-	// RegionSetStrict 设置分组严格模式（true = 只输出组内的机器）。
+	// 注：组级下发模型下**没有**「设置节点分发模式」——下发方式由组决定
+	// （裸机全量 / 默认组组内跟随 / 严格组按套餐勾选），节点不再单独选模式。
+	// 旧 nodes.dispatch_mode 列仅作只读兼容（显式 full 仍按全量处理）。
+	// RegionSetStrict 设置分组严格模式（true = 隔离组：默认不下发，要套餐勾选才给）。
 	RegionSetStrict(ctx context.Context, id uint64, strict bool) error
 }

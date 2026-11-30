@@ -78,13 +78,11 @@ export const adminApi = {
   //            by_node: [{node_id, count}], skipped: [{region_id, region_name, reason, count}] }
   //   remaining > 0 说明还有存量用户没轮到，前端按批继续调用直到 0。
   backfillRegions: (data) => client.post('/admin-api/regions/backfill', data),
-  // 节点归属（region_id 传 null = 移出地区，回到全量下发）/ 容量上限（null = 不限）
+  // 节点归属（region_id 传 null = 移出地区 = 裸机全量下发）/ 容量上限（null = 不限）。
+  // 组级下发模型下节点不再单独选分发模式：下发方式由「组」决定（默认组组内跟随 / 严格组按套餐勾选）。
   setNodeRegion: (id, regionId) => client.put(`/admin-api/nodes/${id}/region`, { region_id: regionId }),
   setNodeCapacity: (id, capacity) => client.put(`/admin-api/nodes/${id}/capacity`, { capacity }),
-  // 分发模式（nodes.dispatch_mode）：inherit 跟随 = 老机器行为 / group 只发组内 / full 全量。
-  // 字段名固定 dispatch_mode，取值只能是这三个字符串。
-  setNodeDispatchMode: (id, mode) => client.post(`/admin-api/nodes/${id}/dispatch-mode`, { dispatch_mode: mode }),
-  // 分组严格模式（regions.strict）：开 = 只输出该组机器 + 全量机器，未归组的机器不再漏入。
+  // 分组严格模式（regions.strict）：开 = 该组变成「隔离组」，默认不下发、要套餐勾选才给。
   setRegionStrict: (id, strict) => client.post(`/admin-api/regions/${id}/strict`, { strict: !!strict }),
   // 单节点容量推荐（按最近 7 天内存样本反推）：
   //   data = { NodeID, Suggest, PerUserKB, Basis, Confidence: high|medium|low, Samples, Reason }

@@ -67,7 +67,6 @@ beforeEach(() => {
   adminApi.deleteRegion = vi.fn(() => Promise.resolve({}))
   adminApi.balanceRegion = vi.fn(() => Promise.resolve({ moved: 0 }))
   // 分组分发模式 / 严格模式：默认成功（各用例按需覆盖断言）
-  adminApi.setNodeDispatchMode = vi.fn(() => Promise.resolve({}))
   adminApi.setRegionStrict = vi.fn(() => Promise.resolve({}))
   // 地区功能-22：默认无告警；推荐只给 hk-1（high）/ hk-2（low），其余拿不到
   adminApi.regionsAlerts = vi.fn(() => Promise.resolve({ alerts: [], counts: { warn: 0, critical: 0 } }))
@@ -198,9 +197,7 @@ describe('Regions.vue — 地区内节点改归属 / 移出', () => {
     expect(wrapper.vm.regionOptions[0].label).toContain('不设置')
     expect(wrapper.vm.regionOptions.map((o) => o.label)).toContain('香港')
 
-    // 选「全量」= 移出地区（region_id=null）
-    wrapper.vm.assignMode = 'full'
-    wrapper.vm.onModeChange()
+    // 归属选「不设置」= 移出地区（region_id=null → 裸机全量下发）
     wrapper.vm.assignRegionId = null
     await wrapper.vm.saveAssign()
     await flushPromises()
@@ -213,7 +210,6 @@ describe('Regions.vue — 地区内节点改归属 / 移出', () => {
   it('在地区内也能改容量（以前进了地区就改不了）', async () => {
     adminApi.setNodeRegion = vi.fn(() => Promise.resolve({}))
     adminApi.setNodeCapacity = vi.fn(() => Promise.resolve({}))
-    adminApi.setNodeDispatchMode = vi.fn(() => Promise.resolve({}))
     const wrapper = await mountPage()
     // 单元级调用 openAssign（不经点击）：节点行铺满内表，但这里只关心容量提交
     wrapper.vm.openAssign(NODES.find((n) => n.id === 11))
@@ -227,107 +223,59 @@ describe('Regions.vue — 地区内节点改归属 / 移出', () => {
 })
 
 /**
- * 分组分发模式：
- *  - 弹窗三选（跟随 / 只发组内 / 全量），保存时把 mode 逐字提交给 setNodeDispatchMode；
- *  - 选「全量」清空并禁用地区下拉，选「跟随」禁用但保留原归属；
- *  - 列表「分发」列显示当前模式，缺省当「跟随」；
- *  - 打开弹窗不再被「当前展开的地区」兜底污染归属（线上 bug：未归属节点被误划进展开的地区）。
+ * 组级下发模型（feat/group-level-dispatch）：
+ *  - 节点弹窗**只有**「所属地区 + 容量」两项，不再有分发模式选择（下发方式由组决定，
+ *    见 issue #163：改地区顺手把节点切成 group、零绑定渲染 0 客户端致整节点用户全断）；
+ *  - 保存时直接把选中的 region_id（null = 移出地区 = 裸机全量）提交给 setNodeRegion；
+ *  - 列表不再有「分发」列；
+ *  - 打开弹窗不被「当前展开的地区」兜底污染归属（线上 bug：未归属节点被误划进展开的地区）。
  */
-describe('Regions.vue — 分发模式', () => {
-  const nodeRowOf = (wrapper, name) =>
-    wrapper.findAll('table.rg-table--inner tbody tr').find((tr) => tr.findAll('td')[0]?.text() === name)
-
-  it('弹窗默认「跟随」，保存时提交 setNodeDispatchMode(inherit)', async () => {
-    adminApi.setNodeRegion = vi.fn(() => Promise.resolve({}))
-    adminApi.setNodeCapacity = vi.fn(() => Promise.resolve({}))
-    adminApi.setNodeDispatchMode = vi.fn(() => Promise.resolve({}))
+describe('Regions.vue — 组级下发（节点不再选模式）', () => {
+  it('弹窗里没有分发模式选择器', async () => {
     const wrapper = await mountPage()
-
     wrapper.vm.openAssign(NODES.find((n) => n.id === 14))
     await flushPromises()
-    expect(wrapper.vm.assignMode).toBe('inherit')
-
-    await wrapper.vm.saveAssign()
-    await flushPromises()
-    expect(adminApi.setNodeDispatchMode).toHaveBeenCalledWith(14, 'inherit')
+    expect(wrapper.find('[data-test="dispatch-select"]').exists()).toBe(false)
+    expect(wrapper.vm.assignMode).toBeUndefined()
   })
 
-  it('选「只发组内」必须带地区，提交 group 和选中的 region_id', async () => {
+  it('保存时只提交归属与容量，不再提交分发模式', async () => {
     adminApi.setNodeRegion = vi.fn(() => Promise.resolve({}))
     adminApi.setNodeCapacity = vi.fn(() => Promise.resolve({}))
-    adminApi.setNodeDispatchMode = vi.fn(() => Promise.resolve({}))
     const wrapper = await mountPage()
 
-    // free-1 未归属：直接选 group 不选地区会被拦下，不写库
     wrapper.vm.openAssign(NODES.find((n) => n.id === 14))
     await flushPromises()
-    wrapper.vm.assignMode = 'group'
-    wrapper.vm.onModeChange()
-    wrapper.vm.assignRegionId = null
-    await wrapper.vm.saveAssign()
-    await flushPromises()
-    expect(adminApi.setNodeDispatchMode).not.toHaveBeenCalled()
-    expect(toast.error).toHaveBeenCalledWith('「只发组内」需要选择地区')
-
     wrapper.vm.assignRegionId = 2
     await wrapper.vm.saveAssign()
     await flushPromises()
+
     expect(adminApi.setNodeRegion).toHaveBeenCalledWith(14, 2)
-    expect(adminApi.setNodeDispatchMode).toHaveBeenCalledWith(14, 'group')
+    expect(adminApi.setNodeDispatchMode).toBeUndefined()
   })
 
-  it('选「全量」时地区下拉清空（提交 null），选「跟随」恢复原归属', async () => {
+  it('归属留空 = 移出地区（裸机全量下发），提交 null', async () => {
     adminApi.setNodeRegion = vi.fn(() => Promise.resolve({}))
     adminApi.setNodeCapacity = vi.fn(() => Promise.resolve({}))
-    adminApi.setNodeDispatchMode = vi.fn(() => Promise.resolve({}))
     const wrapper = await mountPage()
 
-    // hk-1 本来在地区 1
+    // hk-1 本来在地区 1，清空归属即移出 → 裸机全量
     wrapper.vm.openAssign(NODES.find((n) => n.id === 11))
     await flushPromises()
     expect(wrapper.vm.assignRegionId).toBe(1)
-
-    wrapper.vm.assignMode = 'full'
-    wrapper.vm.onModeChange()
-    expect(wrapper.vm.assignRegionId).toBe(null)
-    expect(wrapper.vm.regionSelectDisabled).toBe(true)
-
+    wrapper.vm.assignRegionId = null
     await wrapper.vm.saveAssign()
     await flushPromises()
+
     expect(adminApi.setNodeRegion).toHaveBeenCalledWith(11, null)
-    expect(adminApi.setNodeDispatchMode).toHaveBeenCalledWith(11, 'full')
-
-    // 跟随：禁用地拉但保留原归属（不把节点移出去），mode 提交 inherit
-    wrapper.vm.openAssign(NODES.find((n) => n.id === 11))
-    await flushPromises()
-    wrapper.vm.assignMode = 'inherit'
-    wrapper.vm.onModeChange()
-    expect(wrapper.vm.assignRegionId).toBe(1)
-    expect(wrapper.vm.regionSelectDisabled).toBe(true)
-    await wrapper.vm.saveAssign()
-    await flushPromises()
-    expect(adminApi.setNodeRegion).toHaveBeenLastCalledWith(11, 1)
-    expect(adminApi.setNodeDispatchMode).toHaveBeenLastCalledWith(11, 'inherit')
   })
 
-  it('列表「分发」列显示当前模式，缺省当「跟随」', async () => {
-    const nodes = NODES.map((n) => ({
-      ...n,
-      dispatch_mode: n.id === 11 ? 'group' : n.id === 13 ? 'full' : undefined,
-    }))
-    adminApi.listNodes = vi.fn(() => Promise.resolve(nodes))
-    adminApi.listRegionNodes = vi.fn((id) => Promise.resolve(nodes.filter((n) => n.region_id === id)))
+  it('列表不再有「分发」列', async () => {
     const wrapper = await mountPage()
-
     await regionRow(wrapper, '香港').trigger('click')
     await flushPromises()
-    // hk-1 group → 组内；hk-2 未设 → 跟随
-    expect(nodeRowOf(wrapper, 'hk-1').findAll('td').map((td) => td.text())).toContain('组内')
-    expect(nodeRowOf(wrapper, 'hk-2').findAll('td').map((td) => td.text())).toContain('跟随')
-
-    // 未归属块里 free-1 未设 → 跟随
-    const freeRow = wrapper.findAll('tbody tr').find((tr) => tr.text().includes('free-1'))
-    expect(freeRow.findAll('td').map((td) => td.text())).toContain('跟随')
+    const headers = wrapper.findAll('table.rg-table--inner thead th').map((th) => th.text())
+    expect(headers).not.toContain('分发')
   })
 
   it('展开某地区后点「未归属节点」的设置按钮，不被兜底成那个地区（bug 回归）', async () => {

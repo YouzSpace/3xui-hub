@@ -378,16 +378,7 @@ func (s *regionSQLStore) NodeSetCapacity(ctx context.Context, nodeID uint64, cap
 	return s.execNodeUpdate(ctx, "UPDATE nodes SET capacity = ? WHERE id = ?", nodeValue(capacity), nodeID)
 }
 
-// NodeSetDispatchMode 设置节点的分发模式（inherit / group / full）。
-//
-// 与 NodeSetRegion 分开：region 决定「归哪一组」，dispatch_mode 决定「发给谁」。
-// 两者分开的收益是「移出分组」不再是 region_id 置空的副作用，而是显式记录，
-// 老机器（region_id 全空）不会被误判成全量。
-func (s *regionSQLStore) NodeSetDispatchMode(ctx context.Context, nodeID uint64, mode string) error {
-	return s.execNodeUpdate(ctx, "UPDATE nodes SET dispatch_mode = ? WHERE id = ?", mode, nodeID)
-}
-
-// RegionSetStrict 设置分组严格模式（true = 只输出组内的机器）。
+// RegionSetStrict 设置分组严格模式（true = 隔离组：默认不下发，要套餐勾选才给）。
 //
 // 不能复用 execNodeUpdate：那个函数在 0 行时查的是 nodes 表，这里要查 regions。
 func (s *regionSQLStore) RegionSetStrict(ctx context.Context, id uint64, strict bool) error {
