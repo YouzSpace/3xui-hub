@@ -345,7 +345,6 @@ const resetFilters = () => {
   serverFilter.value = firstNodeId.value ?? 'all'
   regionFilter.value = 'all'
   protocolFilter.value = 'all'
-  relayFilter.value = 'all'
   statusFilter.value = 'all'
 }
 
