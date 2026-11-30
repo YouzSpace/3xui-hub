@@ -106,6 +106,10 @@ func main() {
 		logf("xray 启动失败（看护循环会持续重试）: %v", err)
 	}
 
+	// 4) 端口跳跃启动对账：期望状态存在而运行态/持久化不满足时自动补
+	//（异步，不阻塞主流程；S1 2026-11-30 事故的自愈兜底）
+	runStartupReconcile(p)
+
 	logf("进入常驻循环：ws / report / config / execute / supervise")
 
 	configCh := make(chan struct{}, 1)
@@ -154,6 +158,9 @@ func wsMainLoop(p Paths, st *State, reg *RegisterInfo, wsState *atomic.Pointer[w
 		backoff = time.Second
 		wsState.Store(&wsRuntime{client: client})
 		logf("WS 已连接：%s", reg.Ws.URL)
+		// 断线期间规则可能被动过（运维 flush / 服务被 disable）：重连后对账一次，
+		// 不满足就补（异步；防抖在 reconcileGate 内部，重复重连不会重复跑）。
+		runReconnectReconcile(p)
 
 		err = client.readLoop(func(event string, data json.RawMessage) {
 			switch event {
@@ -173,6 +180,7 @@ func wsMainLoop(p Paths, st *State, reg *RegisterInfo, wsState *atomic.Pointer[w
 
 		wsState.Store(nil)
 		client.Close()
+		markReconDown()
 		logf("WS 断开：%v，1s 后重连", err)
 		time.Sleep(time.Second)
 	}
