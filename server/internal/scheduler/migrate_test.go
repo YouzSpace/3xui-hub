@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"encoding/json"
 	"database/sql"
 	"errors"
 	"strings"
@@ -201,4 +202,115 @@ func TestMigrateValidatesNodes(t *testing.T) {
 	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes WHERE node_id = 901"); n != 3 {
 		t.Fatalf("校验失败时不该写库，901 应有 3 条，实际 %d", n)
 	}
+}
+
+// 迁移同组校验（返工说明 3.2）：源 / 目标必须在同一个组，跨组直接拒绝。
+//
+// 跨组迁移会让用户的绑定留在旧组、机器在新组，订阅里那台机器直接消失且没有任何提示。
+func TestMigrateRejectsCrossGroup(t *testing.T) {
+	s, db := newTestScheduler(t, nil)
+
+	addRegion(t, db, 71, "香港", 1)
+	addRegion(t, db, 72, "日本", 2)
+	addNode(t, db, 701, 71, -1, true, "online")
+	addNode(t, db, 702, 72, -1, true, "online")
+	addUsers(t, db, 1, 3, "2020-01-01 00:00:00")
+	bindUsers(t, db, 701, 1, 3)
+
+	_, err := s.Migrate(context.Background(), 701, 702, 0)
+	if err == nil {
+		t.Fatal("跨组迁移必须被拒绝")
+	}
+	if !strings.Contains(err.Error(), "不在同一分组") {
+		t.Fatalf("错误文案应说明「不在同一分组」，实际：%v", err)
+	}
+	// 不写库：绑定仍在源节点。
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes WHERE node_id = 701"); n != 3 {
+		t.Fatalf("被拒绝的迁移不能改动绑定，源节点应仍为 3 条，实际 %d", n)
+	}
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes WHERE node_id = 702"); n != 0 {
+		t.Fatalf("被拒绝的迁移不能写目标绑定，实际 %d", n)
+	}
+}
+
+// 同组的两台裸机（region_id 都是 NULL）也要放行（都 NULL 算同组）。
+func TestMigrateAllowsSameNullRegion(t *testing.T) {
+	s, db := newTestScheduler(t, nil)
+
+	addNode(t, db, 711, 0, -1, true, "online") // region_id = NULL
+	addNode(t, db, 712, 0, -1, true, "online")
+	addUsers(t, db, 1, 2, "2020-01-01 00:00:00")
+	bindUsers(t, db, 711, 1, 2)
+
+	moved, err := s.Migrate(context.Background(), 711, 712, 0)
+	if err != nil {
+		t.Fatalf("同组（都是裸机）迁移不应被拒绝: %v", err)
+	}
+	if moved != 2 {
+		t.Fatalf("应迁 2 人，实际 %d", moved)
+	}
+}
+
+// 迁移后 bump（返工说明 3.4）：源 / 目标两台机器的 config_version 都要 +1，
+// 否则要等 5 分钟对账才生效，期间「旧机该删没删、新机该加没加」。
+func TestMigrateBumpsBothConfigVersions(t *testing.T) {
+	s, db := newTestScheduler(t, nil)
+
+	addRegion(t, db, 71, "香港", 1)
+	addNode(t, db, 701, 71, -1, true, "online")
+	addNode(t, db, 702, 71, -1, true, "online")
+	addUsers(t, db, 1, 3, "2020-01-01 00:00:00")
+	bindUsers(t, db, 701, 1, 3)
+
+	// 两台都先带上 config_version=5。
+	seedDriverConfig(t, db, 701, `{"config_version":5}`)
+	seedDriverConfig(t, db, 702, `{"config_version":5}`)
+
+	if _, err := s.Migrate(context.Background(), 701, 702, 0); err != nil {
+		t.Fatalf("迁移失败: %v", err)
+	}
+
+	for _, nodeID := range []int64{701, 702} {
+		if got := driverConfigVersion(t, db, nodeID); got != 6 {
+			t.Fatalf("节点 %d 的 config_version 应为 6（5+1），实际 %d", nodeID, got)
+		}
+	}
+
+	// 没迁人（源节点为空）时不该空 bump。
+	addNode(t, db, 703, 71, -1, true, "online")
+	addNode(t, db, 704, 71, -1, true, "online")
+	seedDriverConfig(t, db, 703, `{"config_version":9}`)
+	seedDriverConfig(t, db, 704, `{"config_version":9}`)
+	if _, err := s.Migrate(context.Background(), 703, 704, 0); err != nil {
+		t.Fatalf("空迁移失败: %v", err)
+	}
+	if got := driverConfigVersion(t, db, 703); got != 9 {
+		t.Fatalf("没迁人时不应 bump，节点 703 版本应仍为 9，实际 %d", got)
+	}
+}
+
+// seedDriverConfig 直接写 nodes.driver_config（测试里造历史 config_version 用）。
+func seedDriverConfig(t *testing.T, db *sql.DB, nodeID int64, raw string) {
+	t.Helper()
+	mustExec(t, db, "UPDATE nodes SET driver_config = ? WHERE id = ?", raw, nodeID)
+}
+
+// driverConfigVersion 读 nodes.driver_config.config_version。
+func driverConfigVersion(t *testing.T, db *sql.DB, nodeID int64) int64 {
+	t.Helper()
+	var raw sql.NullString
+	if err := db.QueryRow("SELECT driver_config FROM nodes WHERE id = ?", nodeID).Scan(&raw); err != nil {
+		t.Fatalf("读节点 %d driver_config 失败: %v", nodeID, err)
+	}
+	if !raw.Valid || raw.String == "" {
+		return 0
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(raw.String), &cfg); err != nil {
+		t.Fatalf("解析节点 %d driver_config 失败: %v（%s）", nodeID, err, raw.String)
+	}
+	if v, ok := cfg["config_version"].(float64); ok {
+		return int64(v)
+	}
+	return 0
 }

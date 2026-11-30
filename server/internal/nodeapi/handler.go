@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -282,6 +283,11 @@ func (h *Handler) Register(c *gin.Context) {
 //
 // ETag 是 render() 结果的 sha1；指纹（fingerprint）覆盖 render 的全部数据源，
 // 指纹相同 ⇒ 内容必然相同 ⇒ 直接 304。
+// logf 是 nodeapi 的日志出口（走标准库 log，便于 journalctl 过滤）。
+func logf(format string, args ...any) {
+	log.Printf(format, args...)
+}
+
 func (h *Handler) Config(c *gin.Context) {
 	node, ok := nodeFrom(c)
 	if !ok {
@@ -331,9 +337,24 @@ func (h *Handler) Config(c *gin.Context) {
 			apiError(c, 500, "internal error")
 			return
 		}
+		// 断崖保护（返工说明 3.1）：这次要发 0 个客户端、而上次下发过 >0 →
+		// 拒绝下发（节点继续跑旧配置），并告警。防止「意图算错」把整节点用户踢下线。
+		injected := countInjectedClients(data)
+		if prev, perr := h.Repo.renderClientsOf(ctx, node.ID); perr == nil {
+			if shouldBlockCliff(prev, injected) {
+				logf("断崖保护：节点 %d（%s）本次渲染 0 个客户端，上次 %d 个 —— 疑似下发意图异常，已拒绝下发（节点继续使用旧配置）",
+					node.ID, node.Host, prev)
+				apiError(c, 500, "配置渲染为 0 个客户端（上次下发过 "+strconv.Itoa(prev)+" 个），疑似下发意图异常，已拒绝下发；请检查套餐勾选与分组配置")
+				return
+			}
+		}
 		if rendered, err = RenderJSON(data, h.AppKey); err != nil {
 			apiError(c, 500, "internal error")
 			return
+		}
+		// 渲染成功、确实要下发 → 记录本次客户端数（供下次断崖判定）。
+		if perr := h.Repo.setRenderClients(ctx, node.ID, injected); perr != nil {
+			logf("记录节点 %d 下发客户端数失败: %v", node.ID, perr)
 		}
 	}
 
