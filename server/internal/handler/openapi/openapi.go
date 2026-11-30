@@ -33,7 +33,7 @@ func (p *openPlatform) Description() string {
 // RegisterRoutes 挂载通用 API。
 func (p *openPlatform) RegisterRoutes(r gin.IRouter, svc *Service) {
 	g := r.Group("/api/open/v1")
-	g.Use(svc.BearerAuth())
+	g.Use(svc.BearerAuth(p.Key()))
 
 	g.GET("/products", func(c *gin.Context) { p.listProducts(c, svc) })
 	g.GET("/products/:id", func(c *gin.Context) { p.getProduct(c, svc) })

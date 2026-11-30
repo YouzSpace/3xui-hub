@@ -34,7 +34,7 @@ func (p *dujiaoPlatform) Description() string {
 // RegisterRoutes 挂载独角兽协议端点。
 func (p *dujiaoPlatform) RegisterRoutes(r gin.IRouter, svc *Service) {
 	g := r.Group("/api/v1/upstream")
-	g.Use(svc.HMACAuth())
+	g.Use(svc.HMACAuth(p.Key()))
 
 	g.POST("/ping", func(c *gin.Context) { p.ping(c, svc) })
 	g.GET("/categories", func(c *gin.Context) { p.categories(c, svc) })
@@ -235,6 +235,9 @@ func (p *dujiaoPlatform) writeOrderError(c *gin.Context, err error) {
 		code, msg, status = "product_unavailable", "该商品未授权", 403
 	case errors.Is(err, ErrPlanNotFound):
 		code, msg, status = "product_unavailable", "商品不存在或已下架", 404
+	case errors.Is(err, ErrOrderNotFound):
+		// 查别人的订单也走这里：对下游来说就是「你这边没有这个单」，不能暴露单号是否存在
+		code, msg, status = "order_not_found", "订单不存在", 404
 	case errors.Is(err, ErrInvalidEmail):
 		code, msg, status = "invalid_form_data", "缺少或非法的买家邮箱", 400
 	case errors.Is(err, ErrUnsupportedQuantity):

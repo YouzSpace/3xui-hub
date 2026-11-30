@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 
@@ -178,6 +179,11 @@ func (d *AdminDomain) createClient(c *gin.Context) {
 		adminFail(c, "请填写名称", 400)
 		return
 	}
+	// 库里是 varchar(100)，超长直接插会变成 500，这里提前拦住
+	if utf8.RuneCountInString(name) > 100 {
+		adminFail(c, "名称最多 100 个字符", 400)
+		return
+	}
 	platform := strings.TrimSpace(body.Platform)
 	if !PlatformExists(platform) {
 		adminFail(c, "不支持的平台", 422)
@@ -209,11 +215,13 @@ func (d *AdminDomain) createClient(c *gin.Context) {
 	}
 
 	now := time.Now().UTC().Truncate(time.Second)
+	// 余额先写 0，下面用 AddBalance 加：AddBalance 会同时改余额和记流水，
+	// 这里再写一遍 body.Balance 就变成双倍入账（初始 100 分，建完变 200 分）。
 	res, err := d.svc.db.ExecContext(c.Request.Context(),
 		"INSERT INTO api_clients (name, platform, api_key, api_secret_enc, balance, status, "+
 			"allowed_plans, plan_prices, rate_limit, ip_whitelist, remark, created_at, updated_at) "+
-			"VALUES (?, ?, ?, ?, ?, 1, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?, ?)",
-		name, platform, key, enc, body.Balance, allowedJSON, pricesJSON,
+			"VALUES (?, ?, ?, ?, 0, 1, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?, ?)",
+		name, platform, key, enc, allowedJSON, pricesJSON,
 		body.RateLimit, strings.TrimSpace(body.IPWhitelist), strings.TrimSpace(body.Remark), now, now)
 	if err != nil {
 		adminFail(c, "创建失败", 500)
@@ -221,7 +229,7 @@ func (d *AdminDomain) createClient(c *gin.Context) {
 	}
 	id, _ := res.LastInsertId()
 
-	// 建号就带余额的，补一条流水，账才对得上
+	// 建号就带余额的，走 AddBalance（改余额 + 记流水，只此一处入账）
 	if body.Balance > 0 {
 		if _, err := d.svc.store.AddBalance(c.Request.Context(), uint64(id), body.Balance,
 			"recharge", "创建时初始余额", 0); err != nil {
