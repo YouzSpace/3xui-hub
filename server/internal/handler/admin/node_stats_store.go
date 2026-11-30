@@ -15,6 +15,7 @@ import (
 
 	"controlhub-server/internal/clientmatrix"
 	"controlhub-server/internal/crypto"
+	"controlhub-server/internal/groupdispatch"
 )
 
 // ---- 用户口径 ----
@@ -22,40 +23,25 @@ import (
 // EligibleProtocolCounts 复刻 XrayConfigService::eligibleUsers() 的协议分布
 // （present 里的 client_count：有套餐 + 启用 + 未被关闭流量）。
 //
-// nodeID > 0 时按节点统计，判据与 nodeapi.eligibleUsers 一致（nodes.dispatch_mode）：
-//   - full → 全量（不看绑定）；
-//   - group → 只算绑到本节点的用户；
-//   - inherit（默认，老数据）→ 本节点一条绑定都没有 → 全量；否则只算绑定到本节点的用户
-//     （本函数的原判据，升级后行为逐字节一致）。
+// nodeID > 0 时按节点统计，判据与 nodeapi.eligibleUsers / subscription / api / 对账完全一致
+// （组级下发模型，见 internal/groupdispatch）：
+//   - 裸机 / 显式 full → 全量；
+//   - 默认组 → 组内跟随：本组一条绑定都没有 → 全量；否则只算绑到本节点的用户；
+//   - 严格组 → 只算套餐 plan_grants 勾了整组/整台/该入站的用户。
+//   - 套餐有任意严格勾选 → 只算勾选内容（裸机/默认组不算）。
 //
 // nodeID <= 0 → 不过滤（全局面板口径）。
 func (s *nodeSQLStore) EligibleProtocolCounts(ctx context.Context, nodeID int64) (map[string]int64, error) {
-	query := "SELECT u.protocol, COUNT(*) FROM users u WHERE u.plan_id IS NOT NULL AND u.enabled = 1 " +
-		"AND u.traffic_disabled_at IS NULL "
-	var args []any
+	// 有节点时一律拉 plan_grants 在 Go 侧逐用户判（JSON 勾选在 SQL 里筛不了），
+	// 判定与下发/对账共用 groupdispatch.NodeVisible，避免同一套口径写第三份。
+	where := "u.plan_id IS NOT NULL AND u.enabled = 1 AND u.traffic_disabled_at IS NULL "
 	if nodeID > 0 {
-		var dispatchMode sql.NullString
-		if err := s.db.QueryRowContext(ctx, "SELECT dispatch_mode FROM nodes WHERE id = ?", nodeID).Scan(&dispatchMode); err != nil {
-			if err == sql.ErrNoRows {
-				return nil, fmt.Errorf("节点 %d 不存在", nodeID)
-			}
-			return nil, err
-		}
-		switch dispatchMode.String {
-		case "full":
-			// 全量下发：不加过滤。
-		case "group":
-			query += "AND EXISTS (SELECT 1 FROM user_nodes un WHERE un.node_id = ? AND un.user_id = u.id) "
-			args = append(args, nodeID)
-		default: // inherit
-			query += "AND (NOT EXISTS (SELECT 1 FROM user_nodes un0 WHERE un0.node_id = ?) " +
-				"OR EXISTS (SELECT 1 FROM user_nodes un WHERE un.node_id = ? AND un.user_id = u.id)) "
-			args = append(args, nodeID, nodeID)
-		}
+		return s.countEligibleByNode(ctx, nodeID, where)
 	}
-	query += "GROUP BY u.protocol"
 
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	query := "SELECT u.protocol, COUNT(*) FROM users u LEFT JOIN plans p ON p.id = u.plan_id WHERE " +
+		where + "GROUP BY u.protocol"
+	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -68,6 +54,100 @@ func (s *nodeSQLStore) EligibleProtocolCounts(ctx context.Context, nodeID int64)
 			return nil, err
 		}
 		out[proto.String] = n
+	}
+	return out, rows.Err()
+}
+
+// countEligibleByNode 是「有节点」时的统计：逐用户按 groupdispatch.NodeVisible 判定后再按协议聚合。
+//
+// 与下发 / 对账共用同一套判定（不再在 SQL 里另写一份），所以节点页显示的 client_count
+// 一定等于该节点真实注入的人数。
+func (s *nodeSQLStore) countEligibleByNode(ctx context.Context, nodeID int64, where string) (map[string]int64, error) {
+	var (
+		regionID     sql.NullInt64
+		dispatchMode sql.NullString
+	)
+	if err := s.db.QueryRowContext(ctx, "SELECT region_id, dispatch_mode FROM nodes WHERE id = ?", nodeID).
+		Scan(&regionID, &dispatchMode); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, fmt.Errorf("节点 %d 不存在", nodeID)
+		}
+		return nil, err
+	}
+
+	var regionPtr *int64
+	regionStrict := false
+	if regionID.Valid {
+		v := regionID.Int64
+		regionPtr = &v
+		isStrict, err := groupdispatch.RegionStrict(ctx, s.db, v)
+		if err != nil {
+			return nil, err
+		}
+		regionStrict = isStrict
+	}
+	nctx, err := groupdispatch.LoadNodeCtx(ctx, s.db, nodeID, regionPtr, regionStrict, dispatchMode.String == "full")
+	if err != nil {
+		return nil, err
+	}
+
+	useBindings := regionPtr != nil && !regionStrict && dispatchMode.String != "full"
+	boundToNode := map[int64]bool{}
+	boundInRegion := map[int64]bool{}
+	if useBindings {
+		if boundToNode, err = s.boundUserSet(ctx, "un.node_id = ?", nodeID); err != nil {
+			return nil, err
+		}
+		if boundInRegion, err = s.boundUserSet(ctx,
+			"un.node_id IN (SELECT id FROM nodes WHERE region_id = ?)", *regionPtr); err != nil {
+			return nil, err
+		}
+	}
+
+	query := "SELECT u.id, u.protocol, COALESCE(p.plan_grants, '') FROM users u LEFT JOIN plans p ON p.id = u.plan_id WHERE " + where
+	rows, err := s.db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := map[string]int64{}
+	for rows.Next() {
+		var (
+			uid    int64
+			proto  sql.NullString
+			grants sql.NullString
+		)
+		if err := rows.Scan(&uid, &proto, &grants); err != nil {
+			return nil, err
+		}
+		scope, _ := groupdispatch.ParseGrants(grants.String)
+		bt, bi := false, false
+		if useBindings {
+			bt, bi = boundToNode[uid], boundInRegion[uid]
+		}
+		if !scope.NodeVisible(nctx, bt, bi) {
+			continue
+		}
+		out[proto.String]++
+	}
+	return out, rows.Err()
+}
+
+// boundUserSet 取「满足条件的 user_id 集合」（默认组组内跟随的绑定判定用）。
+func (s *nodeSQLStore) boundUserSet(ctx context.Context, where string, args ...any) (map[int64]bool, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT DISTINCT un.user_id FROM user_nodes un WHERE "+where, args...)
+	if err != nil {
+		return nil, fmt.Errorf("查询绑定用户集合失败: %w", err)
+	}
+	defer rows.Close()
+	out := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
 	}
 	return out, rows.Err()
 }
@@ -185,6 +265,19 @@ func (s *nodeSQLStore) RegionExists(ctx context.Context, id uint64) (bool, error
 		return false, err
 	}
 	return n > 0, nil
+}
+
+// RegionStrict 判断该地区是不是严格组；地区不存在按「非严格」处理（与老数据兼容）。
+func (s *nodeSQLStore) RegionStrict(ctx context.Context, id uint64) (bool, error) {
+	var strict bool
+	err := s.db.QueryRowContext(ctx, "SELECT strict FROM regions WHERE id = ?", id).Scan(&strict)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return strict, nil
 }
 
 func (s *nodeSQLStore) XrayInboundTagTaken(ctx context.Context, nodeID uint64, tag string, excludeID *uint64) (bool, error) {

@@ -4,11 +4,13 @@ import { mount, flushPromises } from '@vue/test-utils'
 /**
  * 入站归属分组（#入站级分组）的前后端联动。
  *
- * 守的是四件事：
+ * 守的是六件事：
  *  1. 表单里有「归属分组」下拉，默认「跟随节点」（提交 region_id: null）；
- *  2. 选了地区 → 提交该地区的数字 id（不是字符串）；
+ *  2. 选了严格组 → 提交该地区的数字 id（不是字符串）；
  *  3. 编辑一个「跟随节点」的入站 → 回显「跟随节点」，保存仍提交 null；
- *  4. 编辑一个已归属地区的入站 → 回显地区名。
+ *  4. 编辑一个已归到严格组的入站 → 回显该组名；
+ *  5. **下拉只列严格组**：默认组（按整台均衡）不能只塞一个端口进去，后端也会 422；
+ *  6. 历史数据已归到默认组 → 明确提示不合规（下拉里选不出来，必须改）。
  */
 
 const { adminApi, toast } = vi.hoisted(() => ({
@@ -32,9 +34,10 @@ vi.mock('@/components/admin/XrayNodePicker.vue', () => ({
 
 import XrayInbounds from '@/views/admin/XrayInbounds.vue'
 
+// 香港 = 严格组（可被入站选中）；日本 = 默认组（只能整台进组，不能只塞端口）
 const REGIONS = [
-  { id: 1, name: '香港' },
-  { id: 2, name: '日本' },
+  { id: 1, name: '香港', strict: 1 },
+  { id: 2, name: '日本', strict: 0 },
 ]
 
 const INBOUND_HK = {
@@ -136,25 +139,25 @@ describe('XrayInbounds.vue — 归属分组（#入站级分组）', () => {
     expect(payload.region_id).toBeNull()
   })
 
-  it('新建时选了地区 → 提交该地区的数字 id', async () => {
+  it('新建时选了严格组 → 提交该地区的数字 id', async () => {
     const wrapper = await mountPage()
     await openCreate(wrapper)
-    await chooseRegion('日本')
+    await chooseRegion('香港')
     await submit('创建')
 
     const payload = adminApi.createXrayInbound.mock.calls[0][1]
-    expect(payload.region_id).toBe(2)
+    expect(payload.region_id).toBe(1)
   })
 
-  it('下拉里列出地区字典（跟随节点 + 各地区）', async () => {
+  it('下拉只列严格组：默认组不出现在选项里', async () => {
     const wrapper = await mountPage()
     await openCreate(wrapper)
 
     expect(adminApi.listRegions).toHaveBeenCalled()
     const labels = await openRegionSelect()
     expect(labels).toContain('跟随节点（默认）')
-    expect(labels).toContain('香港')
-    expect(labels).toContain('日本')
+    expect(labels).toContain('香港') // 严格组
+    expect(labels).not.toContain('日本') // 默认组：不能只塞一个端口进去
   })
 
   it('编辑「跟随节点」的入站 → 回显跟随节点，保存提交 null', async () => {
@@ -176,7 +179,7 @@ describe('XrayInbounds.vue — 归属分组（#入站级分组）', () => {
     expect(payload.region_id).toBeNull()
   })
 
-  it('编辑已归属地区的入站 → 回显地区名，保存提交该地区 id', async () => {
+  it('编辑已归属严格组的入站 → 回显组名，保存提交该地区 id', async () => {
     const wrapper = await mountPage()
     const row = wrapper.findAll('tbody tr').find((tr) => tr.text().includes('vless-443'))
     const buttons = row.findAll('button')
@@ -189,5 +192,23 @@ describe('XrayInbounds.vue — 归属分组（#入站级分组）', () => {
     await submit('保存')
     const payload = adminApi.updateXrayInbound.mock.calls[0][2]
     expect(payload.region_id).toBe(1)
+  })
+
+  it('历史数据已归到默认组 → 下拉选不出来，并明确提示不合规', async () => {
+    // 把一个入站造成「已归到默认组 日本」的旧数据
+    const legacy = { ...INBOUND_HK, id: 12, tag: 'vless-8080', port: 8080, region_id: 2, region_name: '日本' }
+    adminApi.listXrayInbounds = vi.fn(() =>
+      Promise.resolve({ inbounds: [legacy], config_version: 1 }),
+    )
+    const wrapper = await mountPage()
+    const row = wrapper.findAll('tbody tr').find((tr) => tr.text().includes('vless-8080'))
+    const buttons = row.findAll('button')
+    await buttons[buttons.length - 2].trigger('click')
+    await flushPromises()
+
+    const warn = document.body.querySelector('[data-test="inbound-region-stale"]')
+    expect(warn, '应提示「该组不是严格组」').toBeTruthy()
+    expect(warn.textContent).toContain('日本')
+    expect(warn.textContent).toContain('严格组')
   })
 })

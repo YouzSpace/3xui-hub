@@ -139,3 +139,123 @@
 .pl-link:hover {
   text-decoration: underline;
 }
+
+/* ===== 隔离组（严格组）勾选：整组 / 单台 / 单端口 ===== */
+/*
+ * 结构：每个组一张小卡片（pl-grant-group）
+ *   pl-grant-head   勾选框 + 组名 + 「整组」徽标 ... 展开/收起
+ *   pl-grant-body   展开后：提示 + 单台列表 + 单端口列表
+ * 缩进用 padding-left，让「勾选框列」对齐；单台与单端口用同样的行高与字重，
+ * 只在右侧用 pl-grant-type 说明类型，避免两种粒度看起来像两套控件。
+ */
+.pl-grant-group {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  padding: var(--space-2) var(--space-3);
+}
+
+.pl-grant-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.pl-grant-label {
+  min-width: 0;
+}
+
+.pl-grant-name {
+  font-size: var(--text-sm);
+  font-weight: var(--font-medium);
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pl-grant-badge {
+  flex: none;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: 18px;
+}
+
+.pl-grant-toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--accent);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+.pl-grant-toggle:hover {
+  text-decoration: underline;
+}
+
+/* 展开箭头：纯 CSS 三角，收起时朝下、展开时朝上 */
+.pl-grant-caret {
+  width: 0;
+  height: 0;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 5px solid currentColor;
+  transition: transform 0.15s ease;
+}
+.pl-grant-caret.is-open {
+  transform: rotate(180deg);
+}
+
+.pl-grant-body {
+  margin-top: var(--space-2);
+  padding-left: calc(16px + var(--space-2));
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.pl-grant-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.pl-grant-item input[type='checkbox'] {
+  flex: none;
+  cursor: pointer;
+}
+/* 整组已勾时，单台/单端口只是「看看有哪些」，视觉压暗 */
+.pl-grant-item.is-muted {
+  color: var(--text-muted);
+  cursor: default;
+}
+.pl-grant-item.is-muted input[type='checkbox'] {
+  cursor: default;
+}
+
+.pl-grant-item-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pl-grant-port {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.pl-grant-type {
+  flex: none;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}

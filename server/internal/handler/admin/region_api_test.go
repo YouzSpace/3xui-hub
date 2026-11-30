@@ -372,8 +372,8 @@ func TestRegion09DeleteRegionWithNodesRejected(t *testing.T) {
 	if del.Code != 422 {
 		t.Fatalf("拒绝删除应回 422，实际 %d（msg=%s）", del.Code, del.Msg)
 	}
-	if !strings.Contains(del.Msg, "2 台节点") {
-		t.Fatalf("拒绝文案应含节点数「2 台节点」，实际: %s", del.Msg)
+	if !strings.Contains(del.Msg, "2 台服务器") {
+		t.Fatalf("拒绝文案应含服务器数「2 台服务器」，实际: %s", del.Msg)
 	}
 	var stillThere int
 	if err := db.QueryRow("SELECT COUNT(*) FROM regions WHERE id = 1").Scan(&stillThere); err != nil {
@@ -440,13 +440,15 @@ func TestRegion09NodeRegionAndCapacity(t *testing.T) {
 	if n.RegionID == nil || *n.RegionID != 1 {
 		t.Fatalf("地区内节点的 region_id 应为 1，实际 %v", n.RegionID)
 	}
-	// 归入地区 → dispatch_mode 必须是 group（只发组内）。
+	// 组级下发模型（issue #163）：改地区**不再顺带改 dispatch_mode**。
+	// 旧实现「归入地区即置 group」正是「改地区把节点切成 group、零绑定渲染 0 客户端致整节点
+	// 用户全断」的事故根因，这里钉死它必须保持原值（种子插入时是默认的 inherit）。
 	var modeAfterAssign string
 	if err := db.QueryRow("SELECT dispatch_mode FROM nodes WHERE id = 1").Scan(&modeAfterAssign); err != nil {
 		t.Fatalf("读分发模式失败: %v", err)
 	}
-	if modeAfterAssign != "group" {
-		t.Fatalf("归入地区后 dispatch_mode 应为 group，实际 %q", modeAfterAssign)
+	if modeAfterAssign != "inherit" {
+		t.Fatalf("归入地区不应改动 dispatch_mode（应保持 inherit），实际 %q", modeAfterAssign)
 	}
 
 	// 列表统计同步：1 节点、3 个去重用户、容量 6
@@ -463,10 +465,9 @@ func TestRegion09NodeRegionAndCapacity(t *testing.T) {
 	if nodes[0].Capacity != nil || nodes[0].AgreeRatio != nil {
 		t.Fatalf("容量置 null 后应输出 null，实际 capacity=%v ratio=%v", nodes[0].Capacity, nodes[0].AgreeRatio)
 	}
-	// 接口必须回 dispatch_mode：前端「设置」弹窗靠它回填初值。缺了这个字段，
-	// 弹窗永远显示「跟随」，用户只改容量就会把 group/full 重置成 inherit。
-	if nodes[0].DispatchMode != "group" {
-		t.Fatalf("归入地区后接口应回 dispatch_mode=group，实际 %q", nodes[0].DispatchMode)
+	// 接口必须回 dispatch_mode（兼容字段，前端已不再用它选模式，但老客户端可能读）。
+	if nodes[0].DispatchMode != "inherit" {
+		t.Fatalf("接口应回 dispatch_mode=inherit（未被改地区动作篡改），实际 %q", nodes[0].DispatchMode)
 	}
 
 	// region_id=null → 移出地区，列表里该地区节点清零
@@ -480,7 +481,7 @@ func TestRegion09NodeRegionAndCapacity(t *testing.T) {
 	if list[0].NodeCount != 0 || list[0].CapacityUsed != 0 {
 		t.Fatalf("移出后地区统计应清零: %+v", list[0])
 	}
-	// 移出不删绑定：改为 full 全量下发，user_nodes 里的旧绑定保留（以后重新归组还能接着用）。
+	// 移出不删绑定（以后重新归组还能接着用），且同样不改 dispatch_mode（仍是 inherit）。
 	var left int
 	if err := db.QueryRow("SELECT COUNT(*) FROM user_nodes WHERE node_id = 1").Scan(&left); err != nil {
 		t.Fatalf("统计移出后绑定失败: %v", err)
@@ -488,7 +489,7 @@ func TestRegion09NodeRegionAndCapacity(t *testing.T) {
 	if left != 3 {
 		t.Fatalf("移出地区不应删除绑定，期望仍 3 条，实际 %d 条", left)
 	}
-	// region_id 置空、dispatch_mode 变 full。
+	// region_id 置空，dispatch_mode 保持原值（不再被改成 full）。
 	var regionID sql.NullInt64
 	var mode string
 	if err := db.QueryRow("SELECT region_id, dispatch_mode FROM nodes WHERE id = 1").Scan(&regionID, &mode); err != nil {
@@ -497,8 +498,8 @@ func TestRegion09NodeRegionAndCapacity(t *testing.T) {
 	if regionID.Valid {
 		t.Fatalf("移出后 region_id 应为 NULL，实际 %v", regionID.Int64)
 	}
-	if mode != "full" {
-		t.Fatalf("移出后 dispatch_mode 应为 full，实际 %q", mode)
+	if mode != "inherit" {
+		t.Fatalf("移出地区不应改动 dispatch_mode（应保持 inherit），实际 %q", mode)
 	}
 
 	// 不存在的地区 / 节点 → 业务错误，不是 500

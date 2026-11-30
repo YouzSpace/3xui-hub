@@ -543,6 +543,9 @@ type NodeStore interface {
 	XrayInboundByID(ctx context.Context, nodeID, id uint64) (*XrayInboundRecord, error)
 	// RegionExists 校验入站归属地区是否存在（#入站级分组：region_id 字段）。
 	RegionExists(ctx context.Context, id uint64) (bool, error)
+	// RegionStrict 判断该地区是不是严格组（regions.strict）。
+	// 组级下发模型下「单个入站只能归进严格组」：默认组按整台均衡，不能掺端口。
+	RegionStrict(ctx context.Context, id uint64) (bool, error)
 	XrayInboundTagTaken(ctx context.Context, nodeID uint64, tag string, excludeID *uint64) (bool, error)
 	// XrayInboundPortTaken 按「传输族」判定端口占用：families 取 tcp / udp（可能同时两个，
 	// 如 tunnel 的 settings.network=tcp,udp）。同一端口在 TCP 与 UDP 上可以并存

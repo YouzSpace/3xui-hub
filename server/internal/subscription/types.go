@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"time"
+
+	"controlhub-server/internal/groupdispatch"
 )
 
 // 订阅链路用到的领域对象。全部是「数据库读出 + Laravel casts 之后」的形态，
@@ -87,9 +89,12 @@ type Node struct {
 	DriverType        string
 	DriverConfig      string // 原始 JSON 文本
 	TrafficMultiplier *float64
-	// RegionID 是节点地区归属（#地区功能-15）；nil = 未归属（不参与地区过滤）。
+	// RegionID 是节点地区归属（#地区功能-15）；nil = 未归属（裸机，全量下发）。
 	// 入站级分组下它只作为「入站没有自己地区时」的兜底（见 XrayInbound.RegionID）。
 	RegionID *int64
+	// DispatchMode 是旧的分发模式（full/group/inherit）。组级下发模型下只剩一个兼容用途：
+	// 显式 'full' 仍按「全量下发」处理（见句组 groupdispatch.Scope.NodeAllowed），其余值不再有意义。
+	DispatchMode string
 }
 
 // IsXray 对应 Node::isXray()。
@@ -153,10 +158,12 @@ type Repository interface {
 	//   - 3x-ui 节点：node_inbounds 里存在 protocol 匹配的记录；
 	//   - xray 节点：xray_inbounds 里存在 protocol 匹配且 enabled 的记录。
 	//
-	// userID 决定绑定口径（与 nodeapi / handler/api 同语义）：
-	//   - 该用户在 user_nodes 里没有任何绑定 → 不做节点过滤（老用户升级后行为不变）；
-	//   - 有绑定 → 只返回绑定给他的节点。
+	// userID 决定可见性（组级下发模型，与 nodeapi / handler/api 同语义，见 internal/groupdispatch）：
+	//   裸机全量、默认组(组内跟随)自动可用、严格组按套餐勾选（整组/整台/单入站）。
 	SubscribableNodes(ctx context.Context, protocol string, userID uint64) ([]Node, error)
+
+	// GroupDispatchContext 返回该用户的组级勾选范围 + 地区严格表（订阅逐入站过滤用）。
+	GroupDispatchContext(ctx context.Context, userID uint64) (*groupdispatch.Scope, map[int64]bool, error)
 
 	// NodeInboundIDs 返回该节点上协议匹配的 3x-ui 入站 id（按 id 升序）。
 	NodeInboundIDs(ctx context.Context, nodeID int64, protocol string) ([]int64, error)

@@ -17,6 +17,8 @@ const {
   isTunnel,
   isWg,
   regionChoices,
+  staleRegionChoice,
+  strictRegions,
 } = useInboundCtx()
 
 const ssMethodOptions = [
@@ -131,11 +133,21 @@ const tunnelNetworkOptions = [
   </p>
 </template>
 
-<!-- 归属分组（#入站级分组）：不选 = 跟随节点地区；选了 = 这个入站单独归到该地区 -->
+<!-- 归属分组（#入站级分组）：不选 = 跟随节点地区；选了 = 这个入站单独归到该严格组 -->
 <label class="an-field">
   <span>归属分组</span>
-  <Select v-model="form.region_id" :options="regionChoices" />
+  <Select v-model="form.region_id" :options="regionChoices" data-test="inbound-region" />
 </label>
+<!-- 历史数据：已归到默认组 → 下拉里没有这一项，单独提示必须改 -->
+<p v-if="staleRegionChoice" class="an-hint an-hint--warn" data-test="inbound-region-stale">
+  「{{ staleRegionChoice.name }}」不是严格组，不能只把单个入站划进去（默认组按整台均衡）。
+  请改成「跟随节点」，或先到「地区」页把它设为严格组。
+</p>
+<!-- 一个严格组都没有：说明为什么下拉里只有「跟随节点」 -->
+<p v-else-if="!strictRegions.length" class="an-hint" data-test="inbound-region-empty">
+  还没有严格组。入站只能归进<strong>严格组</strong>（默认组按整台均衡，不掺单个端口）；
+  想用这个功能，先去「地区」页把某个组设为严格组。
+</p>
 <p class="an-hint">
   只影响订阅里显示哪些入口，不影响用户与节点的分配。
 </p>

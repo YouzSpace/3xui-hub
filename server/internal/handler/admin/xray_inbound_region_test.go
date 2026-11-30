@@ -129,6 +129,12 @@ var region31DDL = []string{
 		PRIMARY KEY (user_id, node_id),
 		KEY idx_node (node_id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+	`CREATE TABLE plans (
+		id bigint unsigned NOT NULL AUTO_INCREMENT,
+		include_local tinyint(1) NOT NULL DEFAULT 1,
+		plan_grants json DEFAULT NULL,
+		PRIMARY KEY (id)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	`CREATE TABLE users (
 		id bigint unsigned NOT NULL AUTO_INCREMENT,
 		protocol varchar(16) NOT NULL DEFAULT 'vless',
@@ -243,17 +249,29 @@ func region31SeedNode(t *testing.T, db *sql.DB) (uint64, uint64, uint64) {
 		t.Fatalf("造节点失败: %v", err)
 	}
 	nodeID, _ := res.LastInsertId()
-	r1, err := db.Exec("INSERT INTO regions (name) VALUES ('香港')")
+	// 组级下发模型：入站只能归进严格组，所以这两个「可归入站」的地区必须 strict=1。
+	r1, err := db.Exec("INSERT INTO regions (name, strict) VALUES ('香港', 1)")
 	if err != nil {
 		t.Fatalf("造地区失败: %v", err)
 	}
 	region1, _ := r1.LastInsertId()
-	r2, err := db.Exec("INSERT INTO regions (name) VALUES ('日本')")
+	r2, err := db.Exec("INSERT INTO regions (name, strict) VALUES ('日本', 1)")
 	if err != nil {
 		t.Fatalf("造地区失败: %v", err)
 	}
 	region2, _ := r2.LastInsertId()
 	return uint64(nodeID), uint64(region1), uint64(region2)
+}
+
+// region31SeedDefaultRegion 造一个**默认组**（strict=0）：入站不允许归进去。
+func region31SeedDefaultRegion(t *testing.T, db *sql.DB) uint64 {
+	t.Helper()
+	r, err := db.Exec("INSERT INTO regions (name, strict) VALUES ('默认组', 0)")
+	if err != nil {
+		t.Fatalf("造默认组失败: %v", err)
+	}
+	id, _ := r.LastInsertId()
+	return uint64(id)
 }
 
 // region31CreateBody 是最小可建的入站请求体（vless/tcp/none，端口可变）。
@@ -396,6 +414,42 @@ func TestRegion31InboundRegionMustExist(t *testing.T) {
 	}
 	if n != 0 {
 		t.Fatalf("校验失败不应落库，实际 %d 行", n)
+	}
+}
+
+// TestRegion31InboundRegionMustBeStrict：入站只能归进严格组。
+//
+// 组级下发模型下，默认组是「按整台均衡、每人 1 台」的，把一个端口单独塞进去会让
+// 「这台机器算不算他的一台」说不清 —— 所以后端直接 422，且不落库。
+func TestRegion31InboundRegionMustBeStrict(t *testing.T) {
+	db := newRegion31DB(t, "notstrict")
+	engine := region31Engine(t, db)
+	nodeID, strictRegion, _ := region31SeedNode(t, db)
+	defaultRegion := region31SeedDefaultRegion(t, db)
+
+	code, resp := region31Call(t, engine, http.MethodPost,
+		fmt.Sprintf("/admin-api/nodes/%d/xray-inbounds", nodeID),
+		region31CreateBody(443, fmt.Sprintf(`"region_id":%d`, defaultRegion)))
+	if code == http.StatusOK && resp["code"] == float64(0) {
+		t.Fatalf("默认组不该允许只划入单个入站: %#v", resp)
+	}
+	msg, _ := resp["msg"].(string)
+	if !strings.Contains(msg, "严格组") {
+		t.Fatalf("报错文案应说明「需要严格组」，实际 %q", msg)
+	}
+	var n int64
+	if err := db.QueryRow("SELECT COUNT(*) FROM xray_inbounds WHERE node_id = ?", nodeID).Scan(&n); err != nil {
+		t.Fatalf("统计入站失败: %v", err)
+	}
+	if n != 0 {
+		t.Fatalf("校验失败不应落库，实际 %d 行", n)
+	}
+
+	// 同一个入站归到严格组（香港）→ 正常建成功，证明拦的是「组类型」而不是「带 region_id」。
+	if _, ok := region31Call(t, engine, http.MethodPost,
+		fmt.Sprintf("/admin-api/nodes/%d/xray-inbounds", nodeID),
+		region31CreateBody(444, fmt.Sprintf(`"region_id":%d`, strictRegion))); ok["code"] != float64(0) {
+		t.Fatalf("归到严格组应能建成功: %#v", ok)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"controlhub-server/internal/clientmatrix"
+	"controlhub-server/internal/groupdispatch"
 )
 
 // Service 是订阅生成器，逐条对齐 backend/app/Services/SubscriptionService.php。
@@ -318,8 +319,18 @@ func (s *Service) getLinks(ctx context.Context, user *User, plan *Plan, cfg *sit
 	email := clientEmail(user.ID)
 	client := ClientForFormat(format)
 
-	if plan == nil || plan.IncludesLocal() {
+	// 本地节点：是否包含公共线路由 groupdispatch.Scope.IncludePublic 决定（节点级过滤）。
+	//
+	// 注意**不能**用 plan.IncludesLocal() 在这里一刀切跳过：那个开关只管公共线路
+	//（裸机 + 默认组），严格组（家宽这类）只由套餐勾选决定 —— 否则「关掉本地节点 +
+	// 勾家宽」的纯隔离套餐会把家宽一起砍掉，等于无法单独卖严格组。
+	{
 		nodes, err := s.repo.SubscribableNodes(ctx, user.Protocol, uint64(user.ID))
+		if err != nil {
+			return nil, err
+		}
+		// 组级下发范围 + 地区严格表：逐入站过滤严格组时用（见 groupdispatch）。
+		grants, strictMap, err := s.repo.GroupDispatchContext(ctx, uint64(user.ID))
 		if err != nil {
 			return nil, err
 		}
@@ -354,14 +365,14 @@ func (s *Service) getLinks(ctx context.Context, user *User, plan *Plan, cfg *sit
 		// 这里用同一套「分批 + 批内并发 + 按批序收集」：并发只影响耗时，不影响顺序 ——
 		// 结果按 batch 内原顺序落位，与 PHP 的 foreach ($batch as $entry) 一致。
 		for _, batch := range chunkEntries(concurrent, s.concurrency()) {
-			nodeLinks := s.fetchBatchConcurrently(ctx, batch, user, plan, email, cfg, st, client, skipped)
+			nodeLinks := s.fetchBatchConcurrently(ctx, batch, user, plan, grants, strictMap, email, cfg, st, client, skipped)
 			for _, perNode := range nodeLinks {
 				links = appendUnique(links, perNode...)
 			}
 		}
 
 		for _, entry := range sequential {
-			nodeLinks, err := s.fetchNodeLinks(ctx, entry.node, entry.inboundIDs, user, plan, email, cfg, client, skipped)
+			nodeLinks, err := s.fetchNodeLinks(ctx, entry.node, entry.inboundIDs, user, plan, grants, strictMap, email, cfg, client, skipped)
 			if err != nil {
 				// 单节点取数失败照旧只跳过该节点（日志已在 fetchNodeLinks 里记），
 				// 但本次渲染残缺 → 不能进缓存。
@@ -417,7 +428,7 @@ func chunkEntries(items []nodeEntry, size int) [][]nodeEntry {
 //
 // 单节点失败只丢该节点（PHP 侧 report 后 continue），不影响同批其它节点；
 // 但仍要把本次渲染标记为残缺 —— 残缺结果不能进缓存。
-func (s *Service) fetchBatchConcurrently(ctx context.Context, batch []nodeEntry, user *User, plan *Plan, email string, cfg *siteConfigReader, st *renderStats, client clientmatrix.Client, skipped *skipStats) [][]string {
+func (s *Service) fetchBatchConcurrently(ctx context.Context, batch []nodeEntry, user *User, plan *Plan, grants *groupdispatch.Scope, strictMap map[int64]bool, email string, cfg *siteConfigReader, st *renderStats, client clientmatrix.Client, skipped *skipStats) [][]string {
 	results := make([][]string, len(batch))
 	var wg sync.WaitGroup
 
@@ -426,7 +437,7 @@ func (s *Service) fetchBatchConcurrently(ctx context.Context, batch []nodeEntry,
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			nodeLinks, err := s.fetchNodeLinks(ctx, entry.node, entry.inboundIDs, user, plan, email, cfg, client, skipped)
+			nodeLinks, err := s.fetchNodeLinks(ctx, entry.node, entry.inboundIDs, user, plan, grants, strictMap, email, cfg, client, skipped)
 			if err != nil {
 				results[i] = nil // 与单节点失败同口径：该节点不产出链接
 				st.markFailed()
@@ -444,11 +455,11 @@ func (s *Service) fetchBatchConcurrently(ctx context.Context, batch []nodeEntry,
 //
 // 返回 error 表示该节点本次取数失败（含请求取消/超时）：链接不可信，调用方只丢该节点，
 // 并把本次渲染标记为残缺。日志在这里统一记（带节点 id/名称），调用方不必重复打。
-func (s *Service) fetchNodeLinks(ctx context.Context, node Node, inboundIDs []int64, user *User, plan *Plan, email string, cfg *siteConfigReader, client clientmatrix.Client, skipped *skipStats) ([]string, error) {
+func (s *Service) fetchNodeLinks(ctx context.Context, node Node, inboundIDs []int64, user *User, plan *Plan, grants *groupdispatch.Scope, strictMap map[int64]bool, email string, cfg *siteConfigReader, client clientmatrix.Client, skipped *skipStats) ([]string, error) {
 	var raw []string
 
 	if node.IsXray() {
-		uris, err := xraySubscriptionURIs(node, user, plan, ctx, s.repo, client, skipped)
+		uris, err := xraySubscriptionURIs(node, user, plan, grants, strictMap, ctx, s.repo, client, skipped)
 		if err != nil {
 			// 取入站失败不是「该节点没有入站」：必须留痕，否则用户看到订阅少节点却无从追查。
 			s.logf("[sub] 节点 %d/%s 取入站失败%s: %v", node.ID, node.Name, contextErrHint(err), err)
@@ -485,13 +496,16 @@ func (s *Service) fetchNodeLinks(ctx context.Context, node Node, inboundIDs []in
 //
 // client 非空时按入站的 client_targets 过滤（issue #152）：目标集合不含该客户端就跳过，
 // 并计入 skipped。**空 client_targets = 公共组 = 三个客户端都发**，老数据不受影响。
-func xraySubscriptionURIs(node Node, user *User, plan *Plan, ctx context.Context, repo Repository, client clientmatrix.Client, skipped *skipStats) ([]string, error) {
+func xraySubscriptionURIs(node Node, user *User, plan *Plan, grants *groupdispatch.Scope, strictMap map[int64]bool, ctx context.Context, repo Repository, client clientmatrix.Client, skipped *skipStats) ([]string, error) {
 	host := phpTrim(node.Host)
 	hostV6 := node.HostV6()
 	// issue #88：只配了 host_v6、没配 host 的节点仍然可以有 v6 入口的链接，
 	// 所以这里不再以 host 为空直接放弃，改为逐入站选地址。
 	if user.UUID == "" {
 		return nil, nil
+	}
+	if grants == nil {
+		grants = groupdispatch.UnrestrictedScope()
 	}
 
 	inbounds, err := repo.XrayInbounds(ctx, node.ID)
@@ -501,7 +515,7 @@ func xraySubscriptionURIs(node Node, user *User, plan *Plan, ctx context.Context
 
 	uris := make([]string, 0, len(inbounds))
 	for _, inbound := range inbounds {
-		if !inboundRegionAllowed(inbound, node, plan) {
+		if !groupdispatch.InboundVisible(grants, node.RegionID, node.ID, inbound.RegionID, strictMap, inbound.ID, node.DispatchMode == "full") {
 			continue
 		}
 		// 下发客户端过滤：入站指定了目标、且不含当前格式对应的客户端 → 该客户端看不到这条。
