@@ -78,6 +78,16 @@ const mountPage = async () => {
   await flushPromises()
   return wrapper
 }
+
+/**
+ * 挂载后切到「全部服务器」——把多台服务器的入站都加载出来。
+ * 首屏默认只加载第一台（懒加载），跨服务器相关的断言需要先全量。
+ */
+const mountAll = async () => {
+  const wrapper = await mountPage()
+  await chooseServerOption('全部服务器')
+  return wrapper
+}
 afterEach(() => {
   mounted.forEach((w) => w.unmount())
   mounted.length = 0
@@ -94,6 +104,28 @@ const openSelect = async (label) => {
   return [...document.body.querySelectorAll('.ch-select-option')].map((o) => o.textContent.trim())
 }
 
+/**
+ * 打开「服务器」下拉：首屏默认选中第一台节点，trigger 文案是节点名而不是「全部服务器」，
+ * 所以按位置取（工具栏里服务器筛选是第一个 Select）。
+ */
+const openServerSelect = async () => {
+  const trigger = document.body.querySelector('.an-head-actions .ch-select-trigger')
+  expect(trigger, '应有服务器筛选下拉').toBeTruthy()
+  trigger.click()
+  await flushPromises()
+  return [...document.body.querySelectorAll('.ch-select-option')].map((o) => o.textContent.trim())
+}
+
+const chooseServerOption = async (optionLabel) => {
+  await openServerSelect()
+  const opt = [...document.body.querySelectorAll('.ch-select-option')].find(
+    (o) => o.textContent.trim().includes(optionLabel),
+  )
+  expect(opt, `服务器下拉里应有「${optionLabel}」`).toBeTruthy()
+  opt.click()
+  await flushPromises()
+}
+
 const chooseOption = async (selectLabel, optionLabel) => {
   await openSelect(selectLabel)
   const opt = [...document.body.querySelectorAll('.ch-select-option')].find(
@@ -105,6 +137,45 @@ const chooseOption = async (selectLabel, optionLabel) => {
 }
 
 const viewButtons = (wrapper) => wrapper.findAll('.an-vbtn')
+
+describe('Inbounds.vue — 懒加载（默认只拉第一台）', () => {
+  it('首屏只请求第一台服务器的入站，不是全量', async () => {
+    await mountPage()
+    expect(adminApi.listNodes).toHaveBeenCalledTimes(1)
+    // 两台 xray 节点，但首屏只该拉第一台
+    expect(adminApi.listXrayInbounds).toHaveBeenCalledTimes(1)
+    expect(adminApi.listXrayInbounds).toHaveBeenCalledWith(1)
+  })
+
+  it('首屏默认选中第一台，卡片只显示这一台的入站', async () => {
+    const wrapper = await mountPage()
+    const heads = wrapper.findAll('.an-group-name').map((h) => h.text())
+    expect(heads).toEqual(['香港-01'])
+    expect(wrapper.text()).not.toContain('3xui-面板')
+    expect(wrapper.text()).not.toContain('hy2-56123') // 第二台的入站在没切过去之前不加载
+  })
+
+  it('切到「全部服务器」才拉其它节点，且已缓存的节点不重复请求', async () => {
+    const wrapper = await mountPage()
+    expect(adminApi.listXrayInbounds).toHaveBeenCalledTimes(1)
+
+    await chooseServerOption('全部服务器')
+    expect(adminApi.listXrayInbounds).toHaveBeenCalledTimes(2)
+    expect(adminApi.listXrayInbounds).toHaveBeenCalledWith(2)
+
+    const heads = wrapper.findAll('.an-group-name').map((h) => h.text())
+    expect(heads).toEqual(['香港-01', '日本-02'])
+  })
+
+  it('切回已加载过的服务器不再请求（命中缓存）', async () => {
+    await mountPage()
+    await chooseServerOption('全部服务器')
+    const callsAfterAll = adminApi.listXrayInbounds.mock.calls.length
+
+    await chooseServerOption('香港-01')
+    expect(adminApi.listXrayInbounds.mock.calls.length).toBe(callsAfterAll)
+  })
+})
 
 describe('Inbounds.vue — 两视图', () => {
   it('默认卡片视图，两个切换按钮都在，切换写 localStorage', async () => {
@@ -126,8 +197,8 @@ describe('Inbounds.vue — 两视图', () => {
     expect(wrapper.find('.an-table').exists()).toBe(true)
   })
 
-  it('卡片视图按服务器分组，列出了两台 xray 服务器（3x-ui 不参与）', async () => {
-    const wrapper = await mountPage()
+  it('卡片视图按服务器分组，全量后列出两台 xray 服务器（3x-ui 不参与）', async () => {
+    const wrapper = await mountAll()
     const heads = wrapper.findAll('.an-group-name').map((h) => h.text())
     expect(heads).toEqual(['香港-01', '日本-02'])
     expect(wrapper.text()).not.toContain('3xui-面板')
@@ -140,7 +211,8 @@ describe('Inbounds.vue — 四维筛选 + 搜索 + 排序', () => {
     const texts = [...document.body.querySelectorAll('.ch-select-trigger')].map((t) =>
       (t.textContent || '').trim(),
     )
-    expect(texts.some((t) => t.includes('全部服务器'))).toBe(true)
+    // 服务器筛选首屏显示的是选中节点名，不是「全部服务器」
+    expect(texts.some((t) => t.includes('香港-01'))).toBe(true)
     expect(texts.some((t) => t.includes('全部地区'))).toBe(true)
     expect(texts.some((t) => t.includes('全部协议'))).toBe(true)
     expect(texts.some((t) => t.includes('全部状态'))).toBe(true)
@@ -148,13 +220,13 @@ describe('Inbounds.vue — 四维筛选 + 搜索 + 排序', () => {
   })
 
   it('按服务器筛选：只留下该服务器的入站', async () => {
-    const wrapper = await mountPage()
-    await chooseOption('全部服务器', '日本-02')
+    const wrapper = await mountAll()
+    await chooseServerOption('日本-02')
     expect(wrapper.findAll('.an-group-name').map((h) => h.text())).toEqual(['日本-02'])
   })
 
   it('按地区筛选：日本只剩 2 条（北京入站与香港入站都被筛掉）', async () => {
-    const wrapper = await mountPage()
+    const wrapper = await mountAll()
     await chooseOption('全部地区', '日本')
     expect(wrapper.text()).toContain('trojan-8443')
     expect(wrapper.text()).toContain('hy2-56123')
@@ -162,14 +234,14 @@ describe('Inbounds.vue — 四维筛选 + 搜索 + 排序', () => {
   })
 
   it('按协议筛选：hysteria 只剩 HY2 那条', async () => {
-    const wrapper = await mountPage()
+    const wrapper = await mountAll()
     await chooseOption('全部协议', 'HY2')
     expect(wrapper.text()).toContain('hy2-56123')
     expect(wrapper.text()).not.toContain('vless-443')
   })
 
   it('按运行状态筛选：异常 = 启用但节点离线', async () => {
-    const wrapper = await mountPage()
+    const wrapper = await mountAll()
     await chooseOption('全部状态', '异常')
     // node 2 离线，它上面的 hy2 入站是启用的 → 算异常
     expect(wrapper.text()).toContain('hy2-56123')
@@ -177,7 +249,7 @@ describe('Inbounds.vue — 四维筛选 + 搜索 + 排序', () => {
   })
 
   it('搜索：按备注 / 端口都能命中', async () => {
-    const wrapper = await mountPage()
+    const wrapper = await mountAll()
     const input = wrapper.find('.an-search input')
 
     await input.setValue('香港主入口')
@@ -189,11 +261,10 @@ describe('Inbounds.vue — 四维筛选 + 搜索 + 排序', () => {
     expect(wrapper.text()).not.toContain('vless-443')
   })
 
-  it('排序按名称升序 + 清除筛选能恢复', async () => {
-    const wrapper = await mountPage()
+  it('排序按名称升序 + 清除筛选能恢复（回默认第一台）', async () => {
+    const wrapper = await mountAll()
     await chooseOption('默认排序', '名称升序')
     // 卡片按服务器分组：排序作用在组内（分组优先于全局次序）。
-    // 第一组是香港-01 的四条，检查组内按显示名升序。
     const group = wrapper.findAll('.ib-group')[0]
     const names = group.findAll('.ib-card-name').map((n) => n.text())
     expect(names).toEqual([...names].sort((a, b) => a.localeCompare(b, 'zh-CN')))
@@ -206,13 +277,14 @@ describe('Inbounds.vue — 四维筛选 + 搜索 + 排序', () => {
     expect(clear).toBeTruthy()
     await clear.trigger('click')
     await flushPromises()
-    expect(wrapper.findAll('.ib-card').length).toBe(5)
+    // 清除筛选回到默认第一台（香港-01 的 4 条），不是全量 5 条
+    expect(wrapper.findAll('.ib-card').length).toBe(4)
   })
 })
 
 describe('Inbounds.vue — client_targets 分桶（PR #159 不退化）', () => {
   it('表格视图按「下发目标组合」分桶：公共组 / Xray+Clash / sing-box / 不订阅', async () => {
-    const wrapper = await mountPage()
+    const wrapper = await mountAll()
     await viewButtons(wrapper)[1].trigger('click')
     await flushPromises()
 
@@ -230,7 +302,7 @@ describe('Inbounds.vue — client_targets 分桶（PR #159 不退化）', () => 
   })
 
   it('表格顶部总览给出每个客户端实际能拿到几条', async () => {
-    const wrapper = await mountPage()
+    const wrapper = await mountAll()
     await viewButtons(wrapper)[1].trigger('click')
     await flushPromises()
 
@@ -243,7 +315,7 @@ describe('Inbounds.vue — client_targets 分桶（PR #159 不退化）', () => 
   })
 
   it('卡片视图的门面标记与下发目标一致（公共组 / 指定客户端）', async () => {
-    const wrapper = await mountPage()
+    const wrapper = await mountAll()
     const text = wrapper.text()
     expect(text).toContain('公共组')
     expect(text).toContain('Xray / Clash')
@@ -254,7 +326,7 @@ describe('Inbounds.vue — client_targets 分桶（PR #159 不退化）', () => 
 
 describe('Inbounds.vue — 批量操作', () => {
   it('跨服务器勾选用「节点:入站」键，同 id 不同节点互不影响', async () => {
-    const wrapper = await mountPage()
+    const wrapper = await mountAll()
     const cards = wrapper.findAll('.ib-card')
     // 卡片 1：香港 vless；卡片 3：香港 trojan(id=3)；卡片 5：日本 hy2(id=3)
     await cards[0].find('.ib-card-check').setValue(true)
@@ -266,7 +338,7 @@ describe('Inbounds.vue — 批量操作', () => {
   })
 
   it('批量停用：逐条调 updateXrayInbound(enabled:false)，带各自的节点 id', async () => {
-    const wrapper = await mountPage()
+    const wrapper = await mountAll()
     const cards = wrapper.findAll('.ib-card')
     await cards[0].find('.ib-card-check').setValue(true)
     await cards[4].find('.ib-card-check').setValue(true)
@@ -282,7 +354,7 @@ describe('Inbounds.vue — 批量操作', () => {
 
   it('批量删除：按节点分组调用 batch-delete', async () => {
     vi.stubGlobal('confirm', vi.fn(() => true))
-    const wrapper = await mountPage()
+    const wrapper = await mountAll()
     const cards = wrapper.findAll('.ib-card')
     await cards[0].find('.ib-card-check').setValue(true)
     await cards[4].find('.ib-card-check').setValue(true)
