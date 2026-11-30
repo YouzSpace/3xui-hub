@@ -21,7 +21,7 @@ import { usePagedList } from '@/composables/usePagedList'
 const toast = useToast()
 const plans = ref([])
 const thirdSubs = ref([]) // 第三方订阅选项（勾选进套餐用）
-const regions = ref([]) // 地区列表（套餐「可用地区」多选用）
+const regions = ref([]) // 地区列表（套餐「隔离组」勾选 + 列表列显示组名）
 
 const { page, loading, loadError, pagination, hasPrev, hasNext, prev, next, fetchPage } = usePagedList()
 
@@ -40,7 +40,6 @@ const form = ref({
   total_traffic_gb: 0,
   include_local: true,
   third_ids: [],
-  region_ids: [],
   // 组级下发：严格组 / 该组内单台服务器的勾选（后端 plans.plan_grants）
   grants: { regions: [], nodes: [] },
 })
@@ -90,7 +89,7 @@ const loadThirdSubs = async () => {
   }
 }
 
-// 地区列表（套餐「可用地区」多选 + 列表列显示地区名）
+// 地区列表（套餐「隔离组」勾选 + 列表列显示组名）
 // 后端 GET /admin-api/regions 回 { regions: [...] }，也兼容直接给数组的形态；
 // 地区接口挂了只让多选区空着，不能连累套餐列表。
 const loadRegions = async () => {
@@ -103,6 +102,22 @@ const loadRegions = async () => {
 }
 
 const regionName = (id) => regions.value.find((r) => r.id === id)?.name || ''
+
+// 列表「隔离组」列口径（组级下发模型）：
+//   一个都不勾 = 只拿裸机 + 默认组（绝大多数套餐就是这样）；
+//   勾了就列组名，超过 3 个补「+N」；组被删了只报个数，别谎报「全部」。
+const grantsLabel = (p) => {
+  const ids = p?.plan_grants?.regions ?? []
+  const nodeCount = (p?.plan_grants?.nodes ?? []).length
+  if (!ids.length && !nodeCount) return '无（仅默认组）'
+  const names = ids.map(regionName).filter(Boolean)
+  let text = !ids.length
+    ? ''
+    : (names.length ? names.slice(0, 3).join('、') + (names.length > 3 ? ` +${names.length - 3}` : '')
+                    : `已选 ${ids.length} 个组`)
+  if (nodeCount) text = text ? `${text} +${nodeCount} 台` : `${nodeCount} 台`
+  return text
+}
 
 // ===== 组级下发：严格组勾选（plans.plan_grants）=====
 // 只有「严格组」需要套餐勾选才下发；默认组自动对所有人可用，不用在这里勾。
@@ -142,15 +157,6 @@ const toggleGrantsNode = (id) => {
 }
 
 // 列表列口径：不勾 = 全部；超过 3 个只列前 3 个再补「+N」
-const regionLabel = (p) => {
-  const ids = p?.region_ids ?? []
-  if (!ids.length) return '全部'
-  const names = ids.map(regionName).filter(Boolean)
-  // 地区被删了 / 地区接口没拉到：只报个数，别谎报「全部」
-  if (!names.length) return `已选 ${ids.length} 个地区`
-  if (names.length <= 3) return names.join('、')
-  return `${names.slice(0, 3).join('、')} +${names.length - 3}`
-}
 
 watch(page, load)
 
@@ -167,7 +173,6 @@ const openCreate = () => {
     total_traffic_gb: 0,
     include_local: true,
     third_ids: [],
-    region_ids: [],
     grants: { regions: [], nodes: [] },
   }
   loadThirdSubs()
@@ -188,7 +193,6 @@ const openEdit = (p) => {
     total_traffic_gb: p.total_traffic ? Math.round((p.total_traffic / GB) * 100) / 100 : 0,
     include_local: p.include_local !== false,
     third_ids: [...(p.third_party_sub_ids ?? [])],
-    region_ids: [...(p.region_ids ?? [])],
     grants: {
       regions: [...(p.plan_grants?.regions ?? [])],
       nodes: [...(p.plan_grants?.nodes ?? [])],
@@ -196,6 +200,9 @@ const openEdit = (p) => {
   }
   loadThirdSubs()
   loadRegions()
+  // 已勾选的严格组要把它的机器列表也拉出来，否则「单台」勾选框根本渲染不出来、
+  // 用户看不出这台套餐到底勾了哪几台（回填时最容易漏）。
+  for (const id of form.value.grants.regions) loadStrictRegionNodes(id)
   modalOpen.value = true
 }
 
@@ -209,10 +216,8 @@ const save = async () => {
       type: form.value.type,
       include_local: !!form.value.include_local,
       third_party_sub_ids: [...form.value.third_ids],
-      // 不勾地区 = 不限地区，显式传 null（后端按 null 处理「全部地区」，
-      // 传 [] 在后端会变成「一个地区都不许用」的空集合语义）
-      region_ids: form.value.region_ids.length ? [...form.value.region_ids] : null,
-      // 组级下发：严格组 / 单台勾选。都不勾传 null（= 只拿裸机 + 默认组）。
+      // 组级下发：只提交「隔离组 / 单台」勾选。都不勾传 null（= 只拿裸机 + 默认组）。
+      // 老的「可用地区」(region_ids) 已不再由本页维护：不传 = 后端保持原值不动。
       plan_grants:
         form.value.grants.regions.length || form.value.grants.nodes.length
           ? { regions: [...form.value.grants.regions], nodes: [...form.value.grants.nodes] }
@@ -299,7 +304,7 @@ onActivated(load)
               <th>名称</th>
               <th>价格</th>
               <th>类型</th>
-              <th>可用地区</th>
+              <th>隔离组</th>
               <th>状态</th>
               <th>规则</th>
               <th>操作</th>
@@ -314,7 +319,7 @@ onActivated(load)
                   {{ p.type === 'period' ? '周期' : '总量' }}
                 </Badge>
               </td>
-              <td class="pl-regions-cell" :title="regionLabel(p)">{{ regionLabel(p) }}</td>
+              <td class="pl-regions-cell" :title="grantsLabel(p)">{{ grantsLabel(p) }}</td>
               <td>
                 <Badge :variant="p.is_active ? 'success' : 'warning'" dot>
                   {{ p.is_active ? '已上架' : '已下架' }}
@@ -428,23 +433,6 @@ onActivated(load)
           </p>
           <p v-if="!form.include_local && !form.third_ids.length" class="pl-warn">
             当前该套餐不含任何节点（本地与第三方都没勾）——用户订阅将为空。
-          </p>
-        </div>
-
-        <!-- 可用地区：勾了才允许分配到这些地区；一个都不勾 = 不限 -->
-        <div class="pl-regions">
-          <span class="pl-nodes-title">可用地区</span>
-          <p class="pl-sub-label">不勾选 = 所有地区都能用（默认）</p>
-          <div v-if="regions.length" class="pl-region-list">
-            <label v-for="r in regions" :key="r.id" class="pl-nodes-row">
-              <input type="checkbox" :value="r.id" v-model="form.region_ids" />
-              <span>{{ r.name }}</span>
-            </label>
-          </div>
-          <p v-else class="pl-hint">
-            还没有地区，先去
-            <router-link to="/admin/regions" class="pl-link">「地区」页</router-link>
-            建一个（不建也不影响：套餐默认对所有地区可用）。
           </p>
         </div>
 
