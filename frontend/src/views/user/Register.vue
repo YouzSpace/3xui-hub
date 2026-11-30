@@ -156,8 +156,8 @@ const sendEmailCode = async () => {
           <!-- 邮箱域名不在白名单等错误：常驻红字，不用 toast（toast 几秒就消失，用户看不到为什么发不出去） -->
           <span v-if="emailError" class="reg-field-error">{{ emailError }}</span>
         </label>
-        <label class="reg-field"><span>密码</span><Input v-model="password" type="password" placeholder="至少 6 位" :disabled="loading" /></label>
-        <label class="reg-field"><span>确认密码</span><Input v-model="confirmPassword" type="password" placeholder="再次输入密码" :disabled="loading" /></label>
+        <label class="reg-field"><span>密码</span><Input v-model="password" type="password" autocomplete="new-password" placeholder="至少 6 位" :disabled="loading" /></label>
+        <label class="reg-field"><span>确认密码</span><Input v-model="confirmPassword" type="password" autocomplete="new-password" placeholder="再次输入密码" :disabled="loading" /></label>
         <!-- 图形码模式：配了人机验证就整块换成人机验证，不叠两层 -->
         <label v-if="!useEmailVerify" class="reg-field">
           <span>{{ captchaProvider ? '人机验证' : '验证码' }}</span>

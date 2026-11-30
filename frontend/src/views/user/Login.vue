@@ -95,7 +95,7 @@ const onTokenLogin = async () => {
             <span>密码</span>
             <a class="login-link" @click.prevent="router.push('/forgot-password')">忘记密码？</a>
           </div>
-          <Input v-model="password" type="password" placeholder="请输入密码" :disabled="loading" />
+          <Input v-model="password" type="password" autocomplete="current-password" placeholder="请输入密码" :disabled="loading" />
         </label>
         <button type="submit" class="login-btn" :disabled="loading">
           <span v-if="loading" class="login-btn-spinner"></span>
