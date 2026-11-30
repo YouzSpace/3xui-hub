@@ -16,7 +16,7 @@ COPY frontend/ ./frontend/
 RUN cd frontend && npm run build
 
 # ── 阶段 2：编译 Go 后端（前端 go:embed 进二进制）──
-FROM golang:1.25 AS builder
+FROM golang:1.26 AS builder
 WORKDIR /build
 # 依赖单独一层：go.mod/go.sum 没变时直接复用模块缓存
 COPY server/go.mod server/go.sum ./server/

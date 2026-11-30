@@ -172,14 +172,14 @@ resolve_listen_port() {
     return 1
 }
 
-# 清理历史 CLI opcache 配置（v1.25.1 曾默认开启，v1.25.3 回退为默认关）
+# 清理历史 CLI opcache 配置（旧版曾默认开启，之后回退为默认关）
 #
 # 为什么回退：面板的常驻进程（队列 worker / WS 服务）由 systemd 各自 fork+exec 拉起，
 # 而 OPcache 的共享段只能被 fork 的子进程共享（php-fpm / workerman 的 worker 属于
 # 这种情况，共享有效）—— 独立进程之间一个字节都共享不到。给 CLI 打开 opcache 后，
 # 每个进程反而净增约 7MB（实测；2 核机型 6 个常驻进程合计约 34MB），零收益。
 #
-# v1.25.1 装过的机器会在「扫描目录」（php --ini 的 "Scan for additional .ini files in"）
+# 旧版装过的机器会在「扫描目录」（php --ini 的 "Scan for additional .ini files in"）
 # 残留 99-3xui-hub-opcache.ini：安装/更新时按同一方式探测路径删除。
 # 目录读不到 / 为 (none) / php 不可用时只告警跳过，绝不中断安装 —— 删不掉也不影响面板。
 remove_cli_opcache() {
@@ -231,20 +231,58 @@ install_nginx() {
     success "Nginx 安装完成"
 }
 
-# 安装 Go 工具链（编译 Go 后端用）。优先国内镜像，失败退回官方。
-GO_VERSION="1.25.0"
+# 安装 Go 工具链（源码编译路径用，需与 server/go.mod 的 go 指令对齐，
+# 否则老机器上的旧 toolchain 会直接报 needs go >= 1.26.11）。优先国内镜像，失败退回官方。
+GO_VERSION="1.26.11"
+
+# 比较两个 Go 版本号：$1 >= $2 返回 0，否则返回 1。纯函数，不读任何环境。
+# 入参允许带前导 v（go version 输出或手写都行），缺位的段不补（1.26 与 1.26.11 比较时
+# 短的一方按 0 补齐，即 1.26.0 < 1.26.11）。非数字段一律视为 0，避免旧格式输出
+#（带 devel / rc / beta 后缀的行）让比较器崩掉。
+# 不用 sort -V：busybox / 老 coreutils 不保证有，install.sh 又要能跑在最小镜像上。
+go_version_ge() {
+    local IFS=.
+    local -a have want
+    read -r -a have <<< "${1#v}"
+    read -r -a want <<< "${2#v}"
+
+    local i a b
+    for i in 0 1 2; do
+        a="${have[$i]:-0}"
+        b="${want[$i]:-0}"
+        case "$a" in '' | *[!0-9]*) a=0 ;; esac
+        case "$b" in '' | *[!0-9]*) b=0 ;; esac
+        # 10# 前缀：避免 08 之类被 bash 算术当八进制
+        a=$((10#$a))
+        b=$((10#$b))
+        if [ "$a" -gt "$b" ]; then return 0; fi
+        if [ "$a" -lt "$b" ]; then return 1; fi
+    done
+    return 0
+}
+
 install_go() {
+    # 已有 go：只有版本够新才复用；旧版本必须继续往下走安装流程，
+    # 覆盖 /usr/local/go 并更新 PATH —— 老用户升级时不能因为机器上「有没有 go」
+    # 就跳过，否则 go.mod 要求 1.26.11、机器上是旧版本，编译必然失败。
     if command -v go &>/dev/null; then
         GO_VER=$(go version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
-        success "Go 已安装 (v$GO_VER)"
-        return 0
+        if go_version_ge "$GO_VER" "$GO_VERSION"; then
+            success "Go 已安装 (v$GO_VER，满足 >= ${GO_VERSION})"
+            return 0
+        fi
+        warn "Go 版本过低（v${GO_VER:-未知} < ${GO_VERSION}），将安装 ${GO_VERSION} 覆盖旧版本"
     fi
 
-    # 已解压到 /usr/local/go 但没进 PATH
+    # 已解压到 /usr/local/go 但没进 PATH：同样校验版本，旧版本继续走安装
     if [ -x /usr/local/go/bin/go ]; then
-        export PATH="/usr/local/go/bin:$PATH"
-        success "Go 已安装 (/usr/local/go)"
-        return 0
+        GO_VER=$(/usr/local/go/bin/go version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+        if go_version_ge "$GO_VER" "$GO_VERSION"; then
+            export PATH="/usr/local/go/bin:$PATH"
+            success "Go 已安装 (/usr/local/go，v$GO_VER)"
+            return 0
+        fi
+        warn "/usr/local/go 版本过低（v${GO_VER:-未知} < ${GO_VERSION}），将重新安装"
     fi
 
     info "安装 Go $GO_VERSION..."
@@ -291,7 +329,10 @@ install_go() {
 build_go() {
     info "编译 Go 后端..."
     cd "$INSTALL_DIR/server"
-    CGO_ENABLED=0 /usr/local/go/bin/go build -o controlhub-server ./cmd/server 2>&1 | tee -a "$LOG_FILE"
+    # 用 PATH 上的 go：install_go 校验的就是它（可能是 /usr/local/go，也可能是机器上
+    # 已有的达标版本）。写死 /usr/local/go/bin/go 会绕过校验，PATH 上版本够新而
+    # /usr/local/go 是旧版时，编译照样报 requires go >= 1.26.11。
+    CGO_ENABLED=0 go build -o controlhub-server ./cmd/server 2>&1 | tee -a "$LOG_FILE"
     [ "${PIPESTATUS[0]}" -eq 0 ] || error_exit "Go 编译失败"
     success "Go 后端编译完成"
 }
