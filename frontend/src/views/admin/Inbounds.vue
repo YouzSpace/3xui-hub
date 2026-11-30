@@ -188,26 +188,37 @@ const buildRows = (entries) => {
   }
 }
 
+// 请求序号：快速切服务器时，先发起的慢请求可能后返回；它若照常写 rows，
+// 就会把新服务器的数据覆盖成旧服务器的，再被 filtered 按 serverFilter 二次过滤成空列表。
+// 因此只有「最后一次 apply」的结果可以落地，过期的整批丢弃（不写 rows / 不碰 loading）。
+let applySeq = 0
+
 /**
  * 唯一的加载入口：按给定节点集合拉数据并渲染。
  * 首屏 / 切服务器 / 切「全部」/ 编辑后重载 全部走这一个函数，不做第二套逻辑。
  * ids 为空表示「不加载任何节点」（例如没有 xray 服务器）。
  */
 const apply = async (ids) => {
+  const seq = ++applySeq
   loading.value = true
   loadError.value = ''
   try {
     const list = ids.map((id) => nodes.value.find((x) => x.id === id)).filter(Boolean)
     if (!list.length) {
-      rows.value = []
+      if (seq === applySeq) rows.value = []
       return
     }
-    buildRows(await Promise.all(list.map(fetchNode)))
+    const entries = await Promise.all(list.map(fetchNode))
+    // 等待期间用户又切了服务器：这批结果已经过期，丢弃
+    if (seq !== applySeq) return
+    buildRows(entries)
   } catch (e) {
+    if (seq !== applySeq) return
     loadError.value = e.message || '加载失败'
     rows.value = []
   } finally {
-    loading.value = false
+    // 过期请求不能提前结束 loading（否则会闪一下空白）
+    if (seq === applySeq) loading.value = false
   }
 }
 
