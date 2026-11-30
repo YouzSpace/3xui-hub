@@ -25,6 +25,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"controlhub-server/internal/groupdispatch"
 )
 
 // ───────────────────────── 测试替身 ─────────────────────────
@@ -112,6 +114,10 @@ func (r *issue141Repo) PlanByID(_ context.Context, id int64) (*Plan, error) {
 
 func (r *issue141Repo) SubscribableNodes(context.Context, string, uint64) ([]Node, error) {
 	return r.nodes, nil
+}
+
+func (r *issue141Repo) GroupDispatchContext(context.Context, uint64) (*groupdispatch.Scope, map[int64]bool, error) {
+	return groupdispatch.UnrestrictedScope(), map[int64]bool{}, nil
 }
 
 func (r *issue141Repo) NodeInboundIDs(context.Context, int64, string) ([]int64, error) {

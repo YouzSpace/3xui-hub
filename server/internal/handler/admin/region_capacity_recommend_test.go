@@ -55,6 +55,7 @@ func (s *recFakeStore) RegionUpdate(context.Context, uint64, *string, *int64) (*
 func (s *recFakeStore) RegionDelete(context.Context, uint64) error { return sql.ErrNoRows }
 
 func (s *recFakeStore) RegionExists(context.Context, uint64) (bool, error) { return false, nil }
+func (s *recFakeStore) RegionStrict(context.Context, uint64) (bool, error) { return false, nil }
 
 func (s *recFakeStore) RegionNames(context.Context) (map[uint64]string, error) { return nil, nil }
 
@@ -65,6 +66,8 @@ func (s *recFakeStore) RegionNameTaken(context.Context, string, uint64) (bool, e
 func (s *recFakeStore) RegionNodeCount(context.Context, uint64) (int64, error) { return 0, nil }
 
 func (s *recFakeStore) RegionNodes(context.Context, uint64) ([]RegionNode, error) { return nil, nil }
+func (s *recFakeStore) RegionPorts(context.Context, uint64) ([]RegionPort, error) { return nil, nil }
+func (s *recFakeStore) RegionInboundCount(context.Context, uint64) (int64, error)  { return 0, nil }
 
 func (s *recFakeStore) UnassignedNodes(context.Context) ([]RegionNode, error) { return nil, nil }
 

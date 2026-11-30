@@ -11,6 +11,23 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// PlanGrants 是套餐的「组级严格控制」勾选（plans.plan_grants，JSON 对象）。
+//   - Regions  = 勾选的整个严格组；
+//   - Nodes    = 勾选的整台服务器；
+//   - Inbounds = 勾选的单个入站（端口）。
+//
+// 三者都空 = 只拿裸机 + 默认组（不受额外严格控制）。见 internal/groupdispatch。
+type PlanGrants struct {
+	Regions  []int64 `json:"regions"`
+	Nodes    []int64 `json:"nodes"`
+	Inbounds []int64 `json:"inbounds"`
+}
+
+// IsEmpty 判断是否一条勾选都没有。
+func (g PlanGrants) IsEmpty() bool {
+	return len(g.Regions) == 0 && len(g.Nodes) == 0 && len(g.Inbounds) == 0
+}
+
 // PlanRow 是 plans 表的一行（present 的输入）。
 //
 // 金额按 data-contract §3 以字符串持有（decimal(10,2)），输出时按 PHP 的 (float) 走 phpFloat。
@@ -29,7 +46,9 @@ type PlanRow struct {
 	ThirdPartySubIDs []int64
 	// RegionIDs 是套餐可用地区（plans.region_ids，JSON 数组）。nil = 不限地区（老套餐/未勾选）。
 	RegionIDs []int64
-	CreatedAt       *time.Time
+	// PlanGrants 是组级严格控制勾选（plans.plan_grants）。空 = 只拿裸机 + 默认组。
+	PlanGrants PlanGrants
+	CreatedAt  *time.Time
 }
 
 // PlanInput 是 validatePlan 之后、落库之前的完整字段。
@@ -56,6 +75,9 @@ type PlanInput struct {
 	// RegionIDsSet 区分「未传」（改别的字段时保持原值）与「传了空数组」（显式改成不限）。
 	RegionIDs    []int64
 	RegionIDsSet bool
+	// PlanGrants 是组级严格控制勾选；PlanGrantsSet 同 RegionIDsSet 的语义。
+	PlanGrants    PlanGrants
+	PlanGrantsSet bool
 }
 
 // PlanStore 是套餐域对数据库的依赖（SQL 实现见 plan_sqlstore.go）。
@@ -97,6 +119,12 @@ func presentPlan(p *PlanRow) *jsObj {
 		"third_party_sub_ids", int64List(ids),
 		// 空数组 = 不限地区（DB 里存的是 NULL，前端按「一个都没勾 = 不限」渲染）。
 		"region_ids", int64List(p.RegionIDs),
+		// 组级严格控制勾选（空 = 只拿裸机 + 默认组）。
+		"plan_grants", jo(
+			"regions", int64List(p.PlanGrants.Regions),
+			"nodes", int64List(p.PlanGrants.Nodes),
+			"inbounds", int64List(p.PlanGrants.Inbounds),
+		),
 		"created_at", nullableISO(p.CreatedAt),
 	)
 }
@@ -108,6 +136,31 @@ func int64List(ids []int64) jsArr {
 		out = append(out, v)
 	}
 	return out
+}
+
+// planGrantsInput 从请求体读 plan_grants（{regions?,nodes?,inbounds?}）。
+// 任一数组存在即视为「本次请求带了 plan_grants」。返回 (grants, 是否带了, 校验错误)。
+func planGrantsInput(raw any) (PlanGrants, bool, string) {
+	obj, ok := raw.(map[string]any)
+	if !ok {
+		return PlanGrants{}, false, "plan_grants 必须是对象"
+	}
+	g := PlanGrants{}
+	pick := func(key string) ([]int64, bool) {
+		arr, ok := obj[key].([]any)
+		if !ok {
+			return nil, false
+		}
+		out := make([]int64, 0, len(arr))
+		for _, it := range arr {
+			out = append(out, inputInt(it))
+		}
+		return out, true
+	}
+	g.Regions, _ = pick("regions")
+	g.Nodes, _ = pick("nodes")
+	g.Inbounds, _ = pick("inbounds")
+	return g, true, ""
 }
 
 // validatePlan 对齐 PlanController::validatePlan（含纯第三方强制周期与流量归零）。
@@ -130,6 +183,8 @@ func (d *UserDomain) validatePlan(c *gin.Context) (PlanInput, string, bool) {
 	// 可用地区（#地区功能-15）：不传 = 保持原值；传空数组 = 不限地区。
 	v.field("region_ids", "sometimes", "array")
 	v.field("region_ids.*", "integer", "exists:regions,id")
+	// 组级严格控制勾选（plan_grants）：不传 = 保持原值；结构校验在 planGrantsInput 里做。
+	v.field("plan_grants", "sometimes")
 
 	if !v.passes() {
 		if err := v.storeFailure(); err != nil {
@@ -207,6 +262,17 @@ func (d *UserDomain) validatePlan(c *gin.Context) (PlanInput, string, bool) {
 			for _, item := range items {
 				in.RegionIDs = append(in.RegionIDs, inputInt(item))
 			}
+		}
+	}
+	// 组级严格控制勾选（plan_grants）：未传 → 不动原值；传了对象 → 落库（空对象归一成 NULL）。
+	if raw, ok := v.valueOf("plan_grants"); ok && raw != nil {
+		g, present, verr := planGrantsInput(raw)
+		if verr != "" {
+			return PlanInput{}, verr, false
+		}
+		if present {
+			in.PlanGrants = g
+			in.PlanGrantsSet = true
 		}
 	}
 

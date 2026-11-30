@@ -297,7 +297,8 @@ func (d *NodeDomain) buildInboundInput(c *gin.Context, node *NodeRecord, input m
 	// 入站归属地区（#入站级分组）：
 	//   - 不带字段 = 保持原值（老客户端 / 未改造的表单不受影响）；
 	//   - null   = 清空 → 跟随节点地区；
-	//   - 数字   = 该入站属于这个地区，必须真实存在（exists:regions,id）。
+	//   - 数字   = 该入站属于这个地区，必须真实存在（exists:regions,id），
+	//              且**必须是严格组**（见下方说明）。
 	if raw, present := input["region_id"]; present {
 		in.RegionIDSet = true
 		if raw != nil {
@@ -309,6 +310,23 @@ func (d *NodeDomain) buildInboundInput(c *gin.Context, node *NodeRecord, input m
 			}
 			if !ok {
 				d.fail(c, "所选地区不存在（id="+itoaInt64(regionID)+"），请重新选择", 500)
+				return XrayInboundInput{}, false
+			}
+			// 组级下发模型：**单个入站只能归进严格组**。
+			//
+			// 默认组是「按整台均衡、每人分 1 台」的，绑定/容量/迁移都以整台为单位；
+			// 把一个端口单独塞进默认组，会让「这台机器算不算他的一台」变得无法回答
+			// （订阅里多出一个入口，但均衡统计里没有对应席位），所以直接拦下。
+			// 想这么用，先把该组设成严格组（严格组是「勾多少给多少」，端口粒度是合法的）。
+			strict, serr := d.store.RegionStrict(ctxOf(c), uint64(regionID))
+			if serr != nil {
+				d.failServer(c, "校验入站归属分组类型", serr)
+				return XrayInboundInput{}, false
+			}
+			if !strict {
+				d.fail(c, "这个分组不是严格组，不能只把单个入站划进去："+
+					"默认组按整台均衡（每人 1 台），掺进单个端口会让分配口径说不清。"+
+					"请先到「地区」页把该组设为严格组，或保持「跟随节点」。", 422)
 				return XrayInboundInput{}, false
 			}
 			v := uint64(regionID)

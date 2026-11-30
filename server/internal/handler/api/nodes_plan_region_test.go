@@ -1,10 +1,11 @@
 package api
 
-// 用户端节点列表按「套餐地区」过滤（#地区功能-15）集成测试：真连 MySQL，独立库 ch_region15_*。
+// 用户端节点列表的可见性集成测试：真连 MySQL，独立库 ch_region15_*。
 //
-// 口径必须与 subscription.SubscribableNodes 一致（同一份 planregion.NodeFilter）：
-//   - 套餐 region_ids=[1] → 只返回 1 号地区的节点 + region_id 为 NULL 的老节点；
-//   - 套餐 region_ids=NULL → 老行为，绑定的节点全都在。
+// 口径必须与 subscription.SubscribableNodes / 节点注入完全一致（groupdispatch）：
+//   - 裸机（region_id NULL）→ 人人可见；
+//   - 默认组 → 组内跟随：本组绑过某台就只看那一台，没绑过才看全组；
+//   - 旧 plans.region_ids 已不再参与可见性判断（改由 plan_grants 决定严格组）。
 
 import (
 	"context"
@@ -25,6 +26,15 @@ func addOnlineNode(t *testing.T, db *sql.DB, id, regionID uint64) {
 	var region any
 	if regionID > 0 {
 		region = regionID
+	}
+	if regionID > 0 {
+		// 这里是默认组（strict=0）：组内跟随的「每人 1 台」才成立。
+		if _, err := db.Exec(
+			`INSERT IGNORE INTO regions (id, name, sort, strict) VALUES (?, ?, 0, 0)`,
+			regionID, fmt.Sprintf("组%d", regionID),
+		); err != nil {
+			t.Fatalf("插入地区 %d 失败: %v", regionID, err)
+		}
 	}
 	if _, err := db.Exec(
 		`INSERT INTO nodes (id, name, host, port, enabled, status, driver_type, latency, region_id)
@@ -68,26 +78,29 @@ func addPlanUser(t *testing.T, db *sql.DB, planID int64, regionIDs string, userI
 	}
 }
 
-// TestOnlineNodesPlanRegionFilters 套餐 [1]：2 号地区的节点不可见（未绑），
-// 1 号地区可见（已绑），未归属地区的老节点 3 仍可见（region_id NULL 全量）。
-func TestOnlineNodesPlanRegionFilters(t *testing.T) {
+// TestOnlineNodesDefaultGroupFollowsBinding：默认组「组内跟随 = 每人 1 台」。
+//
+// 用户 201 在组 1 绑了节点 1、在组 2 绑了节点 2 → 两个组里都只看得到绑的那台；
+// 同组里未绑的节点 4（组 1）不可见；裸机节点 3 始终可见。
+func TestOnlineNodesDefaultGroupFollowsBinding(t *testing.T) {
 	db := newNodesBindingDB(t, planRegionSchema("planregion"))
 	addOnlineNode(t, db, 1, 1)
 	addOnlineNode(t, db, 2, 2)
 	addOnlineNode(t, db, 3, 0)
-	addPlanUser(t, db, 11, "[1]", 201, 11, 1, 2, 3)
+	addOnlineNode(t, db, 4, 1) // 组 1 的另一台，用户没绑它
+	addPlanUser(t, db, 11, "", 201, 11, 1, 2)
 	store := NewSQLStore(db)
 
 	nodes, err := store.OnlineNodesForProtocol(context.Background(), "vless", 201)
 	if err != nil {
 		t.Fatalf("查询失败: %v", err)
 	}
-	// 1（已绑、套餐允许）、3（未归属，全量）；2 虽绑了但套餐 [1] 不允许 → 排除。
-	assertNodeIDs(t, nodes, []uint64{1, 3})
+	// 1（组1已绑）、2（组2已绑）、3（裸机）可见；4（组1未绑，本组已有绑定）不可见。
+	assertNodeIDs(t, nodes, []uint64{1, 2, 3})
 }
 
-// TestOnlineNodesUnlimitedPlanKeepsAll 套餐不限地区（NULL）：老行为，绑定的节点全都在。
-func TestOnlineNodesUnlimitedPlanKeepsAll(t *testing.T) {
+// TestOnlineNodesBareNodesAlwaysVisible：没有套餐/没有勾选的用户，裸机节点全可见。
+func TestOnlineNodesBareNodesAlwaysVisible(t *testing.T) {
 	db := newNodesBindingDB(t, planRegionSchema("unlimited"))
 	addOnlineNode(t, db, 1, 1)
 	addOnlineNode(t, db, 2, 2)
@@ -98,5 +111,6 @@ func TestOnlineNodesUnlimitedPlanKeepsAll(t *testing.T) {
 	if err != nil {
 		t.Fatalf("查询失败: %v", err)
 	}
+	// 每个默认组各绑一台 → 各看到一台。
 	assertNodeIDs(t, nodes, []uint64{1, 2})
 }

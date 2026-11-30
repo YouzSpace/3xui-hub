@@ -133,10 +133,18 @@ func (c *fakeConn) QueryContext(_ context.Context, query string, args []driver.N
 		return c.userRows(), nil
 	case strings.Contains(q, "FROM nodes WHERE enabled = 1"):
 		return c.nodeRows(), nil
-	case strings.Contains(q, "SELECT dispatch_mode FROM nodes WHERE id"):
-		// reconcileUsers 先读节点的分发模式，决定是否全量。测试节点按 inherit（默认）处理，
-		// 由 user_nodes 决定是否切片（与该函数升级前判据一致）。
-		return &fakeRows{cols: []string{"dispatch_mode"}, vals: [][]driver.Value{{"inherit"}}}, nil
+	case strings.Contains(q, "SELECT region_id, dispatch_mode FROM nodes WHERE id"):
+		// reconcileUsers 先读节点的组状态（region_id + 旧 dispatch_mode）决定按什么口径切片。
+		// 测试节点按裸机（region_id=NULL）处理 → 全量，不加过滤（组级模型下的默认可见）。
+		return &fakeRows{cols: []string{"region_id", "dispatch_mode"}, vals: [][]driver.Value{{nil, "inherit"}}}, nil
+	case strings.Contains(q, "SELECT strict FROM regions WHERE id"):
+		return &fakeRows{cols: []string{"strict"}, vals: [][]driver.Value{{false}}}, nil
+	case strings.Contains(q, "SELECT xi.id, xi.region_id, COALESCE(r.strict, 0)"):
+		// groupdispatch.LoadNodeCtx：读该节点的启用入站及其归属。测试节点没有入站。
+		return &fakeRows{cols: []string{"id", "region_id", "strict"}}, nil
+	case strings.Contains(q, "SELECT DISTINCT un.user_id FROM user_nodes"):
+		// 默认组组内跟随的绑定集合。测试里没有绑定。
+		return &fakeRows{cols: []string{"user_id"}}, nil
 	case strings.Contains(q, "SELECT protocol, inbound_id FROM node_inbounds"):
 		return c.inboundRows(true), nil
 	case strings.Contains(q, "SELECT inbound_id FROM node_inbounds"):
@@ -203,13 +211,13 @@ func (c *fakeConn) userRows() driver.Rows {
 	defer c.st.mu.Unlock()
 	cols := []string{"id", "uuid", "protocol", "enabled", "traffic_disabled_at", "expired_at",
 		"traffic_limit", "traffic_used", "monthly_traffic_used", "monthly_traffic_limit",
-		"plan_id", "type", "email"}
+		"plan_id", "type", "email", "plan_grants"}
 	var vals [][]driver.Value
 	for _, u := range c.st.users {
 		vals = append(vals, []driver.Value{
 			u.ID, u.UUID, u.Protocol, u.Enabled, nil, nil,
 			u.Limit, int64(0), int64(0), int64(0),
-			u.PlanID, u.PlanType, u.Email,
+			u.PlanID, u.PlanType, u.Email, nil,
 		})
 	}
 	return &fakeRows{cols: cols, vals: vals}

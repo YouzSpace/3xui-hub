@@ -81,6 +81,21 @@ type RegionInbound struct {
 	RegionName *string
 }
 
+// RegionPort 是「直接归属到这个组」的单个端口（入站）。
+//
+// 与 RegionInbound 的区别：那个是「某台机器上的入站」的只读回显（按机器查）；
+// 这个是「这个组里有哪些端口」——**不要求机器本身也在该组**，用于套餐按端口勾选
+// （plan_grants.inbounds）。典型场景：一台机器归 A 组，其中某个端口单独划给 B 组。
+type RegionPort struct {
+	ID       uint64
+	NodeID   uint64
+	NodeName string
+	Tag      string
+	Protocol string
+	Port     int64
+	Enabled  bool
+}
+
 // RegionOverview 是调度看板首屏数据。
 //
 // 口径（与卡片一一对应，不能再混用绑定行数）：
@@ -120,8 +135,13 @@ type RegionStore interface {
 	RegionNameTaken(ctx context.Context, name string, excludeID uint64) (bool, error)
 	// RegionNodeCount 是该地区下的节点数（删除前的守卫）。
 	RegionNodeCount(ctx context.Context, id uint64) (int64, error)
+	// RegionInboundCount 是「单独归到该地区的入站」条数（删除前的守卫）。
+	RegionInboundCount(ctx context.Context, id uint64) (int64, error)
 	RegionNodes(ctx context.Context, id uint64) ([]RegionNode, error)
 	UnassignedNodes(ctx context.Context) ([]RegionNode, error)
+	// RegionPorts 返回「直接归属到这个组的端口」（入站），不要求机器本身也在该组。
+	// 套餐按端口勾选（plan_grants.inbounds）时用。
+	RegionPorts(ctx context.Context, id uint64) ([]RegionPort, error)
 	// NodeTotals 是全局合计：节点数、有上限节点容量合计、这些节点的绑定席位、
 	// 去重绑定用户数、无上限节点数（见 region_sqlstore.go 的口径说明）。
 	NodeTotals(ctx context.Context) (nodes, capacityTotal, capacityUsed, userCount, unlimitedNodes int64, err error)
@@ -129,8 +149,9 @@ type RegionStore interface {
 	NodeBinding(ctx context.Context, nodeID uint64) (regionID *uint64, capacity *int64, err error)
 	NodeSetRegion(ctx context.Context, nodeID uint64, regionID *uint64) error
 	NodeSetCapacity(ctx context.Context, nodeID uint64, capacity *int64) error
-	// NodeSetDispatchMode 设置节点的分发模式（inherit / group / full）。
-	NodeSetDispatchMode(ctx context.Context, nodeID uint64, mode string) error
-	// RegionSetStrict 设置分组严格模式（true = 只输出组内的机器）。
+	// 注：组级下发模型下**没有**「设置节点分发模式」——下发方式由组决定
+	// （裸机全量 / 默认组组内跟随 / 严格组按套餐勾选），节点不再单独选模式。
+	// 旧 nodes.dispatch_mode 列仅作只读兼容（显式 full 仍按全量处理）。
+	// RegionSetStrict 设置分组严格模式（true = 隔离组：默认不下发，要套餐勾选才给）。
 	RegionSetStrict(ctx context.Context, id uint64, strict bool) error
 }
