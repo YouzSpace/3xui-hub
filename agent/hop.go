@@ -62,6 +62,17 @@ type cmdRunner func(ctx context.Context, name string, env []string, args ...stri
 
 var runCmd cmdRunner = execCommand
 
+// iptablesDetect iptables 探测缝（测试替换绕开 lookPath；nil = 走真实探测）。
+var iptablesDetect func(ctx context.Context) hopBackend
+
+// binExists 命令存在性检查缝（测试替换；生产走 lookPath）。
+var binExists = commandExists
+
+// rulesV4Read 落盘文件读取缝（测试替换指向临时文件）。
+var rulesV4Read = func() ([]byte, error) {
+	return os.ReadFile(iptablesRulesV4)
+}
+
 // hopExtraPath 系统工具常见落点。systemd 单元的 PATH 只保证 /usr/bin:/bin，
 // 而 iptables 在 Debian 系可能在 /usr/sbin —— agent 以 root 跑，缺 sbin 会让
 // LookPath 找不到 iptables（表现为「明明装了却说缺依赖」）。
@@ -527,8 +538,12 @@ func parseIptablesBackend(version string) string {
 }
 
 // detectHopBackend 探测本机 iptables 是否可用及其后端类型（只读）。
+// 测试缝：测试把 iptablesDetect 换成桩，绕开 lookPath（Windows 无 iptables）。
 func detectHopBackend(ctx context.Context) hopBackend {
 	const bin = "iptables"
+	if iptablesDetect != nil {
+		return iptablesDetect(ctx)
+	}
 	if _, err := lookPath(bin); err != nil {
 		return hopBackend{}
 	}
@@ -547,6 +562,9 @@ func probeBackendName(ctx context.Context) string {
 	if b := detectHopBackend(ctx); b.Bin != "" {
 		return b.Name
 	}
+	if iptablesDetect != nil {
+		return "" // 桩环境下视为无 nft
+	}
 	if _, err := lookPath("nft"); err == nil {
 		return "nftables"
 	}
@@ -558,7 +576,7 @@ func probeBackendName(ctx context.Context) string {
 // 缺了就用 apt-get 装（issue #94 R2 第 6 条），返回值里带上装了什么。
 func ensureHopBackend(ctx context.Context, needPersist bool) (hopBackend, []string, error) {
 	backend := detectHopBackend(ctx)
-	if backend.Bin != "" && (!needPersist || commandExists("netfilter-persistent")) {
+	if backend.Bin != "" && (!needPersist || binExists("netfilter-persistent")) {
 		return backend, nil, nil
 	}
 
@@ -570,7 +588,7 @@ func ensureHopBackend(ctx context.Context, needPersist bool) (hopBackend, []stri
 	if backend.Bin == "" {
 		return backend, installed, fmt.Errorf("安装后仍找不到 iptables")
 	}
-	if needPersist && !commandExists("netfilter-persistent") {
+	if needPersist && !binExists("netfilter-persistent") {
 		return backend, installed, fmt.Errorf("安装后仍找不到 netfilter-persistent")
 	}
 
@@ -631,12 +649,69 @@ func readNatRules(ctx context.Context, b hopBackend) ([]iptablesRule, error) {
 
 // persistHopRules 落盘运行态规则（唯一允许的重启后保活手段；不重启服务）。
 func persistHopRules(ctx context.Context) error {
-	if !commandExists("netfilter-persistent") {
+	if !binExists("netfilter-persistent") {
 		return fmt.Errorf("netfilter-persistent 不可用，无法持久化（重启后规则会消失）")
 	}
 	out, err := runCmd(ctx, "netfilter-persistent", nil, "save")
 	if err != nil {
 		return fmt.Errorf("netfilter-persistent save 失败: %s", truncate(out, 300))
+	}
+
+	return nil
+}
+
+// persistEnabled 开机时规则会不会被恢复：netfilter-persistent 必须处于 enabled。
+// save 只写文件，开机有没有人读这个文件取决于服务是否启用 —— S1 事故根因
+// （2026-11-30）：服务被 disable 后每次 apply 照常 save 成功，重启后规则全部消失。
+func persistEnabled(ctx context.Context) bool {
+	if !binExists("systemctl") {
+		return false
+	}
+	out, err := runCmd(ctx, "systemctl", nil, "is-enabled", "netfilter-persistent")
+	return err == nil && (out == "enabled" || out == "enabled-runtime")
+}
+
+// ensurePersistEnabled 服务未启用就 enable，enable 后复核。
+// 返回错误时调用方让整次 apply/remove 显式失败：规则已写入但开机不会恢复，
+// 静默成功比失败更坑（面板当场弹给管理员去修）。
+func ensurePersistEnabled(ctx context.Context) error {
+	if persistEnabled(ctx) {
+		return nil
+	}
+	if !binExists("systemctl") {
+		return fmt.Errorf("无 systemctl，无法启用 netfilter-persistent（重启后规则会消失，请手工处理）")
+	}
+	if _, err := runCmd(ctx, "systemctl", nil, "enable", "netfilter-persistent"); err != nil {
+		return fmt.Errorf("systemctl enable netfilter-persistent 失败（重启后规则会消失）: %w", err)
+	}
+	if !persistEnabled(ctx) {
+		return fmt.Errorf("enable 后复核仍是未启用状态（重启后规则会消失）")
+	}
+
+	return nil
+}
+
+// rulesV4Contains 落盘文件里是否已包含本入站的链（save 成功 ≠ 内容真的写进去了，
+// 读回验证防住路径不对 / 挂载异常之类的怪配置）。
+func rulesV4Contains(chain string) bool {
+	data, err := rulesV4Read()
+	if err != nil {
+		return false
+	}
+
+	return strings.Contains(string(data), chain)
+}
+
+// ensurePersisted save + enable + 读回验证，三者全过才算「重启后规则一定恢复」。
+func ensurePersisted(ctx context.Context, chain string) error {
+	if err := persistHopRules(ctx); err != nil {
+		return err
+	}
+	if !rulesV4Contains(chain) {
+		return fmt.Errorf("落盘验证失败：%s 里没有 %s（save 命令成功但内容未写入）", iptablesRulesV4, chain)
+	}
+	if err := ensurePersistEnabled(ctx); err != nil {
+		return err
 	}
 
 	return nil
@@ -891,20 +966,31 @@ func marshalHopAck(id int64, success bool, res any) AckResult {
 }
 
 // runFirewallHopApply 幂等地把「区间 UDP → 主端口」落到 nat 表，写后读回自验并持久化。
-func runFirewallHopApply(_ Paths, cmd Command) AckResult {
+func runFirewallHopApply(p Paths, cmd Command) AckResult {
 	var spec hopSpec
 	if err := json.Unmarshal(cmd.Payload, &spec); err != nil {
 		return AckResult{ID: cmd.ID, Success: false, Output: "载荷解析失败: " + err.Error()}
 	}
-	spec, r, err := spec.normalized()
-	if err != nil {
-		return AckResult{ID: cmd.ID, Success: false, Output: err.Error()}
-	}
 
 	ctx := context.Background()
+	res := applyHopCore(ctx, p, spec)
+	ok := res.Verified && res.Persisted
+
+	return marshalHopAck(cmd.ID, ok, res)
+}
+
+// applyHopCore apply 的主体：校验 → 装依赖 → 写规则 → 自验 → save+enable+落盘验证
+// → 期望状态落盘。面板指令路径与启动/重连对账路径共用，保证自愈写入的规则与
+// 面板 apply 一字不差。
+func applyHopCore(ctx context.Context, p Paths, spec hopSpec) hopChangeResult {
+	spec, r, err := spec.normalized()
+	if err != nil {
+		return hopChangeResult{Reason: err.Error()}
+	}
+
 	backend, installed, err := ensureHopBackend(ctx, true)
 	if err != nil {
-		return marshalHopAck(cmd.ID, false, hopChangeResult{Installed: installed, Reason: err.Error()})
+		return hopChangeResult{Installed: installed, Reason: err.Error()}
 	}
 	chain := hopChainName(spec.InboundID)
 	res := hopChangeResult{Backend: backend.Name, Chain: chain, Installed: installed}
@@ -912,18 +998,18 @@ func runFirewallHopApply(_ Paths, cmd Command) AckResult {
 	rules, err := readNatRules(ctx, backend)
 	if err != nil {
 		res.Reason = "读取 nat 表失败: " + err.Error()
-		return marshalHopAck(cmd.ID, false, res)
+		return res
 	}
 
 	if !chainExists(rules, chain) {
 		if _, err := iptRun(ctx, backend, "-t", "nat", "-N", chain); err != nil {
 			res.Reason = "创建链 " + chain + " 失败: " + err.Error()
-			return marshalHopAck(cmd.ID, false, res)
+			return res
 		}
 		res.Changes = append(res.Changes, "-N "+chain)
 		if rules, err = readNatRules(ctx, backend); err != nil {
 			res.Reason = "读取 nat 表失败: " + err.Error()
-			return marshalHopAck(cmd.ID, false, res)
+			return res
 		}
 	}
 
@@ -932,14 +1018,14 @@ func runFirewallHopApply(_ Paths, cmd Command) AckResult {
 	for _, stale := range plan.StaleJumps {
 		if _, err := iptRun(ctx, backend, append([]string{"-t", "nat", "-D", "PREROUTING"}, stale...)...); err != nil {
 			res.Reason = "删除旧跳转失败（" + joinArgs(stale) + "）: " + err.Error()
-			return marshalHopAck(cmd.ID, false, res)
+			return res
 		}
 		res.Changes = append(res.Changes, "-D PREROUTING "+joinArgs(stale))
 	}
 	for _, extra := range plan.ExtraRules {
 		if _, err := iptRun(ctx, backend, append([]string{"-t", "nat", "-D", chain}, extra...)...); err != nil {
 			res.Reason = "删除链内旧规则失败（" + joinArgs(extra) + "）: " + err.Error()
-			return marshalHopAck(cmd.ID, false, res)
+			return res
 		}
 		res.Changes = append(res.Changes, "-D "+chain+" "+joinArgs(extra))
 	}
@@ -949,7 +1035,7 @@ func runFirewallHopApply(_ Paths, cmd Command) AckResult {
 		args := hopChainRuleArgs(chain, spec.Proto, spec.MainPort)
 		if _, err := iptRun(ctx, backend, args...); err != nil {
 			res.Reason = "写入 REDIRECT 规则失败: " + err.Error()
-			return marshalHopAck(cmd.ID, false, res)
+			return res
 		}
 		res.Changes = append(res.Changes, "-A "+joinArgs(args[3:]))
 	}
@@ -957,7 +1043,7 @@ func runFirewallHopApply(_ Paths, cmd Command) AckResult {
 		args := []string{"-t", "nat", "-A", "PREROUTING", "-p", spec.Proto, "--dport", r.iptablesExpr(), "-j", chain}
 		if _, err := iptRun(ctx, backend, args...); err != nil {
 			res.Reason = "写入 PREROUTING 跳转失败: " + err.Error()
-			return marshalHopAck(cmd.ID, false, res)
+			return res
 		}
 		res.Changes = append(res.Changes, "-A PREROUTING -p "+spec.Proto+" --dport "+r.iptablesExpr()+" -j "+chain)
 	}
@@ -966,23 +1052,31 @@ func runFirewallHopApply(_ Paths, cmd Command) AckResult {
 	after, err := readNatRules(ctx, backend)
 	if err != nil {
 		res.Reason = "自验读取失败: " + err.Error()
-		return marshalHopAck(cmd.ID, false, res)
+		return res
 	}
 	verified, why := verifyHopState(spec, r, rulesOf(after, chain), rulesOf(after, "PREROUTING"))
 	res.Verified = verified
 	if !verified {
 		res.Reason = "自验不一致: " + why
-		return marshalHopAck(cmd.ID, false, res)
+		return res
 	}
 
 	// 持久化失败必须显式失败：重启后规则消失比不配更坑。
-	if err := persistHopRules(ctx); err != nil {
+	// save + enable + 落盘验证三者全过才算持久化成功（S1 事故修复）。
+	if err := ensurePersisted(ctx, chain); err != nil {
 		res.Reason = err.Error()
-		return marshalHopAck(cmd.ID, false, res)
+		return res
 	}
 	res.Persisted = true
 
-	return marshalHopAck(cmd.ID, true, res)
+	// 期望状态落盘：启动/重连对账（reconcileHopOnce）以此为基准自愈。
+	if err := upsertHopExpect(p, spec); err != nil {
+		// 期望文件写失败不影响本次 apply（规则与持久化已成立），
+		// 只回执里带一句警告；对账兜底缺失比写坏规则危害小。
+		res.Reason = "警告：期望状态落盘失败（自愈兜底不可用）: " + err.Error()
+	}
+
+	return res
 }
 
 // ── R3 firewall_hop_remove ─────────────────────────────────
@@ -992,7 +1086,7 @@ type hopRemovePayload struct {
 }
 
 // runFirewallHopRemove 删跳转 → 清本链规则 → 删链 → save；只动本入站自己的链。
-func runFirewallHopRemove(_ Paths, cmd Command) AckResult {
+func runFirewallHopRemove(p Paths, cmd Command) AckResult {
 	var payload hopRemovePayload
 	if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
 		return AckResult{ID: cmd.ID, Success: false, Output: "载荷解析失败: " + err.Error()}
@@ -1002,17 +1096,33 @@ func runFirewallHopRemove(_ Paths, cmd Command) AckResult {
 	}
 
 	ctx := context.Background()
+	res := removeHopCore(ctx, payload.InboundID)
+	// 只在真正删干净后才清期望状态：remove 失败时保留 expect，
+	// 重连对账还能把规则补回来（面板知道失败后会重试）。
+	if res.Verified && res.Persisted {
+		if err := removeHopExpect(p, payload.InboundID); err != nil {
+			res.Reason = "警告：期望状态删除失败（对账可能误报）: " + err.Error()
+		}
+	}
+
+	return marshalHopAck(cmd.ID, res.Verified && res.Persisted, res)
+}
+
+// removeHopCore remove 的主体：删跳转 → 清链 → 删链 → 自验 → save+enable+落盘验证。
+// 指令路径与对账路径共用（对账时发现 expect 里的入站在 nat 表已不存在也算健康，
+// 不会走这里；这里是面板显式 remove 的唯一执行体）。
+func removeHopCore(ctx context.Context, inboundID int) hopChangeResult {
 	backend, installed, err := ensureHopBackend(ctx, true)
 	if err != nil {
-		return marshalHopAck(cmd.ID, false, hopChangeResult{Installed: installed, Reason: err.Error()})
+		return hopChangeResult{Installed: installed, Reason: err.Error()}
 	}
-	chain := hopChainName(payload.InboundID)
+	chain := hopChainName(inboundID)
 	res := hopChangeResult{Backend: backend.Name, Chain: chain, Installed: installed}
 
 	rules, err := readNatRules(ctx, backend)
 	if err != nil {
 		res.Reason = "读取 nat 表失败: " + err.Error()
-		return marshalHopAck(cmd.ID, false, res)
+		return res
 	}
 
 	for _, jump := range rulesOf(rules, "PREROUTING") {
@@ -1021,19 +1131,19 @@ func runFirewallHopRemove(_ Paths, cmd Command) AckResult {
 		}
 		if _, err := iptRun(ctx, backend, append([]string{"-t", "nat", "-D", "PREROUTING"}, jump...)...); err != nil {
 			res.Reason = "删除跳转失败（" + joinArgs(jump) + "）: " + err.Error()
-			return marshalHopAck(cmd.ID, false, res)
+			return res
 		}
 		res.Changes = append(res.Changes, "-D PREROUTING "+joinArgs(jump))
 	}
 	if chainExists(rules, chain) {
 		if _, err := iptRun(ctx, backend, "-t", "nat", "-F", chain); err != nil {
 			res.Reason = "清空链 " + chain + " 失败: " + err.Error()
-			return marshalHopAck(cmd.ID, false, res)
+			return res
 		}
 		res.Changes = append(res.Changes, "-F "+chain)
 		if _, err := iptRun(ctx, backend, "-t", "nat", "-X", chain); err != nil {
 			res.Reason = "删除链 " + chain + " 失败: " + err.Error()
-			return marshalHopAck(cmd.ID, false, res)
+			return res
 		}
 		res.Changes = append(res.Changes, "-X "+chain)
 	}
@@ -1041,21 +1151,23 @@ func runFirewallHopRemove(_ Paths, cmd Command) AckResult {
 	after, err := readNatRules(ctx, backend)
 	if err != nil {
 		res.Reason = "自验读取失败: " + err.Error()
-		return marshalHopAck(cmd.ID, false, res)
+		return res
 	}
 	res.Verified = !chainExists(after, chain) && countJumpsTo(after, chain) == 0
 	if !res.Verified {
 		res.Reason = "自验不一致: 链或跳转仍存在"
-		return marshalHopAck(cmd.ID, false, res)
+		return res
 	}
 
-	if err := persistHopRules(ctx); err != nil {
+	// remove 也必须持久化：重启后「删掉」同样要生效（否则自愈/开机恢复会把
+	// 已删除的规则又带回来）。
+	if err := ensurePersisted(ctx, chain); err != nil {
 		res.Reason = err.Error()
-		return marshalHopAck(cmd.ID, false, res)
+		return res
 	}
 	res.Persisted = true
 
-	return marshalHopAck(cmd.ID, true, res)
+	return res
 }
 
 func countJumpsTo(rules []iptablesRule, chain string) int {
@@ -1082,6 +1194,10 @@ type hopChainStatus struct {
 type hopStatusResult struct {
 	Backend          string           `json:"backend"`
 	PersistAvailable bool             `json:"persist_available"`
+	// PersistEnabled netfilter-persistent 是否处于 enabled（开机才会恢复规则）。
+	// 只看 PersistAvailable 会骗人：包在但服务被 disable 时，save 照样成功、
+	// 重启后规则照样消失（S1 2026-11-30 事故）。旧面板不认识该字段，忽略即可。
+	PersistEnabled bool             `json:"persist_enabled"`
 	Chains           []hopChainStatus `json:"chains"`
 	Reason           string           `json:"reason,omitempty"`
 }
@@ -1092,7 +1208,8 @@ func runFirewallHopStatus(_ Paths, cmd Command) AckResult {
 	ctx := context.Background()
 	res := hopStatusResult{
 		Backend:          probeBackendName(ctx),
-		PersistAvailable: commandExists("netfilter-persistent"),
+		PersistAvailable: binExists("netfilter-persistent"),
+		PersistEnabled:   persistEnabled(ctx),
 		Chains:           []hopChainStatus{},
 	}
 	if !commandExists("iptables") {
