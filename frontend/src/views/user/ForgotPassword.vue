@@ -100,8 +100,8 @@ const sendEmailCode = async () => {
             </button>
           </div>
         </label>
-        <label class="fp-field"><span>新密码</span><Input v-model="password" type="password" placeholder="至少 6 位" :disabled="loading" /></label>
-        <label class="fp-field"><span>确认新密码</span><Input v-model="confirmPassword" type="password" placeholder="再次输入新密码" :disabled="loading" /></label>
+        <label class="fp-field"><span>新密码</span><Input v-model="password" type="password" autocomplete="new-password" placeholder="至少 6 位" :disabled="loading" /></label>
+        <label class="fp-field"><span>确认新密码</span><Input v-model="confirmPassword" type="password" autocomplete="new-password" placeholder="再次输入新密码" :disabled="loading" /></label>
         <button type="submit" class="fp-btn" :disabled="loading">
           <span v-if="loading" class="fp-btn-spinner"></span><span v-else>重置密码</span>
         </button>

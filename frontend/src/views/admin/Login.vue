@@ -95,7 +95,7 @@ const onSubmit = async () => {
         <label class="al-label">用户名</label>
         <Input v-model="username" placeholder="admin" :disabled="loading" />
         <label class="al-label">密码</label>
-        <Input v-model="password" type="password" placeholder="••••••" :disabled="loading" />
+        <Input v-model="password" type="password" autocomplete="current-password" placeholder="••••••" :disabled="loading" />
         <template v-if="needOtp">
           <label class="al-label">谷歌验证码</label>
           <Input v-model="otp" mono placeholder="6位动态验证码" maxlength="6" :disabled="loading" />

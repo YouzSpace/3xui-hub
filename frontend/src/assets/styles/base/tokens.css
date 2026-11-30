@@ -4,6 +4,14 @@
    Layout scale (radius / spacing / type) mirrors the admin reference so the
    skeleton measures identically. */
 
+/* 原生控件配色跟随主题（JS 里也会设 inline style，这里是兜底） */
+:root.light {
+  color-scheme: light;
+}
+:root.dark {
+  color-scheme: dark;
+}
+
 :root {
   /* ===== 1. 色彩系统 ===== */
 

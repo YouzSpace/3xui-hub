@@ -5,8 +5,22 @@
  * 边框用 --border-subtle，focus 走 1px ring（不用发光描边）。
  * mono prop forces JetBrains Mono
  */
-import { computed } from 'vue'
+import { computed, useAttrs } from 'vue'
 import Icon from '@/components/ui/Icon.vue'
+
+// 原生属性（autocomplete / name / inputmode / data-test …）要落到 <input> 上，
+// 但 class / style 必须留在外层 wrapper（大量页面用 <Input class="an-search"> 控制宽度）。
+// 所以关掉自动继承，自己分开绑。
+defineOptions({ inheritAttrs: false })
+const attrs = useAttrs()
+const inputAttrs = computed(() => {
+  const { class: _c, style: _s, ...rest } = attrs
+  return rest
+})
+const wrapAttrs = computed(() => ({
+  class: attrs.class,
+  style: attrs.style,
+}))
 
 const props = defineProps({
   modelValue: { type: [String, Number], default: '' },
@@ -35,8 +49,9 @@ const onInput = (e) => emit('update:modelValue', e.target.value)
 </script>
 
 <template>
-  <div class="ch-input-wrap" :class="{ 'ch-input-wrap--valid': valid, 'ch-input-wrap--invalid': invalid }">
+  <div class="ch-input-wrap" v-bind="wrapAttrs" :class="{ 'ch-input-wrap--valid': valid, 'ch-input-wrap--invalid': invalid }">
     <input
+      v-bind="inputAttrs"
       :type="type"
       :class="inputClass"
       :value="modelValue"

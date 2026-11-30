@@ -14,6 +14,9 @@ export const useThemeStore = defineStore('theme', () => {
     const el = document.documentElement
     el.classList.toggle('light', !isDark.value)
     el.classList.toggle('dark', isDark.value)
+    // 让浏览器原生控件（滚动条、下拉列表、自动填充底色、日期选择器）跟着主题走，
+    // 否则暗色页面里这些还是白底黑字。CSS 里也有一份兜底。
+    el.style.colorScheme = isDark.value ? 'dark' : 'light'
   }
 
   const toggle = () => {

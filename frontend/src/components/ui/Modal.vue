@@ -4,7 +4,34 @@
  * - overlay + var(--bg-elevated) card
  * - var(--shadow-lg) + var(--radius-xl)
  */
+import { onUnmounted, watch } from 'vue'
 import Icon from '@/components/ui/Icon.vue'
+
+/**
+ * 弹窗打开时锁住背景滚动。
+ *
+ * 后台的实际滚动容器是布局里的 .al-content（body 本身不滚），所以两个都要锁；
+ * 用模块级计数而不是每个实例自己 set/restore —— 弹窗可以叠加（详情里再开确认框），
+ * 内层关掉时不能把外层还需要的锁解掉。
+ */
+const SCROLL_TARGETS = () => [document.body, document.querySelector('.al-content')].filter(Boolean)
+const bodyOverflowLock = { count: 0, saved: [] }
+const lockBody = () => {
+  if (bodyOverflowLock.count === 0) {
+    bodyOverflowLock.saved = SCROLL_TARGETS().map((el) => [el, el.style.overflow])
+    bodyOverflowLock.saved.forEach(([el]) => (el.style.overflow = 'hidden'))
+  }
+  bodyOverflowLock.count += 1
+}
+const unlockBody = () => {
+  if (bodyOverflowLock.count === 0) return
+  bodyOverflowLock.count -= 1
+  if (bodyOverflowLock.count === 0) {
+    // 还原成原来的值（可能是空，也可能是布局自己设的 auto）
+    bodyOverflowLock.saved.forEach(([el, prev]) => (el.style.overflow = prev || ''))
+    bodyOverflowLock.saved = []
+  }
+}
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -17,6 +44,16 @@ const props = defineProps({
 })
 
 const emit = defineEmits(['update:modelValue', 'close'])
+
+// 打开锁滚动、关闭解锁；组件在打开状态下被卸载（路由切换）也要解
+watch(
+  () => props.modelValue,
+  (open) => (open ? lockBody() : unlockBody()),
+  { immediate: true },
+)
+onUnmounted(() => {
+  if (props.modelValue) unlockBody()
+})
 
 const forceClose = () => {
   emit("update:modelValue", false)
