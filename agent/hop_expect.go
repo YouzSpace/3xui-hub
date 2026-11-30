@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -111,11 +112,22 @@ func reconcileHopOnce(p Paths) {
 		} else {
 			why = "读取 nat 表失败: " + err.Error()
 		}
-		if ok && rulesV4Contains(chain) && persistEnabled(ctx) {
+		// 记录三类检查各自的状态：运行态、落盘、开机恢复，日志里能看出到底缺哪样。
+		reasons := []string{}
+		if !ok {
+			reasons = append(reasons, "运行态: "+why)
+		}
+		if !rulesV4Contains(chain) {
+			reasons = append(reasons, "落盘: rules.v4 无 "+chain)
+		}
+		if !persistEnabled(ctx) {
+			reasons = append(reasons, "开机恢复: netfilter-persistent 未启用")
+		}
+		if len(reasons) == 0 {
 			continue // 运行态 + 落盘 + 开机恢复全满足
 		}
 
-		logf("hop 对账：入站 %d 不满足（%s），重放 apply", spec.InboundID, why)
+		logf("hop 对账：入站 %d 不满足（%s），重放 apply", spec.InboundID, strings.Join(reasons, "；"))
 		res := applyHopCore(ctx, p, spec)
 		if res.Verified && res.Persisted {
 			logf("hop 对账：入站 %d 已自愈（%s）", spec.InboundID, chain)
