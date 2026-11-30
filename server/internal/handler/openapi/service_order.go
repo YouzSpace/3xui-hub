@@ -1,0 +1,375 @@
+package openapi
+
+// 下单主流程。
+//
+// 资金顺序不可颠倒：
+//   校验 → 建/找用户 → 扣余额（事务）→ 写订单 → 开通套餐 → 绑节点 → 建 client
+// 任何一步失败在扣款之后，都必须退款并把订单标记成 failed，绝不能「扣了钱没开通」。
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"math/big"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+
+	"controlhub-server/internal/handler/api"
+)
+
+var (
+	// ErrUnsupportedQuantity 当前只支持数量 1
+	ErrUnsupportedQuantity = errors.New("quantity must be 1")
+	// ErrActivateFailed 开通失败（钱已退）
+	ErrActivateFailed = errors.New("plan activation failed")
+)
+
+// CreateOrderRequest 下单入参（两个协议层各自翻译成这个结构）。
+type CreateOrderRequest struct {
+	PlanID     int64
+	Email      string
+	Quantity   int
+	ApiOrderNo string // 下游订单号，幂等键；为空则不幂等（不推荐）
+	Password   string // 买家指定密码；为空则服务端随机生成
+}
+
+// CreateOrderResult 下单结果。
+type CreateOrderResult struct {
+	Order    *OrderResult
+	Delivery *Delivery
+}
+
+// CreateOrder 下单。idempotent：同一个 ApiOrderNo 重复调用返回原订单，不重复扣款。
+func (s *Service) CreateOrder(ctx context.Context, client *Client, req CreateOrderRequest) (*CreateOrderResult, error) {
+	if client == nil {
+		return nil, ErrClientNotFound
+	}
+
+	// ① 幂等：这个下游订单号已经下过单，直接返回原单（下游重试不会二次扣款）
+	if strings.TrimSpace(req.ApiOrderNo) != "" {
+		if existing, err := s.store.FindOrderByApiNo(ctx, client.ID, req.ApiOrderNo); err == nil && existing > 0 {
+			o, gerr := s.GetOrder(ctx, client, existing)
+			if gerr != nil {
+				return nil, gerr
+			}
+			return &CreateOrderResult{Order: o}, nil
+		}
+	}
+
+	// ② 套餐 + 权限
+	product, err := s.GetProduct(ctx, client, req.PlanID)
+	if err != nil {
+		return nil, err
+	}
+	if !product.IsActive {
+		return nil, ErrPlanNotFound
+	}
+
+	// ③ 买家邮箱（认人：同邮箱续费，新邮箱建号）
+	email, err := normalizeEmail(req.Email)
+	if err != nil {
+		return nil, err
+	}
+
+	// ④ 数量：目前只支持 1（多份 = 多次下单，避免一次扣错钱）
+	qty := req.Quantity
+	if qty <= 0 {
+		qty = 1
+	}
+	if qty != 1 {
+		return nil, ErrUnsupportedQuantity
+	}
+
+	// ⑤ 金额（该对接方的成本价，分）
+	amount := product.Price
+	if amount <= 0 {
+		return nil, fmt.Errorf("套餐 %d 成本价为 0，请先在后台给该对接方配置价格", product.ID)
+	}
+
+	// ⑥ 找/建用户
+	userID, isNewUser, plainPassword, err := s.findOrCreateUser(ctx, email, req.Password)
+	if err != nil {
+		return nil, err
+	}
+
+	orderNo := s.genOrderNo()
+
+	// ⑦ 扣款（事务 + 行锁，余额不足直接拒）
+	if _, err := s.store.DeductBalance(ctx, client.ID, amount, 0,
+		"API 下单 "+orderNo+" 套餐 "+product.Name); err != nil {
+		return nil, err
+	}
+
+	// ⑧ 写订单
+	orderID, err := s.insertOrder(ctx, client, userID, product, orderNo, req.ApiOrderNo, amount)
+	if err != nil {
+		// 订单没写成功 → 把钱退回去，余额不能悬空
+		if _, rerr := s.store.AddBalance(ctx, client.ID, amount, "refund",
+			"下单写库失败退款 "+orderNo, 0); rerr != nil {
+			s.logger.Printf("openapi: 退款失败（需人工处理）client=%d order=%s amount=%d err=%v",
+				client.ID, orderNo, amount, rerr)
+		}
+		return nil, err
+	}
+
+	// ⑨ 开通套餐
+	if err := s.activatePlan(ctx, userID, product.ID); err != nil {
+		s.failOrder(ctx, client, orderID, orderNo, amount, "开通失败: "+err.Error())
+		return nil, fmt.Errorf("%w: %w", ErrActivateFailed, err)
+	}
+
+	// ⑩ 绑节点（复用支付链路同一个调度器）。
+	// 失败只记日志：钱已收、套餐已生效，绑节点由后台任务会补上，不能因此把订单判失败。
+	if s.assignNodes != nil {
+		if aerr := s.assignNodes(ctx, userID); aerr != nil {
+			s.logger.Printf("openapi: 绑节点失败 order=%s user=%d err=%v", orderNo, userID, aerr)
+		}
+	}
+
+	// ⑪ 建 client（3x-ui / 裸内核），失败同样只记日志
+	if s.provisioner != nil {
+		if perr := s.provisioner.Dispatch(ctx, &api.User{
+			ID:       userID,
+			Email:    sql.NullString{String: email, Valid: true},
+			Protocol: "vless",
+		}); perr != nil {
+			s.logger.Printf("openapi: 下发 client 失败 order=%s user=%d err=%v", orderNo, userID, perr)
+		}
+	}
+
+	order, err := s.GetOrder(ctx, client, orderID)
+	if err != nil {
+		return nil, err
+	}
+
+	delivery := s.buildDelivery(ctx, userID, email, plainPassword, isNewUser)
+	order.Delivery = delivery
+	return &CreateOrderResult{Order: order, Delivery: delivery}, nil
+}
+
+// failOrder 开通失败时把订单标 failed 并把钱退回对接方余额。
+func (s *Service) failOrder(ctx context.Context, client *Client, orderID uint64, orderNo string, amount int64, reason string) {
+	if _, err := s.db.ExecContext(ctx,
+		"UPDATE orders SET status = 'failed', updated_at = NOW() WHERE id = ?", orderID); err != nil {
+		s.logger.Printf("openapi: 标记订单失败出错 order=%s err=%v", orderNo, err)
+	}
+	if _, err := s.store.AddBalance(ctx, client.ID, amount, "refund", "开通失败退款 "+orderNo+" "+reason, 0); err != nil {
+		s.logger.Printf("openapi: 退款失败（需人工处理）client=%d order=%s amount=%d err=%v",
+			client.ID, orderNo, amount, err)
+	}
+}
+
+// findOrCreateUser 按邮箱找用户，没有就建号。
+// 返回 (用户 id, 是否新建, 明文密码)。续费时明文密码为空。
+func (s *Service) findOrCreateUser(ctx context.Context, email, wantPassword string) (uint64, bool, string, error) {
+	var id uint64
+	err := s.db.QueryRowContext(ctx,
+		"SELECT id FROM users WHERE email = ? ORDER BY id LIMIT 1", email).Scan(&id)
+	if err == nil {
+		return id, false, "", nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return 0, false, "", err
+	}
+
+	// 新号：密码优先用买家指定的，没给就随机 12 位
+	plain := strings.TrimSpace(wantPassword)
+	if plain == "" {
+		plain = randomPassword(12)
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(plain), bcrypt.DefaultCost)
+	if err != nil {
+		return 0, false, "", err
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	res, err := s.db.ExecContext(ctx,
+		"INSERT INTO users (email, password, token, uuid, protocol, enabled, created_at, updated_at) "+
+			"VALUES (?, ?, ?, ?, 'vless', 1, ?, ?)",
+		email, string(hash), "sub_"+randomHex(16), newUUIDv4(), now, now)
+	if err != nil {
+		// 并发下可能有人抢先建了同一个邮箱，再查一次
+		var raceID uint64
+		if qerr := s.db.QueryRowContext(ctx,
+			"SELECT id FROM users WHERE email = ? LIMIT 1", email).Scan(&raceID); qerr == nil {
+			return raceID, false, "", nil
+		}
+		return 0, false, "", err
+	}
+	newID, err := res.LastInsertId()
+	if err != nil {
+		return 0, false, "", err
+	}
+	return uint64(newID), true, plain, nil
+}
+
+// activatePlan 开通套餐：复用支付链路的计算口径和写入实现。
+func (s *Service) activatePlan(ctx context.Context, userID uint64, planID int64) error {
+	var (
+		p                              api.PlanRow
+		months, monthly, period, total sql.NullInt64
+		isActive                       int
+		price, resetPrice              string
+		includeLocal                   int
+	)
+	err := s.db.QueryRowContext(ctx,
+		"SELECT id, name, type, is_active, months, monthly_traffic, period_traffic, total_traffic, "+
+			"price, COALESCE(reset_price,'0'), COALESCE(include_local,1) FROM plans WHERE id = ?",
+		planID).Scan(&p.ID, &p.Name, &p.Type, &isActive, &months, &monthly, &period,
+		&total, &price, &resetPrice, &includeLocal)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrPlanNotFound
+		}
+		return err
+	}
+	p.IsActive = isActive == 1
+	p.Months = months
+	p.MonthlyTraffic = monthly
+	p.PeriodTraffic = period
+	p.TotalTraffic = total
+	p.Price = price
+	p.ResetPrice = resetPrice
+	p.IncludeLocal = includeLocal == 1
+
+	fields := api.BuildPlanFields(&p, s.now())
+	return s.payStore.ApplyPlanFields(ctx, userID, fields)
+}
+
+// insertOrder 写一条 orders 记录（来源标记成 API，便于对账）。
+func (s *Service) insertOrder(ctx context.Context, client *Client, userID uint64, product *Product,
+	orderNo, apiOrderNo string, amount int64) (uint64, error) {
+	now := time.Now().UTC().Truncate(time.Second)
+	amountDec := centsToDecimal(amount)
+
+	var apiNo any
+	if strings.TrimSpace(apiOrderNo) != "" {
+		apiNo = strings.TrimSpace(apiOrderNo)
+	}
+
+	res, err := s.db.ExecContext(ctx,
+		"INSERT INTO orders (order_no, user_id, order_type, plan_id, amount, original_amount, "+
+			"discount_code_id, discount_amount, status, payment_config_id, payment_driver_type, "+
+			"trade_no, paid_at, pay_ip, created_at, updated_at, api_client_id, api_order_no) "+
+			"VALUES (?, ?, 'plan', ?, ?, ?, NULL, NULL, 'paid', NULL, 'api', NULL, ?, '', ?, ?, ?, ?)",
+		// 10 个占位符：order_no, user_id, plan_id, amount, original_amount,
+		//             paid_at, created_at, updated_at, api_client_id, api_order_no
+		orderNo, userID, product.ID, amountDec, amountDec, now, now, now, client.ID, apiNo)
+	if err != nil {
+		return 0, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	return uint64(id), nil
+}
+
+// buildDelivery 组装交付信息（买家拿它登录面板）。
+func (s *Service) buildDelivery(ctx context.Context, userID uint64, email, plainPassword string, isNew bool) *Delivery {
+	d := &Delivery{
+		Email:     email,
+		Password:  plainPassword, // 只有新建号才有值，续费为空
+		IsNewUser: isNew,
+	}
+	var expired sql.NullTime
+	if err := s.db.QueryRowContext(ctx,
+		"SELECT expired_at FROM users WHERE id = ?", userID).Scan(&expired); err == nil && expired.Valid {
+		d.ExpiredAt = expired.Time.Format("2006-01-02")
+	}
+	if base := s.siteBaseURL(ctx); base != "" {
+		d.LoginURL = base
+	}
+	return d
+}
+
+// siteBaseURL 取站点地址（交付信息里给买家直接用）。
+//
+// 没有 site_url 这个配置项，改用域名表里启用中的主域名（is_primary 优先）。
+// 有证书的走 https，没配证书的降级 http —— 买家点开就能到登录页。
+func (s *Service) siteBaseURL(ctx context.Context) string {
+	var (
+		domain  string
+		sslStat sql.NullString
+	)
+	err := s.db.QueryRowContext(ctx,
+		"SELECT domain, ssl_status FROM domains WHERE enabled = 1 "+
+			"ORDER BY is_primary DESC, id LIMIT 1").Scan(&domain, &sslStat)
+	if err != nil {
+		return ""
+	}
+	domain = strings.TrimRight(strings.TrimSpace(domain), "/")
+	if domain == "" {
+		return ""
+	}
+	if strings.HasPrefix(domain, "http://") || strings.HasPrefix(domain, "https://") {
+		return domain
+	}
+	scheme := "https://"
+	if st := strings.ToLower(strings.TrimSpace(sslStat.String)); st == "" || st == "none" || st == "failed" {
+		scheme = "http://"
+	}
+	return scheme + domain
+}
+
+// ---- 随机工具 ----
+
+// genOrderNo 与支付链路同格式：14 位时间 + 6 位随机。
+func (s *Service) genOrderNo() string {
+	return s.now().UTC().Format("20060102150405") + fmt.Sprintf("%06d", randInt(1000000))
+}
+
+func randInt(max int) int {
+	if max <= 0 {
+		return 0
+	}
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(max)))
+	if err != nil {
+		return int(time.Now().UnixNano() % int64(max))
+	}
+	return int(n.Int64())
+}
+
+func randomHex(n int) string {
+	buf := make([]byte, n)
+	if _, err := rand.Read(buf); err != nil {
+		return fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(buf)
+}
+
+// randomPassword 生成 n 位随机密码（去掉容易看错的 0O1lI）。
+func randomPassword(n int) string {
+	const alphabet = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	out := make([]byte, n)
+	for i := range out {
+		out[i] = alphabet[randInt(len(alphabet))]
+	}
+	return string(out)
+}
+
+// newUUIDv4 标准 v4 UUID（小写，8-4-4-4-12）。
+func newUUIDv4() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("%016x-0000-4000-8000-000000000000", time.Now().UnixNano())
+	}
+	b[6] = (b[6] & 0x0F) | 0x40
+	b[8] = (b[8] & 0x3F) | 0x80
+	var dst [36]byte
+	hex.Encode(dst[0:8], b[0:4])
+	dst[8] = '-'
+	hex.Encode(dst[9:13], b[4:6])
+	dst[13] = '-'
+	hex.Encode(dst[14:18], b[6:8])
+	dst[18] = '-'
+	hex.Encode(dst[19:23], b[8:10])
+	dst[23] = '-'
+	hex.Encode(dst[24:36], b[10:16])
+	return string(dst[:])
+}

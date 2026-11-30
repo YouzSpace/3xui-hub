@@ -22,6 +22,7 @@ import (
 	"controlhub-server/internal/collector"
 	"controlhub-server/internal/handler/admin"
 	"controlhub-server/internal/handler/api"
+	"controlhub-server/internal/handler/openapi"
 	"controlhub-server/internal/httpx"
 	"controlhub-server/internal/metrics"
 	"controlhub-server/internal/nodeapi"
@@ -141,6 +142,30 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	payHandlers := api.NewPaymentHandlers(apiHandler, payStore, paySvc)
 	payHandlers.RegisterPayment(r)
 
+	// ── 对外 API（供货接口）──
+	// 两个协议层（通用 OpenAPI / 独角兽）共用同一套业务逻辑，只是认证和响应形状不同。
+	// 加新平台只需在 openapi 包新建文件实现 Platform 接口，这里不用动。
+	// db 为 nil 只出现在「只测路由/中间件」的单元测试里，这时不挂对外 API。
+	var openapiSvc *openapi.Service
+	if db != nil {
+		openapiSvc = openapi.NewService(openapi.Deps{
+			DB:          db,
+			AppKey:      cfg.AppKey,
+			Logger:      logger,
+			Provisioner: provisioner,
+			AssignNodes: func(ctx context.Context, userID uint64) error {
+				_, err := sched.Assign(ctx, userID)
+				return err
+			},
+			PruneNodes: sched.PrunePlanRegions,
+		})
+	}
+	if openapiSvc != nil {
+		for _, plat := range openapi.AllPlatforms() {
+			plat.RegisterRoutes(r, openapiSvc)
+		}
+	}
+
 	// 用户端补充端点（sync-traffic / invite / discount）
 	// sync-traffic 同样接 asyncSvc：用户端也会建 traffic_sync 任务，手搓 INSERT 一样永远 pending。
 	userExtras := api.NewUserExtras(apiHandler, db, asyncSvc, payStore, paySvc).
@@ -193,6 +218,11 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 
 	// 教程 / 优惠码 / 站点配置（代理商城与 Webshare 上游已下线，不再挂载）。
 	adminHandler.Register(adminGroup)
+
+	// 对外 API 的后台管理（平台列表 / 对接方 / 余额 / 订单 / 文档）
+	if openapiSvc != nil {
+		openapi.NewAdminDomain(openapiSvc).Register(adminGroup)
+	}
 
 	// 邮件域：必须在用户域之前构造 —— 续费/重置流量要用它解锁自动通知的防重标记，
 	// collector 的流量用尽通知也要走同一个邮件队列。

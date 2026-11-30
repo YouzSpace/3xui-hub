@@ -281,6 +281,17 @@ export const adminApi = {
 
   // 邮箱
   // 人机验证配置（独立域，和邮件设置无关）
+  // 对外 API（供货接口）
+  apiPlatforms: () => client.get('/admin-api/api/platforms'),
+  apiClients: (platform) =>
+    client.get('/admin-api/api/clients' + (platform ? `?platform=${encodeURIComponent(platform)}` : '')),
+  apiCreateClient: (data) => client.post('/admin-api/api/clients', data),
+  apiUpdateClient: (id, data) => client.put(`/admin-api/api/clients/${id}`, data),
+  apiResetSecret: (id) => client.post(`/admin-api/api/clients/${id}/secret`),
+  apiAdjustBalance: (id, data) => client.post(`/admin-api/api/clients/${id}/balance`, data),
+  apiClientLogs: (id) => client.get(`/admin-api/api/clients/${id}/logs`),
+  apiOrders: (clientId) => client.get(`/admin-api/api/orders?client_id=${clientId || 0}`),
+  apiDocs: (platform) => client.get('/admin-api/api/docs' + (platform ? `?platform=${encodeURIComponent(platform)}` : '')),
   getCaptcha: () => client.get('/admin-api/captcha'),
   saveCaptcha: (data) => client.put('/admin-api/captcha', data),
   getEmail: () => client.get('/admin-api/email'),
