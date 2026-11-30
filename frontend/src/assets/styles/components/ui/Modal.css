@@ -47,6 +47,9 @@
 }
 .ch-modal-body {
   padding: var(--space-6);
+  /* 竖向滚动按需，横向一律不滚：内容宽了应由子元素自己收缩/省略，
+     弹窗能左右拖动是 bug 不是特性 */
+  overflow-x: hidden;
   overflow-y: auto;
 }
 .ch-modal-footer {

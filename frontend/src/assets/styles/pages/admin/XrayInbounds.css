@@ -141,6 +141,8 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  /* grid 项默认 min-width:auto，说明文字 nowrap 会把它撑宽 → 弹窗横向滚动 */
+  min-width: 0;
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
@@ -163,6 +165,7 @@
   color: var(--text-primary);
 }
 .an-preset-desc {
+  min-width: 0;
   font-size: var(--text-xs);
   color: var(--text-muted);
   overflow: hidden;

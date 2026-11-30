@@ -30,7 +30,6 @@ import { statusOf, protocolLabel } from '@/components/admin/inbound/inboundDispl
 import { INBOUND_CTX } from '@/components/admin/inbound/formContext'
 import InboundTable from '@/components/admin/inbound/InboundTable.vue'
 import InboundCardView from '@/components/admin/inbound/InboundCardView.vue'
-import InboundListView from '@/components/admin/inbound/InboundListView.vue'
 import InboundFormModal from '@/components/admin/inbound/InboundFormModal.vue'
 import InboundScanModal from '@/components/admin/inbound/InboundScanModal.vue'
 import InboundHopModal from '@/components/admin/inbound/InboundHopModal.vue'
@@ -59,12 +58,12 @@ const writePref = (key, value) => {
 /* ── 视图 / 筛选 / 排序（的三视图 + 五维筛选 + 排序） ────────── */
 
 const VIEW_KEY = 'inbounds-view-mode'
-const VIEW_MODES = ['cards', 'table', 'list']
+const VIEW_MODES = ['cards', 'table']
 const viewMode = ref(readPref(VIEW_KEY, VIEW_MODES, 'cards'))
 watch(viewMode, (v) => writePref(VIEW_KEY, v))
 
 const SORT_KEY = 'inbounds-sort-mode'
-const SORT_MODES = ['default', 'name_asc', 'port_asc']
+const SORT_MODES = ['default', 'name_asc']
 const sortMode = ref(readPref(SORT_KEY, SORT_MODES, 'default'))
 watch(sortMode, (v) => writePref(SORT_KEY, v))
 
@@ -72,7 +71,6 @@ const search = ref('')
 const serverFilter = ref('all')
 const regionFilter = ref('all')
 const protocolFilter = ref('all')
-const relayFilter = ref('all') // all / relayed / direct
 const statusFilter = ref('all') // all / running / issue / disabled
 
 /* ── 数据：全部 xray 服务器 × 各自入站 ──────────────────────────── */
@@ -196,16 +194,9 @@ const protocolOptionsAll = computed(() => {
   ]
 })
 
-const relayOptions = [
-  { label: '全部（中转 / 直连）', value: 'all' },
-  { label: '仅已中转', value: 'relayed' },
-  { label: '仅直连', value: 'direct' },
-]
-
 const sortOptions = [
   { label: '默认排序', value: 'default' },
   { label: '名称升序', value: 'name_asc' },
-  { label: '端口升序', value: 'port_asc' },
 ]
 
 const statusOptions = [
@@ -229,8 +220,6 @@ const filtered = computed(() => {
     if (serverFilter.value !== 'all' && ib.__nodeId !== serverFilter.value) return false
     if (regionFilter.value !== 'all' && (ib.__regionName || '') !== regionFilter.value) return false
     if (protocolFilter.value !== 'all' && ib.protocol !== protocolFilter.value) return false
-    if (relayFilter.value === 'relayed' && !ib.__relayed) return false
-    if (relayFilter.value === 'direct' && ib.__relayed) return false
     if (statusFilter.value !== 'all' && statusOf(ib).key !== statusFilter.value) return false
     if (kw) {
       const hay = [ib.tag, ib.remark, String(ib.port), protocolLabel(ib.protocol), ib.__nodeName]
@@ -266,7 +255,6 @@ const hasFilters = computed(
     serverFilter.value !== 'all' ||
     regionFilter.value !== 'all' ||
     protocolFilter.value !== 'all' ||
-    relayFilter.value !== 'all' ||
     statusFilter.value !== 'all',
 )
 
@@ -472,83 +460,56 @@ const selectedIdsForTable = computed({
 <template>
 <div class="ib-page">
   <div class="an-head">
-    <div>
-      <h1 class="ch-page-title">节点</h1>
-      <p class="ch-desc">
-        客户端最终连上的入口：入站 = 协议 / 端口 / 传输 / 安全层。Reality 密钥由面板生成并随配置下发，节点零操作。
-      </p>
-    </div>
-    <div class="ib-head-actions">
-      <Button variant="ghost" size="sm" title="刷新" :loading="loading" @click="reload">
-        <Icon name="refresh" :size="16" /> <span class="ib-btn-label">刷新</span>
-      </Button>
+    <h1 class="ch-page-title">节点</h1>
+    <div class="an-head-actions">
+      <Input v-model="search" placeholder="搜索名称 / 备注 / 端口..." class="an-search" />
+      <Select v-model="serverFilter" :options="serverOptions" size="sm" wrapper-class="an-filter" aria-label="按服务器筛选" />
+      <Select v-model="regionFilter" :options="regionOptions" size="sm" wrapper-class="an-filter" aria-label="按地区筛选" />
+      <Select v-model="protocolFilter" :options="protocolOptionsAll" size="sm" wrapper-class="an-filter" aria-label="按协议筛选" />
+      <Select v-model="statusFilter" :options="statusOptions" size="sm" wrapper-class="an-filter" aria-label="按运行状态筛选" />
+      <Select v-model="sortMode" :options="sortOptions" size="sm" wrapper-class="an-filter" aria-label="排序方式" />
+      <Button v-if="hasFilters" variant="ghost" size="sm" @click="resetFilters">清除筛选</Button>
       <Button variant="primary" size="sm" title="新建入站" :disabled="!canCreate" @click="openCreate">
         <Icon name="plus" :size="16" /> <span class="ib-btn-label">新建入站</span>
       </Button>
+      <div class="an-viewswitch" role="group" aria-label="视图模式">
+        <button
+          type="button"
+          class="an-vbtn"
+          :class="{ active: viewMode === 'cards' }"
+          title="卡片视图"
+          aria-label="卡片视图"
+          @click="viewMode = 'cards'"
+        >
+          <Icon name="layers" :size="16" /><span class="an-vbtn-text">卡片</span>
+        </button>
+        <button
+          type="button"
+          class="an-vbtn"
+          :class="{ active: viewMode === 'table' }"
+          title="表格视图"
+          aria-label="表格视图"
+          @click="viewMode = 'table'"
+        >
+          <Icon name="menu" :size="16" /><span class="an-vbtn-text">表格</span>
+        </button>
+      </div>
     </div>
   </div>
 
   <p v-if="loadError" class="ib-warn">{{ loadError }}</p>
 
-  <!-- ── 工具栏：搜索 / 五维筛选 / 排序 / 视图 ── -->
-  <Card class="ib-toolbar-card">
-    <div class="ib-toolbar">
-      <div class="ib-search">
-        <Icon name="search" :size="16" />
-        <Input v-model="search" placeholder="搜索名称、备注、端口" size="sm" />
-      </div>
-      <div class="ib-filters">
-        <Select v-model="serverFilter" :options="serverOptions" size="sm" wrapper-class="ib-filter" aria-label="按服务器筛选" />
-        <Select v-model="regionFilter" :options="regionOptions" size="sm" wrapper-class="ib-filter" aria-label="按地区筛选" />
-        <Select v-model="protocolFilter" :options="protocolOptionsAll" size="sm" wrapper-class="ib-filter" aria-label="按协议筛选" />
-        <Select v-model="relayFilter" :options="relayOptions" size="sm" wrapper-class="ib-filter" aria-label="按是否中转筛选" />
-        <Select v-model="statusFilter" :options="statusOptions" size="sm" wrapper-class="ib-filter" aria-label="按运行状态筛选" />
-        <Select v-model="sortMode" :options="sortOptions" size="sm" wrapper-class="ib-filter" aria-label="排序方式" />
-        <Button v-if="hasFilters" variant="ghost" size="sm" @click="resetFilters">清除筛选</Button>
-      </div>
-      <div class="ib-viewswitch" role="group" aria-label="视图模式">
-        <button
-          type="button"
-          class="ib-vbtn"
-          :class="{ active: viewMode === 'cards' }"
-          title="卡片"
-          @click="viewMode = 'cards'"
-        >
-          <Icon name="layers" :size="15" /> <span class="ib-vbtn-text">卡片</span>
-        </button>
-        <button
-          type="button"
-          class="ib-vbtn"
-          :class="{ active: viewMode === 'table' }"
-          title="表格"
-          @click="viewMode = 'table'"
-        >
-          <Icon name="menu" :size="15" /> <span class="ib-vbtn-text">表格</span>
-        </button>
-        <button
-          type="button"
-          class="ib-vbtn"
-          :class="{ active: viewMode === 'list' }"
-          title="紧凑列表"
-          @click="viewMode = 'list'"
-        >
-          <Icon name="inbox" :size="15" /> <span class="ib-vbtn-text">列表</span>
-        </button>
-      </div>
-    </div>
-
-    <!-- 状态计数（这里用计数展示 + 状态下拉） -->
-    <div class="ib-statusbar">
-      <span class="an-summary-chip">全部 <strong>{{ statusCounts.all }}</strong></span>
-      <span class="an-summary-chip">运行中 <strong>{{ statusCounts.running }}</strong></span>
-      <span class="an-summary-chip" :class="{ 'an-summary-chip--zero': !statusCounts.issue }">
-        异常 <strong>{{ statusCounts.issue }}</strong>
-      </span>
-      <span class="an-summary-chip" :class="{ 'an-summary-chip--zero': !statusCounts.disabled }">
-        已停用 <strong>{{ statusCounts.disabled }}</strong>
-      </span>
-    </div>
-  </Card>
+  <!-- 状态计数（服务器页没有这一块，节点页保留，样式用同一套 token） -->
+  <div class="ib-statusbar">
+    <span class="an-summary-chip">全部 <strong>{{ statusCounts.all }}</strong></span>
+    <span class="an-summary-chip">运行中 <strong>{{ statusCounts.running }}</strong></span>
+    <span class="an-summary-chip" :class="{ 'an-summary-chip--zero': !statusCounts.issue }">
+      异常 <strong>{{ statusCounts.issue }}</strong>
+    </span>
+    <span class="an-summary-chip" :class="{ 'an-summary-chip--zero': !statusCounts.disabled }">
+      已停用 <strong>{{ statusCounts.disabled }}</strong>
+    </span>
+  </div>
 
   <!-- ── 批量操作条 ── -->
   <div class="ib-bulkbar">
@@ -590,17 +551,6 @@ const selectedIdsForTable = computed({
     @edit="openEdit"
     @delete="remove"
     @hop="openHopFor"
-    @share="openShareFor"
-  />
-
-  <!-- ── 紧凑列表视图（按服务器分组） ── -->
-  <InboundListView
-    v-else-if="viewMode === 'list'"
-    :groups="groups"
-    :selected-keys="selectedKeys"
-    @toggle-row="toggleRow"
-    @edit="openEdit"
-    @delete="remove"
     @share="openShareFor"
   />
 
