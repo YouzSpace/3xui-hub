@@ -349,6 +349,14 @@ export const adminApi = {
 
   // xray 节点配置：入站
   listXrayInbounds: (nodeId) => client.get(`/admin-api/nodes/${nodeId}/xray-inbounds`),
+  // 跨服务器扁平入站分页（issue #160）：「全部服务器」模式走这一条，不再逐台并发拉。
+  // data 是当前页数组（每条带 node_id / node_name / node_online / relayed），分页信息在 .pagination。
+  // params 除 { page, per_page } 外还支持筛选（都可选，不传 = 不筛选；后端同条件算 total）：
+  //   q        关键词（tag / remark / 端口 / 协议展示名 / 节点名）
+  //   protocol 协议精确值
+  //   status   running | issue | disabled（与前端 statusOf() 同口径）
+  //   region   地区名（地区下拉的 value）或数字 id
+  listAllXrayInbounds: (params, config) => client.get('/admin-api/xray-inbounds', { params, ...config }),
   createXrayInbound: (nodeId, data) => client.post(`/admin-api/nodes/${nodeId}/xray-inbounds`, data),
   updateXrayInbound: (nodeId, id, data) => client.put(`/admin-api/nodes/${nodeId}/xray-inbounds/${id}`, data),
   deleteXrayInbound: (nodeId, id) => client.delete(`/admin-api/nodes/${nodeId}/xray-inbounds/${id}`),

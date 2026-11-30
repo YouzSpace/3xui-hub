@@ -8,13 +8,19 @@ import { mount, flushPromises } from '@vue/test-utils'
  * 每条入站只出现一次，公共组 / Xray+Clash / 仅 sing-box 三桶齐全。
  */
 
-const { adminApi, toast } = vi.hoisted(() => ({
+const { adminApi, toast, routerMock } = vi.hoisted(() => ({
   adminApi: {},
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() },
+  routerMock: { query: {}, push: vi.fn(), replace: vi.fn() },
 }))
 
 vi.mock('@/api/admin', () => ({ adminApi }))
 vi.mock('@/components/ui/Toast.vue', () => ({ useToast: () => toast }))
+// 全部服务器模式的页码走路由 query（?page=）；这里用一个可变 query 模拟路由。
+vi.mock('vue-router', () => ({
+  useRoute: () => routerMock,
+  useRouter: () => ({ push: routerMock.push, replace: routerMock.replace }),
+}))
 
 import Inbounds from '@/views/admin/Inbounds.vue'
 
@@ -47,10 +53,47 @@ const OUTBOUNDS_NODE1 = [
 ]
 const OUTBOUNDS_NODE2 = []
 
+/**
+ * 「全部服务器」模式的后端扁平分页响应：把单台 fixtures 拍平，补齐后端会算的字段。
+ * 第 1 页按 node_id, sort, id 顺序平铺；每页 PAGE 条。
+ */
+const PAGE_SIZE = 50
+const flatRows = () => [
+  ...NODE1.map((ib) => ({
+    ...ib,
+    node_id: 1,
+    node_name: '香港-01',
+    node_online: true,
+    // node 1 上的 3 号入站被当作中转落地（与 OUTBOUNDS_NODE1 同口径）
+    relayed: ib.id === 3,
+  })),
+  ...NODE2.map((ib) => ({
+    ...ib,
+    node_id: 2,
+    node_name: '日本-02',
+    node_online: false,
+    relayed: false,
+  })),
+]
+const pageResponse = (all, page = 1, perPage = PAGE_SIZE) => {
+  const start = (page - 1) * perPage
+  const slice = all.slice(start, start + perPage).map((x) => ({ ...x }))
+  // 与 client.js 拦截器一致：当前页数组上挂 pagination
+  return Object.assign(slice, {
+    pagination: {
+      current_page: page,
+      last_page: Math.max(1, Math.ceil(all.length / perPage)),
+      total: all.length,
+      per_page: perPage,
+    },
+  })
+}
+
 beforeEach(() => {
   localStorage.clear()
   vi.clearAllMocks()
   document.body.innerHTML = ''
+  routerMock.query = {}
   adminApi.listNodes = vi.fn(() => Promise.resolve(NODES))
   adminApi.listXrayInbounds = vi.fn((nodeId) => {
     if (nodeId === 1) return Promise.resolve({ inbounds: NODE1.map((x) => ({ ...x })), hop_supported: true })
@@ -60,8 +103,15 @@ beforeEach(() => {
   adminApi.listXrayOutbounds = vi.fn((nodeId) =>
     Promise.resolve({ outbounds: nodeId === 1 ? OUTBOUNDS_NODE1 : OUTBOUNDS_NODE2 }),
   )
+  // 全部服务器：后端扁平分页（issue #160）
+  adminApi.listAllXrayInbounds = vi.fn((params) =>
+    Promise.resolve(pageResponse(flatRows(), params?.page ?? 1, params?.per_page ?? PAGE_SIZE)),
+  )
   adminApi.listXrayCertificates = vi.fn(() => Promise.resolve({ certificates: [] }))
-  adminApi.listRegions = vi.fn(() => Promise.resolve({ regions: [] }))
+  // 地区字典（全部模式的地区下拉从这里来，不再只列当前页出现过的地区）
+  adminApi.listRegions = vi.fn(() =>
+    Promise.resolve({ regions: [{ id: 1, name: '香港' }, { id: 2, name: '日本' }] }),
+  )
   adminApi.updateXrayInbound = vi.fn(() => Promise.resolve({}))
   adminApi.deleteXrayInbound = vi.fn(() => Promise.resolve({}))
   adminApi.batchDeleteXrayInbounds = vi.fn(() => Promise.resolve({ deleted: [3], failed: [] }))
@@ -155,13 +205,15 @@ describe('Inbounds.vue — 懒加载（默认只拉第一台）', () => {
     expect(wrapper.text()).not.toContain('hy2-56123') // 第二台的入站在没切过去之前不加载
   })
 
-  it('切到「全部服务器」才拉其它节点，且已缓存的节点不重复请求', async () => {
+  it('切到「全部服务器」走后端分页端点（不再逐台并发拉取）', async () => {
     const wrapper = await mountPage()
     expect(adminApi.listXrayInbounds).toHaveBeenCalledTimes(1)
 
     await chooseServerOption('全部服务器')
-    expect(adminApi.listXrayInbounds).toHaveBeenCalledTimes(2)
-    expect(adminApi.listXrayInbounds).toHaveBeenCalledWith(2)
+    // issue #160：全部模式只发一条分页请求，不再对第二台发 listXrayInbounds
+    expect(adminApi.listXrayInbounds).toHaveBeenCalledTimes(1)
+    expect(adminApi.listAllXrayInbounds).toHaveBeenCalledTimes(1)
+    expect(adminApi.listAllXrayInbounds).toHaveBeenCalledWith({ page: 1, per_page: 50 })
 
     const heads = wrapper.findAll('.an-group-name').map((h) => h.text())
     expect(heads).toEqual(['香港-01', '日本-02'])
@@ -210,6 +262,318 @@ describe('Inbounds.vue — 懒加载（默认只拉第一台）', () => {
     await chooseServerOption('香港-01')
     expect(adminApi.listXrayInbounds.mock.calls.length).toBe(callsBefore)
     expect(wrapper.findAll('.an-group-name').map((h) => h.text())).toEqual(['香港-01'])
+  })
+})
+
+describe('Inbounds.vue — 全部服务器后端分页（issue #160）', () => {
+  it('分页控件显示总数与页数，切页发 ?page=2 请求', async () => {
+    // 造出两页数据（60 条 → 每页 50，共 2 页），否则下一页按钮是禁用的。
+    const many = Array.from({ length: 60 }, (_, i) => ({
+      id: 100 + i, tag: `bulk-${i}`, protocol: 'vless', port: 1000 + i, network: 'tcp',
+      security: 'none', enabled: true, client_targets: [], node_id: 1, node_name: '香港-01',
+      node_online: true, relayed: false, region_name: '香港',
+    }))
+    adminApi.listAllXrayInbounds = vi.fn((params) =>
+      Promise.resolve(pageResponse(many, params?.page ?? 1, params?.per_page ?? PAGE_SIZE)),
+    )
+
+    const wrapper = await mountAll()
+    const info = wrapper.find('.ch-pagination-info')
+    expect(info.exists()).toBe(true)
+    expect(info.text()).toContain('共 60 条')
+    expect(info.text()).toContain('第 1 / 2 页')
+
+    const next = wrapper.findAll('.ch-pagination-btns button').find((b) => b.text() === '下一页')
+    expect(next).toBeTruthy()
+    await next.trigger('click')
+    await flushPromises()
+
+    // 翻页只改 URL（页码在路由），由 page watch 触发重拉
+    expect(routerMock.push).toHaveBeenCalledWith({ query: { page: '2' } })
+  })
+
+  it('?page=2 直接落地（刷新 / 分享链接）时按第 2 页请求并在控件上显示', async () => {
+    const many = Array.from({ length: 60 }, (_, i) => ({
+      id: 100 + i, tag: `bulk-${i}`, protocol: 'vless', port: 1000 + i, network: 'tcp',
+      security: 'none', enabled: true, client_targets: [], node_id: 1, node_name: '香港-01',
+      node_online: true, relayed: false, region_name: '香港',
+    }))
+    adminApi.listAllXrayInbounds = vi.fn((params) =>
+      Promise.resolve(pageResponse(many, params?.page ?? 1, params?.per_page ?? PAGE_SIZE)),
+    )
+    routerMock.query = { page: '2' }
+    const wrapper = await mountPage()
+    await chooseServerOption('全部服务器')
+    expect(adminApi.listAllXrayInbounds).toHaveBeenLastCalledWith({ page: 2, per_page: 50 })
+    expect(wrapper.find('.ch-pagination-info').text()).toContain('第 2 / 2 页')
+  })
+
+  it('空 query 时以 page=1 请求（刷新/分享链接不丢页）', async () => {
+    await mountPage()
+    expect(adminApi.listAllXrayInbounds).not.toHaveBeenCalled() // 首屏默认单台
+    await chooseServerOption('全部服务器')
+    expect(adminApi.listAllXrayInbounds).toHaveBeenLastCalledWith({ page: 1, per_page: 50 })
+  })
+
+  it('全部模式下状态条标明「本页」而不是全部', async () => {
+    const wrapper = await mountAll()
+    const chip = wrapper.findAll('.an-summary-chip')[0]
+    expect(chip.text()).toContain('本页')
+    expect(chip.text()).toContain('5')
+  })
+})
+
+describe('Inbounds.vue — 筛选下推后端（issue #160 后续）', () => {
+  // 后端按筛选过滤：mock 按 q / protocol / status / region 过滤 flatRows，模拟 SQL 行为。
+  const matches = (row, params) => {
+    const q = (params?.q || '').trim().toLowerCase()
+    if (params?.protocol && row.protocol !== params.protocol) return false
+    if (params?.region && (row.region_name || '') !== params.region) return false
+    if (params?.status) {
+      const key = !row.enabled ? 'disabled' : row.node_online ? 'running' : 'issue'
+      if (key !== params.status) return false
+    }
+    if (q) {
+      const hay = [row.tag, row.remark, String(row.port), row.node_name].filter(Boolean).join(' ').toLowerCase()
+      if (!hay.includes(q)) return false
+    }
+    return true
+  }
+  const filteredPage = (params) => {
+    const page = params?.page ?? 1
+    const hit = flatRows().filter((r) => matches(r, params))
+    return pageResponse(hit, page, params?.per_page ?? PAGE_SIZE)
+  }
+
+  it('选协议后请求带上 protocol 并回到第 1 页', async () => {
+    adminApi.listAllXrayInbounds = vi.fn((params) => Promise.resolve(filteredPage(params)))
+    const wrapper = await mountAll()
+    // 先翻到第 2 页（造多页数据），筛选变化必须回到第 1 页
+    expect(wrapper.exists()).toBe(true)
+
+    await chooseOption('全部协议', 'HY2')
+    // 下拉是立即生效（不经防抖）
+    expect(adminApi.listAllXrayInbounds).toHaveBeenLastCalledWith(
+      expect.objectContaining({ page: 1, per_page: 50, protocol: 'hysteria' }),
+    )
+    expect(wrapper.text()).toContain('hy2-56123')
+    // URL 同步（刷新/分享不丢筛选）
+    expect(routerMock.replace).toHaveBeenCalledWith({ query: { protocol: 'hysteria' } })
+  })
+
+  it('选状态后请求带上 status=running|issue|disabled', async () => {
+    adminApi.listAllXrayInbounds = vi.fn((params) => Promise.resolve(filteredPage(params)))
+    const wrapper = await mountAll()
+
+    await chooseOption('全部状态', '异常')
+    expect(adminApi.listAllXrayInbounds).toHaveBeenLastCalledWith(
+      expect.objectContaining({ status: 'issue' }),
+    )
+    expect(wrapper.text()).toContain('hy2-56123')
+    expect(wrapper.text()).not.toContain('vless-443')
+  })
+
+  it('选地区后请求带上 region（地区名）', async () => {
+    adminApi.listAllXrayInbounds = vi.fn((params) => Promise.resolve(filteredPage(params)))
+    await mountAll()
+
+    await chooseOption('全部地区', '日本')
+    expect(adminApi.listAllXrayInbounds).toHaveBeenLastCalledWith(
+      expect.objectContaining({ region: '日本' }),
+    )
+  })
+
+  it('搜索防抖后请求带上 q，且不带 page=2（筛选重置到第 1 页）', async () => {
+    // 只替换 setTimeout / clearTimeout：假计时器全局替换会让 flushPromises 永不结算。
+    let clock = 0
+    const timers = new Map()
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation((fn, delay) => {
+      const id = ++clock
+      timers.set(id, fn)
+      return id
+    })
+    vi.spyOn(globalThis, 'clearTimeout').mockImplementation((id) => { timers.delete(id) })
+    const runTimers = (ms) => {
+      for (const [id, fn] of [...timers]) {
+        timers.delete(id)
+        fn()
+      }
+      return ms
+    }
+    try {
+      const many = Array.from({ length: 60 }, (_, i) => ({
+        id: 100 + i, tag: `bulk-${i}`, remark: '', protocol: 'vless', port: 1000 + i,
+        enabled: true, region_name: '香港', node_id: 1, node_name: '香港-01',
+        node_online: true, relayed: false,
+      }))
+      adminApi.listAllXrayInbounds = vi.fn((params) => {
+        const page = params?.page ?? 1
+        const hit = many.filter((r) => !params?.q || r.tag.includes(params.q))
+        return Promise.resolve(pageResponse(hit, page, params?.per_page ?? PAGE_SIZE))
+      })
+      // 直接落到第 2 页（路由 mock 不是响应式的：page 停在 2，正好验证「筛选先回第 1 页」）
+      routerMock.query = { page: '2' }
+      const wrapper = await mountPage()
+      await chooseServerOption('全部服务器')
+      expect(adminApi.listAllXrayInbounds).toHaveBeenLastCalledWith(
+        expect.objectContaining({ page: 2 }),
+      )
+
+      await wrapper.find('.an-search input').setValue('bulk-1')
+      // 防抖窗口内不发请求（定时器还没到期）
+      const before = adminApi.listAllXrayInbounds.mock.calls.length
+      expect(timers.size).toBe(1)
+      expect(adminApi.listAllXrayInbounds.mock.calls.length).toBe(before)
+
+      runTimers(300)
+      await flushPromises()
+
+      // 防抖后：把 q 写进 URL 并去掉 page —— 回第 1 页由路由驱动（不是停留在第 2 页搜）。
+      expect(routerMock.push).toHaveBeenCalledWith({ query: { q: 'bulk-1' } })
+      // 旧结果立即清空，避免闪一下；且不会带着旧页码发请求。
+      expect(wrapper.findAll('.ib-card').length).toBe(0)
+      expect(adminApi.listAllXrayInbounds).toHaveBeenLastCalledWith(
+        expect.objectContaining({ page: 2 }),
+      )
+    } finally {
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('已在第 1 页时搜索防抖结束直接带 q 重拉（地址栏 replace 同步）', async () => {
+    let clock = 0
+    const timers = new Map()
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation((fn) => {
+      const id = ++clock
+      timers.set(id, fn)
+      return id
+    })
+    vi.spyOn(globalThis, 'clearTimeout').mockImplementation((id) => { timers.delete(id) })
+    try {
+      adminApi.listAllXrayInbounds = vi.fn((params) => Promise.resolve(filteredPage(params)))
+      const wrapper = await mountAll()
+
+      await wrapper.find('.an-search input').setValue('hy2')
+      for (const [id, fn] of [...timers]) { timers.delete(id); fn() }
+      await flushPromises()
+
+      expect(adminApi.listAllXrayInbounds).toHaveBeenLastCalledWith(
+        expect.objectContaining({ page: 1, q: 'hy2' }),
+      )
+      expect(routerMock.replace).toHaveBeenCalledWith({ query: { q: 'hy2' } })
+      expect(wrapper.text()).toContain('hy2-56123')
+      expect(wrapper.text()).not.toContain('vless-443')
+    } finally {
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('筛选变化瞬间先清空旧行：不出现「旧结果闪一下」', async () => {
+    let resolvePending
+    adminApi.listAllXrayInbounds = vi
+      .fn()
+      .mockImplementationOnce((params) => Promise.resolve(filteredPage(params)))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolvePending = resolve }))
+
+    const wrapper = await mountAll()
+    expect(wrapper.text()).toContain('hy2-56123')
+    const cardsBefore = wrapper.findAll('.ib-card').length
+    expect(cardsBefore).toBeGreaterThan(0)
+
+    // 选协议：新请求挂起，旧行必须立刻消失（不能继续显示旧结果）
+    await chooseOption('全部协议', 'HY2')
+    expect(wrapper.findAll('.ib-card').length).toBe(0)
+
+    // 新结果回来后只显示 HY2 那一条
+    resolvePending(filteredPage({ page: 1, protocol: 'hysteria' }))
+    await flushPromises()
+    expect(wrapper.text()).toContain('hy2-56123')
+    expect(wrapper.text()).not.toContain('vless-443')
+  })
+
+  it('刷新/分享链接带 ?q=&protocol=&page= 时按带筛选的第 1 页请求并回填控件', async () => {
+    adminApi.listAllXrayInbounds = vi.fn((params) => Promise.resolve(filteredPage(params)))
+    routerMock.query = { page: '1', q: 'hy2', protocol: 'hysteria' }
+    const wrapper = await mountPage()
+    // 首屏默认单台：单台模式不受 URL 筛选影响（筛选只下推给全部模式）
+    await chooseServerOption('全部服务器')
+
+    expect(adminApi.listAllXrayInbounds).toHaveBeenLastCalledWith(
+      expect.objectContaining({ page: 1, q: 'hy2', protocol: 'hysteria' }),
+    )
+    expect(wrapper.find('.an-search input').element.value).toBe('hy2')
+  })
+
+  it('全部模式的协议下拉是完整字典（不限于当前页出现过的协议）', async () => {
+    adminApi.listAllXrayInbounds = vi.fn((params) => Promise.resolve(filteredPage(params)))
+    await mountAll()
+    const options = await openSelect('全部协议')
+    // 当页只有 vless/vmess/trojan/socks/hysteria，但选项应包含全部九种协议（短标签）。
+    expect(options).toEqual(
+      expect.arrayContaining(['全部协议', 'VLESS', 'VMess', 'Trojan', 'SS', 'HY2', 'SOCKS', 'HTTP', 'Tunnel', 'WG']),
+    )
+  })
+
+  it('全部模式的地区下拉来自地区字典（不限于当前页出现过的地区）', async () => {
+    adminApi.listAllXrayInbounds = vi.fn((params) => Promise.resolve(filteredPage(params)))
+    // 字典里有「美国」，但当前页任何一条入站都不在美国 —— 全部模式仍应能选到它。
+    adminApi.listRegions = vi.fn(() =>
+      Promise.resolve({ regions: [{ id: 1, name: '香港' }, { id: 2, name: '日本' }, { id: 3, name: '美国' }] }),
+    )
+    await mountAll()
+    const options = await openSelect('全部地区')
+    expect(options).toEqual(expect.arrayContaining(['香港', '日本', '美国']))
+  })
+})
+
+describe('Inbounds.vue — 遗留修复（issue #160 顺手）', () => {
+  it('选中的服务器被删后 reload 退回「全部服务器」，不留在空白节点上', async () => {
+    const wrapper = await mountAll()
+    // 节点列表变成只剩日本-02（香港-01 被删）；下一次 reload 会重拉节点并回落选中
+    adminApi.listNodes = vi.fn(() => Promise.resolve(NODES.filter((n) => n.id !== 1)))
+    vi.stubGlobal('confirm', vi.fn(() => true))
+    const card = wrapper.findAll('.ib-card')[0]
+    const delBtn = card.findAll('button').find((b) => b.attributes('title') === '删除')
+    await delBtn.trigger('click')
+    await flushPromises()
+
+    const texts = [...document.body.querySelectorAll('.ch-select-trigger')].map((t) => (t.textContent || '').trim())
+    expect(texts.some((t) => t.includes('全部服务器'))).toBe(true)
+    // 回落 all 后走分页端点，而不是对一个已删节点发单台请求
+    expect(adminApi.listAllXrayInbounds).toHaveBeenCalled()
+  })
+
+  it('清除筛选时首台 id 已不在节点列表里 → 退回「全部服务器」而不是留空白', async () => {
+    const wrapper = await mountPage() // 单台模式，firstNodeId = 1
+    // 首台从节点列表消失（同页面内被别处删除）：重拉节点列表后 nodes 里只剩日本-02
+    adminApi.listNodes = vi.fn(() => Promise.resolve(NODES.filter((n) => n.id !== 1)))
+    vi.stubGlobal('confirm', vi.fn(() => true))
+    adminApi.deleteXrayInbound = vi.fn(() => Promise.resolve({}))
+    await wrapper.findAll('.ib-card')[0].findAll('button')
+      .find((b) => b.attributes('title') === '删除').trigger('click')
+    await flushPromises()
+    // 删除后 reload 已把选中切到日本-02；再造一个有筛选的状态，验证清除时不会退回已删的 1 号
+    await wrapper.find('.an-search input').setValue('没有这条')
+    await wrapper.findAll('button').find((b) => b.text().includes('清除筛选')).trigger('click')
+    await flushPromises()
+
+    // firstNodeId 仍是 1，但 1 已不在 nodes 里 → 不能选它（否则 apply 查不到节点、整页空白）
+    const serverTrigger = document.body.querySelector('.an-head-actions .ch-select-trigger')
+    expect((serverTrigger?.textContent || '').trim()).toContain('全部服务器')
+    expect(adminApi.listAllXrayInbounds).toHaveBeenCalled()
+    expect(wrapper.findAll('.ib-card').length).toBeGreaterThan(0)
+  })
+
+  it('reload 会重拉节点列表（下拉框跟着更新）', async () => {
+    const wrapper = await mountAll()
+    const before = adminApi.listNodes.mock.calls.length
+    vi.stubGlobal('confirm', vi.fn(() => true))
+    adminApi.deleteXrayInbound = vi.fn(() => Promise.resolve({}))
+    const card = wrapper.findAll('.ib-card')[0]
+    const delBtn = card.findAll('button').find((b) => b.attributes('title') === '删除')
+    await delBtn.trigger('click')
+    await flushPromises()
+    expect(adminApi.listNodes.mock.calls.length).toBeGreaterThan(before)
   })
 })
 

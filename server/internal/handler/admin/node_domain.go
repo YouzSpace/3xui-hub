@@ -164,6 +164,9 @@ func (d *NodeDomain) Register(r gin.IRouter) {
 	r.DELETE("/xray-certificates/:certificate", d.xrayCertificateDestroy)
 
 	// ── xray 入站 ──
+	// 跨节点扁平列表（issue #160：「全部服务器」改后端分页，不再逐台并发拉取）。
+	// 静态段 /xray-inbounds 与 /nodes/:node/... 不冲突。
+	r.GET("/xray-inbounds", d.xrayInboundPage)
 	r.GET("/nodes/:node/xray-inbounds", d.xrayInboundIndex)
 	r.POST("/nodes/:node/xray-inbounds", d.xrayInboundStore)
 	r.POST("/nodes/:node/xray-inbounds/reality-keypair", d.realityKeypair)
