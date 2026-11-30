@@ -60,10 +60,7 @@ const tunnelNetworkOptions = [
     </label>
   </div>
   <p v-if="ssIs2022" class="an-hint">
-    2022 加密方式的服务端密钥必须是 base64：aes-256 要 32 字节、aes-128 要 16 字节。
-    新建时留空或长度不对，后端会<code>自动生成</code>一把合法的并落库，保存后这里显示的就是实际生效的值；
-    编辑时留空 = 沿用原值（换 key 会让已经发出去的订阅链接全部失效）。
-    它明文出现在每个用户的订阅链接里（<code>ss://方式:服务端密钥:用户密钥</code>）。
+    留空自动生成（编辑时 = 沿用原值）。明文会出现在每个用户的订阅链接里，换 key 会让已发出的链接失效。
   </p>
 </template>
 
@@ -81,9 +78,7 @@ const tunnelNetworkOptions = [
     </label>
   </div>
   <p class="an-hint">
-    内核的 socks / http 入站默认 <code>noauth</code>（裸代理），面板强制要一组账号密码，
-    免得 1080 / 8080 这种端口被扫到后当公共代理用。这类入站不按用户下发、也没有用户流量统计
-    —— 需要按用户计费请用 VLESS / VMess / Trojan / HY2。
+    这类入站不按用户下发、不计流量；要计费请用 VLESS / VMess / Trojan / HY2。
   </p>
 </template>
 
@@ -105,9 +100,7 @@ const tunnelNetworkOptions = [
     <Select v-model="form.tunnel_network" :options="tunnelNetworkOptions" />
   </label>
   <p class="an-hint">
-    dokodemo-door 把收到的流量原样转给目标（入口落地 / 内网跳板用）。
-    L4 网络写在内核的 <code>settings.network</code>：选「TCP + UDP」会同时占同端口的 TCP 与 UDP，
-    端口冲突判定按这个算。面板不配 tproxy / followRedirect，落地机侧要自己做转发。
+    选「TCP + UDP」会同时占同端口的 TCP 与 UDP；面板不下发 tproxy / followRedirect，落地机侧要自己配转发。
   </p>
 </template>
 
@@ -134,10 +127,7 @@ const tunnelNetworkOptions = [
     />
   </label>
   <p class="an-hint">
-    入站固定 UDP 监听、自带加密，所以没有传输层与安全层可选。服务端私钥由面板生成，
-    只随下发配置进节点，接口不回显；客户端侧填三个值：服务端公钥（上面的只读框）、
-    节点地址 + 这个入站端口、自己的隧道 IP（就是这里的「允许IP」）。
-    对端列表可以留空 —— 入站能起，但没人能连上。
+    固定 UDP、自带加密。对端列表留空也能起，但没人能连上。
   </p>
 </template>
 
@@ -147,8 +137,7 @@ const tunnelNetworkOptions = [
   <Select v-model="form.region_id" :options="regionChoices" />
 </label>
 <p class="an-hint">
-  「跟随节点」时，这个入站和节点其他入站一样按节点地区卖；选了某个分组，就只有套餐包含该分组的用户能看到它。
-  只影响订阅里显示哪些入口，不影响用户与节点的分配关系。
+  只影响订阅里显示哪些入口，不影响用户与节点的分配。
 </p>
 
 <!-- 嗅探（issue #39）：默认对齐现状；不改则行为无感 -->
