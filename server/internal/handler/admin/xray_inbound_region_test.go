@@ -129,6 +129,12 @@ var region31DDL = []string{
 		PRIMARY KEY (user_id, node_id),
 		KEY idx_node (node_id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+	`CREATE TABLE plans (
+		id bigint unsigned NOT NULL AUTO_INCREMENT,
+		include_local tinyint(1) NOT NULL DEFAULT 1,
+		plan_grants json DEFAULT NULL,
+		PRIMARY KEY (id)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	`CREATE TABLE users (
 		id bigint unsigned NOT NULL AUTO_INCREMENT,
 		protocol varchar(16) NOT NULL DEFAULT 'vless',

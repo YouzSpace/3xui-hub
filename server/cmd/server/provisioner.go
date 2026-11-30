@@ -54,7 +54,8 @@ func (p *queueProvisioner) Dispatch(ctx context.Context, user *api.User) error {
 	}
 	visClause, visArgs := groupdispatch.NodeVisibilityFilter(scope, strictMap, int64(user.ID))
 
-	query := `SELECT id FROM nodes WHERE enabled = 1 AND ` + visClause
+	// 别名必须是 n：可见性谓词按 n.* 生成（见 groupdispatch.NodeVisibilityFilter）。
+	query := `SELECT n.id FROM nodes n WHERE n.enabled = 1 AND ` + visClause
 	uid := int64(user.ID)
 	rows, err := p.db.QueryContext(ctx, query, visArgs...)
 	if err != nil {

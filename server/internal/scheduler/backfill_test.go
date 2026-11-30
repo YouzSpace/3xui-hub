@@ -315,16 +315,16 @@ func TestBackfillExcludesIneligibleUsers(t *testing.T) {
 	}
 }
 
-// ─────────── 套餐限制地区：只补允许的地区，其余安静跳过 ───────────
+// ─────────── 回填：普通套餐的每个默认组各补一台；隔离套餐一条都不补 ───────────
 
-func TestBackfillRespectsPlanRegions(t *testing.T) {
-	s, db := newBackfillScheduler(t, "planregion")
+func TestBackfillFillsEveryDefaultGroupForPlainPlan(t *testing.T) {
+	s, db := newBackfillScheduler(t, "plainbackfill")
 
 	addRegion(t, db, 1, "香港", 1)
 	addRegion(t, db, 2, "日本", 2)
 	addNode(t, db, 101, 1, 100, true, "online")
 	addNode(t, db, 201, 2, 100, true, "online")
-	addPlan(t, db, 7, "[1]") // 只允许 1 号地区
+	addPlan(t, db, 7) // 普通套餐：默认组都会参与均衡/回填
 	addBackfillUser(t, db, 1, backfillUserOpts{planID: 7})
 
 	res, err := s.Backfill(context.Background(), BackfillOptions{Dry: false})
@@ -333,12 +333,35 @@ func TestBackfillRespectsPlanRegions(t *testing.T) {
 	}
 	t.Logf("结果: %+v", res)
 
-	if res.Assigned != 1 || len(res.Skipped) != 0 {
-		t.Fatalf("只应在允许地区补 1 条、且不算跳过，实际 %+v", res)
+	if res.Assigned != 2 || len(res.Skipped) != 0 {
+		t.Fatalf("普通套餐应在 2 个默认组各补 1 条，实际 %+v", res)
 	}
 	got := backfillBindings(t, db)
-	if len(got) != 1 || got[0][1] != 101 {
-		t.Fatalf("只应绑到 1 号地区的 101，实际 %v", got)
+	if len(got) != 2 {
+		t.Fatalf("应写 2 条绑定（每组 1 台），实际 %v", got)
+	}
+}
+
+// 隔离套餐不参与回填：勾了严格组就全给，不占容量、不写绑定。
+func TestBackfillSkipsIsolatedPlan(t *testing.T) {
+	s, db := newBackfillScheduler(t, "isolatedbackfill")
+
+	addRegion(t, db, 1, "香港", 1)
+	addRegion(t, db, 9, "美国静态", 9)
+	mustExec(t, db, "UPDATE regions SET strict = 1 WHERE id = 9")
+	addNode(t, db, 101, 1, 100, true, "online")
+	mustExec(t, db, `INSERT INTO plans (id, name, plan_grants) VALUES (9, 'plan-9', '{"regions":[9]}')`)
+	addBackfillUser(t, db, 2, backfillUserOpts{planID: 9})
+
+	res, err := s.Backfill(context.Background(), BackfillOptions{Dry: false})
+	if err != nil {
+		t.Fatalf("批量入组失败: %v", err)
+	}
+	if res.Assigned != 0 {
+		t.Fatalf("隔离套餐不该被回填，实际 %+v", res)
+	}
+	if got := backfillBindings(t, db); len(got) != 0 {
+		t.Fatalf("隔离套餐不该写绑定，实际 %v", got)
 	}
 }
 

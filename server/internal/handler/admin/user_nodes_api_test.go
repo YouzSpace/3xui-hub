@@ -59,10 +59,13 @@ var region26DDL = []string{
 		KEY idx_nodes_region (region_id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	`CREATE TABLE plans (
+  include_local tinyint(1) NOT NULL DEFAULT 1,
 		id bigint unsigned NOT NULL AUTO_INCREMENT,
 		name varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
 		type varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'total',
 		months int DEFAULT NULL,
+		plan_grants json DEFAULT NULL,
+		region_ids json DEFAULT NULL,
 		PRIMARY KEY (id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	// 只保留列表查询会扫的列（userSelectColumns）；密码等与本任务无关，不建。

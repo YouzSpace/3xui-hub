@@ -322,6 +322,11 @@ func (r *Repo) LoadRenderData(ctx context.Context, node Node) (*RenderData, erro
 	}
 	d.Inbounds = inbounds
 
+	// 按入站再筛一遍人（返工说明 2.3）：同机器上的入站可能分属不同严格组。
+	if err := r.fillInboundUsers(ctx, node, d); err != nil {
+		return nil, err
+	}
+
 	outbounds, err := r.enabledOutbounds(ctx, node.ID)
 	if err != nil {
 		return nil, err
@@ -412,27 +417,28 @@ func inboundIDs(inbounds []RenderInbound) []int64 {
 // 为什么不再用「节点有没有归属地区」判断：没归地区的老机器 region_id 全是 NULL，
 // 按它判空会让它们升级后对所有人全量下发，绑定形同作废。
 func (r *Repo) eligibleUsers(ctx context.Context, node Node) ([]RenderUser, error) {
-	// 组级下发模型：谁该注入这台裸内核由「裸机 / 默认组(组内跟随) / 严格组勾选」决定（见 groupdispatch）。
+	// 组级下发模型：谁该注入这台裸内核由 groupdispatch.NodeVisible 统一决定。
+	//
+	// 注意**不能**用「裸机就全量注入」的快路径：套餐一旦勾了严格勾选，裸机与默认组
+	// 对该用户也要停发（返工说明 2.1「隔离只发隔离」），所以必须逐用户按 plan_grants 判。
 	nodeRegion, nodeStrict, err := r.nodeGroupState(ctx, node.ID)
 	if err != nil {
 		return nil, err
 	}
-	// 裸机 / 显式 full：全量注入，省掉逐用户解析。
-	if nodeRegion == nil || node.DispatchMode == "full" {
-		return r.queryEligibleUsers(ctx, "")
-	}
-	boundToNode, err := r.boundUserSet(ctx, "un.node_id = ?", node.ID)
+	nctx, err := groupdispatch.LoadNodeCtx(ctx, r.DB, node.ID, nodeRegion, nodeStrict, node.DispatchMode == "full")
 	if err != nil {
 		return nil, err
 	}
-	boundInRegion, err := r.boundUserSet(ctx,
-		"un.node_id IN (SELECT id FROM nodes WHERE region_id = ?)", *nodeRegion)
-	if err != nil {
-		return nil, err
-	}
-	var inboundIDs []int64
-	if nodeStrict {
-		if inboundIDs, err = r.enabledInboundIDs(ctx, node.ID); err != nil {
+
+	// 绑定集合只有「默认组 + 非 full」的组内跟随才用得到；其它情况不必查。
+	boundToNode := map[int64]bool{}
+	boundInRegion := map[int64]bool{}
+	if nodeRegion != nil && !nodeStrict && node.DispatchMode != "full" {
+		if boundToNode, err = r.boundUserSet(ctx, "un.node_id = ?", node.ID); err != nil {
+			return nil, err
+		}
+		if boundInRegion, err = r.boundUserSet(ctx,
+			"un.node_id IN (SELECT id FROM nodes WHERE region_id = ?)", *nodeRegion); err != nil {
 			return nil, err
 		}
 	}
@@ -457,10 +463,10 @@ func (r *Repo) eligibleUsers(ctx context.Context, node Node) ([]RenderUser, erro
 			return nil, fmt.Errorf("读取渲染用户失败: %w", err)
 		}
 		scope, _ := groupdispatch.ParseGrants(grant.String)
-		if !groupdispatch.UserSeesNode(scope, nodeRegion, nodeStrict, node.ID, inboundIDs, false,
-			boundToNode[u.ID], boundInRegion[u.ID]) {
+		if !scope.NodeVisible(nctx, boundToNode[u.ID], boundInRegion[u.ID]) {
 			continue
 		}
+		u.Grants = scope
 		if ex.Valid {
 			t := ex.Time
 			u.ExpiredAt = &t
@@ -468,6 +474,42 @@ func (r *Repo) eligibleUsers(ctx context.Context, node Node) ([]RenderUser, erro
 		out = append(out, u)
 	}
 	return out, rows.Err()
+}
+
+// fillInboundUsers 按**入站**再筛一遍该注入谁（设计说明 §4）。
+//
+// 为什么不能只用节点级结果：一台机器上的入站可以分属不同严格组。只按节点注入会把
+// 「只买了 A 组」的用户写进 B 组的入站里 —— 订阅里看不到，但拿到地址就能连（越权）。
+//
+// 判定与订阅同源（groupdispatch.InboundVisible），所以不会出现「看得到连不上」。
+func (r *Repo) fillInboundUsers(ctx context.Context, node Node, d *RenderData) error {
+	strictMap, err := groupdispatch.RegionStrictMap(ctx, r.DB)
+	if err != nil {
+		return err
+	}
+	nodeRegion, nodeStrict, err := r.nodeGroupState(ctx, node.ID)
+	if err != nil {
+		return err
+	}
+	_ = nodeStrict // 节点自身严格与否不影响逐入站判定（入站有效归属才算数）
+
+	explicitFull := node.DispatchMode == "full"
+	out := make(map[int64][]RenderUser, len(d.Inbounds))
+	for _, ib := range d.Inbounds {
+		list := make([]RenderUser, 0, len(d.Users))
+		for _, u := range d.Users {
+			scope := u.Grants
+			if scope == nil {
+				scope = groupdispatch.UnrestrictedScope()
+			}
+			if groupdispatch.InboundVisible(scope, nodeRegion, node.ID, ib.RegionID, strictMap, ib.ID, explicitFull) {
+				list = append(list, u)
+			}
+		}
+		out[ib.ID] = list
+	}
+	d.UsersByInbound = out
+	return nil
 }
 
 // boundUserSet 取「满足条件的 user_id 集合」（用于组内跟随的绑定判定）。
@@ -553,7 +595,7 @@ func (r *Repo) enabledInboundIDs(ctx context.Context, nodeID int64) ([]int64, er
 
 func (r *Repo) enabledInbounds(ctx context.Context, nodeID int64) ([]RenderInbound, error) {
 	rows, err := r.DB.QueryContext(ctx,
-		"SELECT id, tag, remark, protocol, port, listen, settings, stream_settings, sniffing, reality_private_key, salamander_password "+
+		"SELECT id, region_id, tag, remark, protocol, port, listen, settings, stream_settings, sniffing, reality_private_key, salamander_password "+
 			"FROM xray_inbounds WHERE node_id = ? AND enabled = 1 ORDER BY sort, id", nodeID)
 	if err != nil {
 		return nil, fmt.Errorf("查询入站失败: %w", err)
@@ -564,12 +606,17 @@ func (r *Repo) enabledInbounds(ctx context.Context, nodeID int64) ([]RenderInbou
 	for rows.Next() {
 		var (
 			ib                              RenderInbound
+			regionID                        sql.NullInt64
 			remark, settings, stream, sniff sql.NullString
 			privKey, salamander             sql.NullString
 		)
-		if err := rows.Scan(&ib.ID, &ib.Tag, &remark, &ib.Protocol, &ib.Port, &ib.Listen,
+		if err := rows.Scan(&ib.ID, &regionID, &ib.Tag, &remark, &ib.Protocol, &ib.Port, &ib.Listen,
 			&settings, &stream, &sniff, &privKey, &salamander); err != nil {
 			return nil, fmt.Errorf("读入站失败: %w", err)
+		}
+		if regionID.Valid {
+			v := regionID.Int64
+			ib.RegionID = &v
 		}
 		if remark.Valid {
 			v := remark.String

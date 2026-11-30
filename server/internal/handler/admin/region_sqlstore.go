@@ -199,6 +199,41 @@ func (s *regionSQLStore) RegionNodeCount(ctx context.Context, id uint64) (int64,
 	return n, err
 }
 
+// RegionInboundCount 是「直接归到该地区的入站」条数（删组守卫生用）。
+func (s *regionSQLStore) RegionInboundCount(ctx context.Context, id uint64) (int64, error) {
+	var n int64
+	err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM xray_inbounds WHERE region_id = ?", id).Scan(&n)
+	return n, err
+}
+
+// RegionPorts 返回「直接归属到这个组的端口」。
+//
+// 与 RegionNodes 的区别：这里按**入站**的 region_id 查，不要求机器本身在该组。
+// 所以「机器归 A 组、某个端口单独归 B 组」时，B 组的端口列表里能看到它 —— 套餐
+// 按端口勾选（plan_grants.inbounds）就靠这份数据。
+func (s *regionSQLStore) RegionPorts(ctx context.Context, id uint64) ([]RegionPort, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT xi.id, xi.node_id, n.name, xi.tag, xi.protocol, xi.port, xi.enabled
+		FROM xray_inbounds xi
+		INNER JOIN nodes n ON n.id = xi.node_id
+		WHERE xi.region_id = ?
+		ORDER BY n.id ASC, xi.sort ASC, xi.id ASC`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []RegionPort{}
+	for rows.Next() {
+		var p RegionPort
+		if err := rows.Scan(&p.ID, &p.NodeID, &p.NodeName, &p.Tag, &p.Protocol, &p.Port, &p.Enabled); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 // regionNodeQuery 是「地区节点 / 未归属节点」共用的列与统计口径。
 const regionNodeQuery = `
 	SELECT n.id, n.name, n.host, n.driver_type, n.status, n.capacity, n.region_id, n.dispatch_mode,

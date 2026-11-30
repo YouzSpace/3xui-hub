@@ -82,6 +82,8 @@ func (d *RegionDomain) Register(r gin.IRouter) {
 	r.PUT("/regions/:region", d.regionUpdate)
 	r.DELETE("/regions/:region", d.regionDestroy)
 	r.GET("/regions/:region/nodes", d.regionNodes)
+	// 该组里「直接归属的端口」（入站）——套餐按端口勾选用；不要求机器本身也在该组。
+	r.GET("/regions/:region/inbounds", d.regionInbounds)
 
 	// 节点归属 / 容量：挂在现有 /nodes/:node 之下，只增两条子路径。
 	r.PUT("/nodes/:node/region", d.nodeRegion)
@@ -317,6 +319,10 @@ func (d *RegionDomain) regionUpdate(c *gin.Context) {
 //
 // 有节点属于它时**拒绝删除**并报节点数：节点归属是运营手工配的，
 // 直接删地区会让那些节点的 region_id 悬空（订阅侧按地区过滤时行为不明）。
+// regionDestroy 删组。守卫（设计说明 §3.6 #30）：组下还有服务器或入站就拒绝，并报数量。
+//
+// 为什么连入站也要算：入站可以单独归到本组（机器在别的组）。只看 nodes 会把
+// 「机器不在本组、但有 3 个端口归本组」的组删掉，那些端口会静默丢失归属。
 func (d *RegionDomain) regionDestroy(c *gin.Context) {
 	id, ok := parseUint(c.Param("region"))
 	if !ok {
@@ -328,8 +334,13 @@ func (d *RegionDomain) regionDestroy(c *gin.Context) {
 		d.failServer(c, "统计地区节点", err)
 		return
 	}
-	if nodes > 0 {
-		d.fail(c, fmt.Sprintf("该地区还有 %d 台节点，请先移出", nodes), 422)
+	inbounds, err := d.store.RegionInboundCount(ctxOf(c), id)
+	if err != nil {
+		d.failServer(c, "统计地区入站", err)
+		return
+	}
+	if nodes > 0 || inbounds > 0 {
+		d.fail(c, fmt.Sprintf("该地区还有 %d 台服务器 / %d 条入站，请先移出", nodes, inbounds), 422)
 		return
 	}
 	if err := d.store.RegionDelete(ctxOf(c), id); err != nil {
@@ -370,6 +381,50 @@ func (d *RegionDomain) regionNodes(c *gin.Context) {
 		"region_id", region.ID,
 		"region_name", region.Name,
 		"nodes", items,
+	))
+}
+
+// regionInbounds 返回「直接归属到这个组的单个端口」（GET /regions/:region/inbounds）。
+//
+// 套餐按端口勾选（plan_grants.inbounds）时用。与 /nodes 的区别：这里按**入站**的
+// region_id 查，不要求机器本身也在该组 —— 否则「机器归 A、某端口归 B」的端口在
+// 套餐弹窗里根本无处可选。
+func (d *RegionDomain) regionInbounds(c *gin.Context) {
+	id, ok := parseUint(c.Param("region"))
+	if !ok {
+		d.notFound(c)
+		return
+	}
+	region, err := d.store.RegionByID(ctxOf(c), id)
+	if err != nil {
+		if d.noRowsToNotFound(c, err) {
+			return
+		}
+		d.failServer(c, "查询地区", err)
+		return
+	}
+	ports, err := d.store.RegionPorts(ctxOf(c), id)
+	if err != nil {
+		d.failServer(c, "查询地区端口", err)
+		return
+	}
+	items := make(jsArr, 0, len(ports))
+	for i := range ports {
+		p := &ports[i]
+		items = append(items, jo(
+			"id", p.ID,
+			"node_id", p.NodeID,
+			"node_name", p.NodeName,
+			"tag", p.Tag,
+			"protocol", p.Protocol,
+			"port", p.Port,
+			"enabled", p.Enabled,
+		))
+	}
+	d.success(c, jo(
+		"region_id", region.ID,
+		"region_name", region.Name,
+		"inbounds", items,
 	))
 }
 

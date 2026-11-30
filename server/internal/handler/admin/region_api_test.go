@@ -372,8 +372,8 @@ func TestRegion09DeleteRegionWithNodesRejected(t *testing.T) {
 	if del.Code != 422 {
 		t.Fatalf("拒绝删除应回 422，实际 %d（msg=%s）", del.Code, del.Msg)
 	}
-	if !strings.Contains(del.Msg, "2 台节点") {
-		t.Fatalf("拒绝文案应含节点数「2 台节点」，实际: %s", del.Msg)
+	if !strings.Contains(del.Msg, "2 台服务器") {
+		t.Fatalf("拒绝文案应含服务器数「2 台服务器」，实际: %s", del.Msg)
 	}
 	var stillThere int
 	if err := db.QueryRow("SELECT COUNT(*) FROM regions WHERE id = 1").Scan(&stillThere); err != nil {

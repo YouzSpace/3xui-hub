@@ -139,6 +139,12 @@ func (c *fakeConn) QueryContext(_ context.Context, query string, args []driver.N
 		return &fakeRows{cols: []string{"region_id", "dispatch_mode"}, vals: [][]driver.Value{{nil, "inherit"}}}, nil
 	case strings.Contains(q, "SELECT strict FROM regions WHERE id"):
 		return &fakeRows{cols: []string{"strict"}, vals: [][]driver.Value{{false}}}, nil
+	case strings.Contains(q, "SELECT xi.id, xi.region_id, COALESCE(r.strict, 0)"):
+		// groupdispatch.LoadNodeCtx：读该节点的启用入站及其归属。测试节点没有入站。
+		return &fakeRows{cols: []string{"id", "region_id", "strict"}}, nil
+	case strings.Contains(q, "SELECT DISTINCT un.user_id FROM user_nodes"):
+		// 默认组组内跟随的绑定集合。测试里没有绑定。
+		return &fakeRows{cols: []string{"user_id"}}, nil
 	case strings.Contains(q, "SELECT protocol, inbound_id FROM node_inbounds"):
 		return c.inboundRows(true), nil
 	case strings.Contains(q, "SELECT inbound_id FROM node_inbounds"):

@@ -59,6 +59,14 @@ func region04WithSchema(dsn, schema string) string {
 // nodes（nodeColumns 全部字段）、node_inbounds、xray_inbounds（loadNodeInbounds 用到）、
 // user_nodes（本次新增的绑定表，列与 schema.go 完全一致）。
 var nodesBindingDDL = []string{
+	// 组级下发模型：可见性要读「节点归哪个组、组是否严格」。
+	`CREATE TABLE regions (
+		id bigint unsigned NOT NULL AUTO_INCREMENT,
+		name varchar(64) NOT NULL DEFAULT '',
+		sort int NOT NULL DEFAULT 0,
+		strict tinyint(1) NOT NULL DEFAULT 0,
+		PRIMARY KEY (id)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	`CREATE TABLE nodes (
 		id bigint unsigned NOT NULL AUTO_INCREMENT,
 		name varchar(255) NOT NULL,
@@ -111,16 +119,11 @@ var nodesBindingDDL = []string{
 		plan_id bigint unsigned DEFAULT NULL,
 		PRIMARY KEY (id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
-	// regions 只有 planregion.Allowed 读 strict 一列（判断分组严格模式）。
-	`CREATE TABLE regions (
-		id bigint unsigned NOT NULL AUTO_INCREMENT,
-		name varchar(64) NOT NULL,
-		strict tinyint(1) NOT NULL DEFAULT 0,
-		PRIMARY KEY (id)
-	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	`CREATE TABLE plans (
 		id bigint unsigned NOT NULL AUTO_INCREMENT,
+		include_local tinyint(1) NOT NULL DEFAULT 1,
 		name varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,
+		plan_grants json DEFAULT NULL,
 		region_ids json DEFAULT NULL,
 		PRIMARY KEY (id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
@@ -172,38 +175,46 @@ func newNodesBindingDB(t *testing.T, schema string) *sql.DB {
 	return db
 }
 
-// nodesFilterFixture 铺 7 个节点 + 2 条绑定：
+// nodesFilterFixture 铺 8 个节点 + 3 条绑定（组级下发模型）：
 //
-//	1、2、3 = 在线、有 node_inbounds、full（全量）→ 对所有用户全量可见
-//	4       = 在线但没有入站（基础筛选的第 2 条，任何用户都不该看到）
+//	1、2、3 = 在线、有 node_inbounds、裸机（region_id NULL）→ 全量可见
+//	4       = 在线但没有入站（基础筛选第 2 条，任何用户都不该看到）
 //	5       = 有入站但 enabled=0（第 1 条）
 //	6       = 有入站但 status=offline（第 1 条；case C 绑定的就是它）
-//	7       = 在线、有入站、group（只发组内），只对绑定用户可见
+//	7、8     = 默认组 9 里的一对机器：user 101 绑 8、user 102 绑 7
 //
-// 绑定：user 102 → 节点 7（group，应只看到 7）；user 103 → 节点 6（离线，应看到空）；
-// user 101 无任何绑定（full 的 1/2/3 全对他可见）。
+// 组内跟随（每人 1 台）：在默认组 9 里绑过某台的人只看得到那一台；没绑过的人才看全组。
+// 所以 101 看到 8（不是 7）、102 看到 7（不是 8）、103 只有裸机 1/2/3。
 func nodesFilterFixture(t *testing.T, db *sql.DB) {
 	t.Helper()
 
+	if _, err := db.Exec("INSERT INTO regions (id, name, strict) VALUES (9, '默认组九', 0)"); err != nil {
+		t.Fatalf("插入默认组失败: %v", err)
+	}
 	for id, row := range []struct {
-		status  string
-		enabled int
-		inbound bool
-		mode    string
+		status   string
+		enabled  int
+		inbound  bool
+		regionID int64
 	}{
-		{"online", 1, true, "full"},  // 1
-		{"online", 1, true, "full"},  // 2
-		{"online", 1, true, "full"},  // 3
-		{"online", 1, false, "full"}, // 4 无入站
-		{"online", 0, true, "full"},  // 5 禁用
-		{"offline", 1, true, "full"}, // 6 离线
-		{"online", 1, true, "group"}, // 7 组内
+		{"online", 1, true, 0}, // 1 裸机
+		{"online", 1, true, 0}, // 2 裸机
+		{"online", 1, true, 0}, // 3 裸机
+		{"online", 1, false, 0}, // 4 无入站
+		{"online", 0, true, 0},  // 5 禁用
+		{"offline", 1, true, 0}, // 6 离线
+		{"online", 1, true, 9},  // 7 默认组 9
+		{"online", 1, true, 9},  // 8 默认组 9
 	} {
 		nodeID := id + 1
+		var region any
+		if row.regionID > 0 {
+			region = row.regionID
+		}
 		if _, err := db.Exec(
-			`INSERT INTO nodes (id, name, host, port, enabled, status, driver_type, latency, dispatch_mode)
-			 VALUES (?, ?, ?, 443, ?, ?, '3x-ui', 20, ?)`,
-			nodeID, fmt.Sprintf("节点%02d", nodeID), fmt.Sprintf("10.0.0.%d", nodeID), row.enabled, row.status, row.mode,
+			`INSERT INTO nodes (id, name, host, port, enabled, status, driver_type, latency, dispatch_mode, region_id)
+			 VALUES (?, ?, ?, 443, ?, ?, '3x-ui', 20, 'inherit', ?)`,
+			nodeID, fmt.Sprintf("节点%02d", nodeID), fmt.Sprintf("10.0.0.%d", nodeID), row.enabled, row.status, region,
 		); err != nil {
 			t.Fatalf("插入节点 %d 失败: %v", nodeID, err)
 		}
@@ -217,7 +228,7 @@ func nodesFilterFixture(t *testing.T, db *sql.DB) {
 		}
 	}
 
-	for _, bind := range []struct{ user, node uint64 }{{102, 7}, {103, 6}} {
+	for _, bind := range []struct{ user, node uint64 }{{101, 8}, {102, 7}, {103, 6}} {
 		if _, err := db.Exec(`INSERT INTO user_nodes (user_id, node_id) VALUES (?, ?)`, bind.user, bind.node); err != nil {
 			t.Fatalf("插入绑定 (%d→%d) 失败: %v", bind.user, bind.node, err)
 		}
@@ -256,8 +267,8 @@ func TestOnlineNodesForProtocolNoBindingReturnsAll(t *testing.T) {
 	if err != nil {
 		t.Fatalf("查询失败: %v", err)
 	}
-	// 1/2/3 full → 全量可见；7 group 且未绑给 101 → 不可见；4/5/6 被基础筛选排除。
-	assertNodeIDs(t, nodes, []uint64{1, 2, 3})
+	// 1/2/3 裸机全量可见；7/8 默认组里 101 绑了 8 → 只看到 8；4/5/6 被基础筛选排除。
+	assertNodeIDs(t, nodes, []uint64{1, 2, 3, 8})
 }
 
 // TestOnlineNodesForProtocolBoundReturnsOnlyBound：group 节点只对绑定用户可见。
@@ -270,7 +281,7 @@ func TestOnlineNodesForProtocolBoundReturnsOnlyBound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("查询失败: %v", err)
 	}
-	// 1/2/3 full → 仍全量可见；7 绑给了 102（group）→ 也可见。共 [1 2 3 7]。
+	// 1/2/3 裸机全量可见；默认组 9 里 102 绑的是 7 → 只看到 7。共 [1 2 3 7]。
 	assertNodeIDs(t, nodes, []uint64{1, 2, 3, 7})
 }
 
@@ -285,6 +296,6 @@ func TestOnlineNodesForProtocolBoundOfflineKeepsOnlyUnassigned(t *testing.T) {
 	if err != nil {
 		t.Fatalf("查询失败: %v", err)
 	}
-	// 6 绑给 103 但离线（排除）；1/2/3 full → 全量可见。
-	assertNodeIDs(t, nodes, []uint64{1, 2, 3})
+	// 6 绑给 103 但离线（排除）；1/2/3 裸机全量可见；103 在默认组 9 没绑过 → 7/8 都会看到。
+	assertNodeIDs(t, nodes, []uint64{1, 2, 3, 7, 8})
 }

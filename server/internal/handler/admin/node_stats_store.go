@@ -28,61 +28,20 @@ import (
 //   - 裸机 / 显式 full → 全量；
 //   - 默认组 → 组内跟随：本组一条绑定都没有 → 全量；否则只算绑到本节点的用户；
 //   - 严格组 → 只算套餐 plan_grants 勾了整组/整台/该入站的用户。
+//   - 套餐有任意严格勾选 → 只算勾选内容（裸机/默认组不算）。
 //
 // nodeID <= 0 → 不过滤（全局面板口径）。
 func (s *nodeSQLStore) EligibleProtocolCounts(ctx context.Context, nodeID int64) (map[string]int64, error) {
-	// where 是可拼在 users 查询上的过滤片段（别名必须是 u）；strict 为真时不能靠 SQL 聚合，
-	// 要拉 plan_grants 在 Go 侧逐用户判断（JSON 勾选在 SQL 里筛不了）。
+	// 有节点时一律拉 plan_grants 在 Go 侧逐用户判（JSON 勾选在 SQL 里筛不了），
+	// 判定与下发/对账共用 groupdispatch.NodeVisible，避免同一套口径写第三份。
 	where := "u.plan_id IS NOT NULL AND u.enabled = 1 AND u.traffic_disabled_at IS NULL "
-	var args []any
-	var (
-		strict         bool
-		strictRegion   int64
-		strictInbounds []int64
-	)
 	if nodeID > 0 {
-		var (
-			regionID     sql.NullInt64
-			dispatchMode sql.NullString
-		)
-		if err := s.db.QueryRowContext(ctx, "SELECT region_id, dispatch_mode FROM nodes WHERE id = ?", nodeID).
-			Scan(&regionID, &dispatchMode); err != nil {
-			if err == sql.ErrNoRows {
-				return nil, fmt.Errorf("节点 %d 不存在", nodeID)
-			}
-			return nil, err
-		}
-		switch {
-		case dispatchMode.String == "full" || !regionID.Valid:
-			// 裸机 / 显式 full：全量，不加过滤。
-		default:
-			isStrict, serr := groupdispatch.RegionStrict(ctx, s.db, regionID.Int64)
-			if serr != nil {
-				return nil, serr
-			}
-			if isStrict {
-				strict = true
-				strictRegion = regionID.Int64
-				if strictInbounds, serr = s.inboundIDs(ctx, nodeID); serr != nil {
-					return nil, serr
-				}
-			} else {
-				// 默认组：组内跟随（按「本组」判空，不是按本节点）。
-				where += "AND (NOT EXISTS (SELECT 1 FROM user_nodes un0 JOIN nodes n0 ON n0.id = un0.node_id " +
-					"WHERE un0.user_id = u.id AND n0.region_id = ?) " +
-					"OR EXISTS (SELECT 1 FROM user_nodes un WHERE un.node_id = ? AND un.user_id = u.id)) "
-				args = append(args, regionID.Int64, nodeID)
-			}
-		}
-	}
-
-	if strict {
-		return s.countStrictEligible(ctx, where, args, strictRegion, nodeID, strictInbounds)
+		return s.countEligibleByNode(ctx, nodeID, where)
 	}
 
 	query := "SELECT u.protocol, COUNT(*) FROM users u LEFT JOIN plans p ON p.id = u.plan_id WHERE " +
 		where + "GROUP BY u.protocol"
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -99,10 +58,54 @@ func (s *nodeSQLStore) EligibleProtocolCounts(ctx context.Context, nodeID int64)
 	return out, rows.Err()
 }
 
-// countStrictEligible 是严格组分支：逐用户按 plan_grants 判定可见性后再按协议聚合。
-func (s *nodeSQLStore) countStrictEligible(ctx context.Context, where string, args []any, regionID, nodeID int64, inboundIDs []int64) (map[string]int64, error) {
-	query := "SELECT u.protocol, COALESCE(p.plan_grants, '') FROM users u LEFT JOIN plans p ON p.id = u.plan_id WHERE " + where
-	rows, err := s.db.QueryContext(ctx, query, args...)
+// countEligibleByNode 是「有节点」时的统计：逐用户按 groupdispatch.NodeVisible 判定后再按协议聚合。
+//
+// 与下发 / 对账共用同一套判定（不再在 SQL 里另写一份），所以节点页显示的 client_count
+// 一定等于该节点真实注入的人数。
+func (s *nodeSQLStore) countEligibleByNode(ctx context.Context, nodeID int64, where string) (map[string]int64, error) {
+	var (
+		regionID     sql.NullInt64
+		dispatchMode sql.NullString
+	)
+	if err := s.db.QueryRowContext(ctx, "SELECT region_id, dispatch_mode FROM nodes WHERE id = ?", nodeID).
+		Scan(&regionID, &dispatchMode); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, fmt.Errorf("节点 %d 不存在", nodeID)
+		}
+		return nil, err
+	}
+
+	var regionPtr *int64
+	regionStrict := false
+	if regionID.Valid {
+		v := regionID.Int64
+		regionPtr = &v
+		isStrict, err := groupdispatch.RegionStrict(ctx, s.db, v)
+		if err != nil {
+			return nil, err
+		}
+		regionStrict = isStrict
+	}
+	nctx, err := groupdispatch.LoadNodeCtx(ctx, s.db, nodeID, regionPtr, regionStrict, dispatchMode.String == "full")
+	if err != nil {
+		return nil, err
+	}
+
+	useBindings := regionPtr != nil && !regionStrict && dispatchMode.String != "full"
+	boundToNode := map[int64]bool{}
+	boundInRegion := map[int64]bool{}
+	if useBindings {
+		if boundToNode, err = s.boundUserSet(ctx, "un.node_id = ?", nodeID); err != nil {
+			return nil, err
+		}
+		if boundInRegion, err = s.boundUserSet(ctx,
+			"un.node_id IN (SELECT id FROM nodes WHERE region_id = ?)", *regionPtr); err != nil {
+			return nil, err
+		}
+	}
+
+	query := "SELECT u.id, u.protocol, COALESCE(p.plan_grants, '') FROM users u LEFT JOIN plans p ON p.id = u.plan_id WHERE " + where
+	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -111,15 +114,19 @@ func (s *nodeSQLStore) countStrictEligible(ctx context.Context, where string, ar
 	out := map[string]int64{}
 	for rows.Next() {
 		var (
+			uid    int64
 			proto  sql.NullString
 			grants sql.NullString
 		)
-		if err := rows.Scan(&proto, &grants); err != nil {
+		if err := rows.Scan(&uid, &proto, &grants); err != nil {
 			return nil, err
 		}
 		scope, _ := groupdispatch.ParseGrants(grants.String)
-		reg := regionID
-		if !groupdispatch.UserSeesNode(scope, &reg, true, nodeID, inboundIDs, false, false, false) {
+		bt, bi := false, false
+		if useBindings {
+			bt, bi = boundToNode[uid], boundInRegion[uid]
+		}
+		if !scope.NodeVisible(nctx, bt, bi) {
 			continue
 		}
 		out[proto.String]++
@@ -127,20 +134,20 @@ func (s *nodeSQLStore) countStrictEligible(ctx context.Context, where string, ar
 	return out, rows.Err()
 }
 
-// inboundIDs 取节点启用入站 id（严格组单入站勾选判定用）。
-func (s *nodeSQLStore) inboundIDs(ctx context.Context, nodeID int64) ([]int64, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT id FROM xray_inbounds WHERE node_id = ? AND enabled = 1", nodeID)
+// boundUserSet 取「满足条件的 user_id 集合」（默认组组内跟随的绑定判定用）。
+func (s *nodeSQLStore) boundUserSet(ctx context.Context, where string, args ...any) (map[int64]bool, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT DISTINCT un.user_id FROM user_nodes un WHERE "+where, args...)
 	if err != nil {
-		return nil, fmt.Errorf("查询节点入站 id 失败: %w", err)
+		return nil, fmt.Errorf("查询绑定用户集合失败: %w", err)
 	}
 	defer rows.Close()
-	var out []int64
+	out := map[int64]bool{}
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		out = append(out, id)
+		out[id] = true
 	}
 	return out, rows.Err()
 }

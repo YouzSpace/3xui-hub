@@ -66,6 +66,8 @@ func (s *recFakeStore) RegionNameTaken(context.Context, string, uint64) (bool, e
 func (s *recFakeStore) RegionNodeCount(context.Context, uint64) (int64, error) { return 0, nil }
 
 func (s *recFakeStore) RegionNodes(context.Context, uint64) ([]RegionNode, error) { return nil, nil }
+func (s *recFakeStore) RegionPorts(context.Context, uint64) ([]RegionPort, error) { return nil, nil }
+func (s *recFakeStore) RegionInboundCount(context.Context, uint64) (int64, error)  { return 0, nil }
 
 func (s *recFakeStore) UnassignedNodes(context.Context) ([]RegionNode, error) { return nil, nil }
 

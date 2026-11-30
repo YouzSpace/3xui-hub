@@ -87,8 +87,10 @@ var testSchemaDDL = []string{
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	// plans 只有分配要读的两列（#地区功能-15 的套餐地区过滤会 JOIN 它）。NULL region_ids = 不限地区。
 	`CREATE TABLE plans (
+  include_local tinyint(1) NOT NULL DEFAULT 1,
 		id bigint unsigned NOT NULL AUTO_INCREMENT,
 		name varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,
+		plan_grants json DEFAULT NULL,
 		region_ids json DEFAULT NULL,
 		PRIMARY KEY (id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
