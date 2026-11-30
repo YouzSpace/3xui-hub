@@ -702,6 +702,44 @@ func rulesV4Contains(chain string) bool {
 	return strings.Contains(string(data), chain)
 }
 
+// rulesV4ContainsEntry 落盘文件里是否还有以该链为规则归属/跳转目标的条目。
+//
+// remove 的落盘验证不能用 rulesV4Contains：save 后链已被删除，正确结果恰恰是
+// 「文件里不再出现 HY2HOP-<id>」。按行判断 -A <chain> / -j <chain> / -N <chain>，
+// 端口跳跃规则只可能以这些形态落盘；注释里提到该链名的其它规则（如
+// `-A INPUT -j ACCEPT -m comment --comment HY2HOP-27`）不误判。
+func rulesV4ContainsEntry(chain string) bool {
+	data, err := rulesV4Read()
+	if err != nil {
+		return false
+	}
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	for sc.Scan() {
+		tokens := tokenizeIptablesLine(strings.TrimSpace(sc.Text()))
+		if len(tokens) < 2 {
+			continue
+		}
+		switch tokens[0] {
+		case "-A":
+			if tokens[1] == chain {
+				return true
+			}
+		case "-N", "-X":
+			if tokens[1] == chain {
+				return true
+			}
+		}
+		for i := 0; i+1 < len(tokens); i++ {
+			if (tokens[i] == "-j" || tokens[i] == "--jump") && tokens[i+1] == chain {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
 // ensurePersisted save + enable + 读回验证，三者全过才算「重启后规则一定恢复」。
 func ensurePersisted(ctx context.Context, chain string) error {
 	if err := persistHopRules(ctx); err != nil {
@@ -709,6 +747,23 @@ func ensurePersisted(ctx context.Context, chain string) error {
 	}
 	if !rulesV4Contains(chain) {
 		return fmt.Errorf("落盘验证失败：%s 里没有 %s（save 命令成功但内容未写入）", iptablesRulesV4, chain)
+	}
+	if err := ensurePersistEnabled(ctx); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// ensurePersistedRemoved remove 的持久化收尾：save + enable + 读回验证「条目已消失」。
+// 复用 ensurePersisted 会在「删除成功」时必然失败（落盘文件里本就不该再有该链），
+// 面板因此一直回执失败、expect 也不被清除，重启/重连后对账又把规则加回来。
+func ensurePersistedRemoved(ctx context.Context, chain string) error {
+	if err := persistHopRules(ctx); err != nil {
+		return err
+	}
+	if rulesV4ContainsEntry(chain) {
+		return fmt.Errorf("落盘验证失败：%s 里仍残留 %s 的规则（save 命令成功但删除未写入）", iptablesRulesV4, chain)
 	}
 	if err := ensurePersistEnabled(ctx); err != nil {
 		return err
@@ -1160,8 +1215,8 @@ func removeHopCore(ctx context.Context, inboundID int) hopChangeResult {
 	}
 
 	// remove 也必须持久化：重启后「删掉」同样要生效（否则自愈/开机恢复会把
-	// 已删除的规则又带回来）。
-	if err := ensurePersisted(ctx, chain); err != nil {
+	// 已删除的规则又带回来）。验证方向与 apply 相反：落盘文件里该链的条目必须消失。
+	if err := ensurePersistedRemoved(ctx, chain); err != nil {
 		res.Reason = err.Error()
 		return res
 	}

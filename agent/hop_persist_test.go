@@ -148,6 +148,76 @@ type stubHopEnv struct {
 	prevDetect  func(context.Context) hopBackend
 	prevRead    func() ([]byte, error)
 	prevBin     func(string) bool
+
+	natRules     []iptablesRule // 写入型调用在 natText 上的增量模拟
+	persistSaves int            // netfilter-persistent save 调用次数
+}
+
+// applyIptablesWrite 在桩的 nat 规则表上模拟一次写入（-N / -F / -X / -A / -D）。
+// 只覆盖 hop.go 会发出的形态，够对账与 remove 测试用。
+func (f *stubHopEnv) applyIptablesWrite(args []string) {
+	rest := args
+	if len(rest) >= 2 && rest[0] == "-t" && rest[1] == "nat" {
+		rest = rest[2:]
+	}
+	if len(rest) < 2 {
+		return
+	}
+	op, chain := rest[0], rest[1]
+	switch op {
+	case "-N":
+		f.natRules = append(f.natRules, iptablesRule{Action: "-N", Chain: chain, Raw: "-N " + chain})
+	case "-F":
+		kept := f.natRules[:0]
+		for _, r := range f.natRules {
+			if !(r.Action == "-A" && r.Chain == chain) {
+				kept = append(kept, r)
+			}
+		}
+		f.natRules = kept
+	case "-X":
+		kept := f.natRules[:0]
+		for _, r := range f.natRules {
+			if r.Chain != chain {
+				kept = append(kept, r)
+			}
+		}
+		f.natRules = kept
+	case "-A":
+		rule := iptablesRule{Action: "-A", Chain: chain}
+		if len(rest) > 2 {
+			rule.Args = append([]string{}, rest[2:]...)
+		}
+		f.natRules = append(f.natRules, rule)
+	case "-D":
+		rule := iptablesRule{Action: "-A", Chain: chain}
+		if len(rest) > 2 {
+			rule.Args = append([]string{}, rest[2:]...)
+		}
+		for i, r := range f.natRules {
+			if r.Action == rule.Action && r.Chain == rule.Chain && strings.Join(r.Args, " ") == strings.Join(rule.Args, " ") {
+				f.natRules = append(f.natRules[:i], f.natRules[i+1:]...)
+				break
+			}
+		}
+	}
+}
+
+// joinIptablesS 把桩里的规则表渲染成 iptables -S 风格的文本。
+func joinIptablesS(rules []iptablesRule) string {
+	var b strings.Builder
+	for _, r := range rules {
+		b.WriteString(r.Action)
+		b.WriteString(" ")
+		b.WriteString(r.Chain)
+		if len(r.Args) > 0 {
+			b.WriteString(" ")
+			b.WriteString(strings.Join(r.Args, " "))
+		}
+		b.WriteString("\n")
+	}
+
+	return b.String()
 }
 
 func newStubHopEnv() *stubHopEnv {
@@ -170,14 +240,20 @@ func (f *stubHopEnv) setup() {
 		}
 		return []byte(f.rulesV4), nil
 	}
+	f.natRules = parseIptablesS(f.natText)
 	runCmd = func(ctx context.Context, name string, env []string, args ...string) (string, error) {
 		switch name {
 		case "iptables":
-			joined := strings.Join(args, " ")
-			if strings.Contains(joined, "nat -S") {
-				return f.natText, nil
+			// 跳过 -w（iptRun 会加），方便按 "-t nat -S" 前缀识别读调用。
+			if len(args) > 0 && args[0] == "-w" {
+				args = args[1:]
 			}
+			if len(args) == 3 && args[0] == "-t" && args[1] == "nat" && args[2] == "-S" {
+				return joinIptablesS(f.natRules), nil
+			}
+			joined := strings.Join(args, " ")
 			f.writes = append(f.writes, joined)
+			f.applyIptablesWrite(args)
 			return "", nil
 		case "systemctl":
 			if len(args) >= 1 && args[0] == "is-enabled" {
@@ -192,6 +268,10 @@ func (f *stubHopEnv) setup() {
 			}
 			return "", nil
 		case "netfilter-persistent":
+			f.persistSaves++
+			if f.rulesV4 != "" {
+				f.rulesV4 = joinIptablesS(f.natRules) // save 把当前运行态写进 rules.v4
+			}
 			return "", nil // save 成功
 		}
 		return f.prevRun(ctx, name, env, args...)
@@ -296,6 +376,92 @@ func TestReconcileNoIptablesEnvironmentIsNoop(t *testing.T) {
 	defer func() { iptablesDetect = prevDetect }()
 
 	reconcileHopOnce(p) // 不 panic、无副作用
+}
+
+// ── remove 持久化：方向与 apply 相反 ────────────────────────
+
+// remove 成功后必须 Persisted=true，且 save 写回的 rules.v4 里不再有该链条目，
+// 期望状态文件里该入站也被删除（否则重启/重连对账会把规则加回来）。
+func TestRemoveHopCorePersistsDeletion(t *testing.T) {
+	p := tempPaths(t)
+	spec := hopSpec{InboundID: 27, MainPort: 2096, Ports: "20300-20499", Proto: "udp"}
+	if err := upsertHopExpect(p, spec); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+
+	f := newStubHopEnv() // nat 表里有 HY2HOP-27 与跳转，save 会把删后的运行态写回 rules.v4
+	f.setup()
+	defer f.teardown()
+
+	res := removeHopCore(context.Background(), 27)
+	if !res.Verified {
+		t.Fatalf("remove 后应 verified: %+v", res)
+	}
+	if !res.Persisted {
+		t.Fatalf("remove 后应 persisted=true，实得 false（reason=%q）", res.Reason)
+	}
+	if f.persistSaves == 0 {
+		t.Fatalf("remove 应调用 netfilter-persistent save")
+	}
+	if strings.Contains(f.rulesV4, "HY2HOP-27") {
+		t.Fatalf("save 后 rules.v4 不应再有 HY2HOP-27，实得:\n%s", f.rulesV4)
+	}
+	if got := loadHopExpect(p); len(got.Specs) != 1 {
+		t.Fatalf("removeHopCore 本身不动 expect，实得 %+v", got.Specs)
+	}
+
+	// 走面板指令路径：Success 必须为 true，且期望文件里的入站条目被删除。
+	payload := []byte(`{"inbound_id":27}`)
+	ack := runFirewallHopRemove(p, Command{ID: 1, Payload: payload})
+	if !ack.Success {
+		t.Fatalf("firewall_hop_remove 应成功，实得 success=false output=%s", ack.Output)
+	}
+	if got := loadHopExpect(p); len(got.Specs) != 0 {
+		t.Fatalf("remove 成功后 hop_expect.json 里该入站条目应被删除，实得 %+v", got.Specs)
+	}
+}
+
+// 落盘文件里仍残留该链条目时必须判失败（删不掉就不能悄悄清 expect）。
+func TestRemoveHopCoreFailsWhenRulesV4StillContainsChain(t *testing.T) {
+	f := newStubHopEnv()
+	// save 不更新 rules.v4（模拟 save 命令成功但删除未写入）。
+	f.rulesV4 = healthyNat
+	f.setup()
+	defer f.teardown()
+	// 让 save 后的写回变成空操作：把 rulesV4Read 指向固定内容。
+	rulesV4Read = func() ([]byte, error) { return []byte(healthyNat), nil }
+
+	res := removeHopCore(context.Background(), 27)
+	if res.Persisted {
+		t.Fatalf("rules.v4 仍含 HY2HOP-27 时不应判 persisted")
+	}
+	if res.Reason == "" {
+		t.Fatalf("应给出落盘验证失败原因")
+	}
+}
+
+// 落盘文件里含该入站期望 spec，但运行态与 save 内容都已无该链，
+// 且同行其它链的规则或注释提到该名字时不误判（按行解析，不做子串匹配）。
+func TestRulesV4ContainsEntry(t *testing.T) {
+	prev := rulesV4Read
+	defer func() { rulesV4Read = prev }()
+
+	cases := []struct {
+		text string
+		want bool
+	}{
+		{"*nat\n-N HY2HOP-27\n-A HY2HOP-27 -p udp -j REDIRECT --to-ports 2096\nCOMMIT\n", true},
+		{"*nat\n-A PREROUTING -p udp --dport 20300:20499 -j HY2HOP-27\nCOMMIT\n", true},
+		{"*nat\n-A HY2HOP-280 -p udp -j REDIRECT --to-ports 2096\nCOMMIT\n", false},
+		{"*nat\n# HY2HOP-27 removed\n-A INPUT -j ACCEPT -m comment --comment HY2HOP-27\nCOMMIT\n", false},
+		{"", false},
+	}
+	for _, c := range cases {
+		rulesV4Read = func() ([]byte, error) { return []byte(c.text), nil }
+		if got := rulesV4ContainsEntry("HY2HOP-27"); got != c.want {
+			t.Errorf("rulesV4ContainsEntry(%q)=%v，期望 %v", c.text, got, c.want)
+		}
+	}
 }
 
 // ── 对账防抖门 ──────────────────────────────────────────────
