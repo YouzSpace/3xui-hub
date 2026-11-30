@@ -102,6 +102,14 @@ var ibPageDDL = []string{
 		PRIMARY KEY (id),
 		UNIQUE KEY regions_name_unique (name)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+	`CREATE TABLE plans (
+		id bigint unsigned NOT NULL AUTO_INCREMENT,
+		name varchar(255) NOT NULL DEFAULT '',
+		include_local tinyint(1) NOT NULL DEFAULT 1,
+		region_ids json DEFAULT NULL,
+		plan_grants json DEFAULT NULL,
+		PRIMARY KEY (id)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	`CREATE TABLE users (
 		id bigint unsigned NOT NULL AUTO_INCREMENT,
 		protocol varchar(16) NOT NULL DEFAULT 'vless',
