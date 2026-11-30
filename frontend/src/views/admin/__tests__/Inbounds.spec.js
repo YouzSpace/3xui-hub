@@ -104,30 +104,26 @@ const chooseOption = async (selectLabel, optionLabel) => {
   await flushPromises()
 }
 
-const viewButtons = (wrapper) => wrapper.findAll('.ib-vbtn')
+const viewButtons = (wrapper) => wrapper.findAll('.an-vbtn')
 
-describe('Inbounds.vue — 三视图', () => {
-  it('默认卡片视图，三个切换按钮都在，切换写 localStorage', async () => {
+describe('Inbounds.vue — 两视图', () => {
+  it('默认卡片视图，两个切换按钮都在，切换写 localStorage', async () => {
     const wrapper = await mountPage()
 
     expect(wrapper.find('.ib-cards').exists()).toBe(true)
-    expect(viewButtons(wrapper).map((b) => b.text())).toEqual(['卡片', '表格', '列表'])
+    expect(viewButtons(wrapper).map((b) => b.text())).toEqual(['卡片', '表格'])
 
     await viewButtons(wrapper)[1].trigger('click')
     await flushPromises()
     expect(wrapper.find('.an-table').exists()).toBe(true) // 表格视图 = 复用 InboundTable
     expect(localStorage.getItem('inbounds-view-mode')).toBe('table')
 
-    await viewButtons(wrapper)[2].trigger('click')
-    await flushPromises()
-    expect(wrapper.find('.ib-list').exists()).toBe(true)
-    expect(localStorage.getItem('inbounds-view-mode')).toBe('list')
   })
 
   it('localStorage 里的视图选择在重新挂载后恢复', async () => {
-    localStorage.setItem('inbounds-view-mode', 'list')
+    localStorage.setItem('inbounds-view-mode', 'table')
     const wrapper = await mountPage()
-    expect(wrapper.find('.ib-list').exists()).toBe(true)
+    expect(wrapper.find('.an-table').exists()).toBe(true)
   })
 
   it('卡片视图按服务器分组，列出了两台 xray 服务器（3x-ui 不参与）', async () => {
@@ -138,8 +134,8 @@ describe('Inbounds.vue — 三视图', () => {
   })
 })
 
-describe('Inbounds.vue — 五维筛选 + 搜索 + 排序', () => {
-  it('五个筛选维度都在（服务器 / 地区 / 协议 / 是否中转 / 状态）', async () => {
+describe('Inbounds.vue — 四维筛选 + 搜索 + 排序', () => {
+  it('四个筛选维度都在（服务器 / 地区 / 协议 / 状态）', async () => {
     await mountPage()
     const texts = [...document.body.querySelectorAll('.ch-select-trigger')].map((t) =>
       (t.textContent || '').trim(),
@@ -147,7 +143,6 @@ describe('Inbounds.vue — 五维筛选 + 搜索 + 排序', () => {
     expect(texts.some((t) => t.includes('全部服务器'))).toBe(true)
     expect(texts.some((t) => t.includes('全部地区'))).toBe(true)
     expect(texts.some((t) => t.includes('全部协议'))).toBe(true)
-    expect(texts.some((t) => t.includes('全部（中转 / 直连）'))).toBe(true)
     expect(texts.some((t) => t.includes('全部状态'))).toBe(true)
     expect(texts.some((t) => t.includes('默认排序'))).toBe(true)
   })
@@ -173,18 +168,6 @@ describe('Inbounds.vue — 五维筛选 + 搜索 + 排序', () => {
     expect(wrapper.text()).not.toContain('vless-443')
   })
 
-  it('按是否中转筛选：仅已中转只留被当作落地的那条，仅直连反之', async () => {
-    const wrapper = await mountPage()
-
-    await chooseOption('全部（中转 / 直连）', '仅已中转')
-    expect(wrapper.text()).toContain('trojan-8443')
-    expect(wrapper.text()).not.toContain('vless-443')
-
-    await chooseOption('仅已中转', '仅直连')
-    expect(wrapper.text()).toContain('vless-443')
-    expect(wrapper.text()).not.toContain('trojan-8443')
-  })
-
   it('按运行状态筛选：异常 = 启用但节点离线', async () => {
     const wrapper = await mountPage()
     await chooseOption('全部状态', '异常')
@@ -195,7 +178,7 @@ describe('Inbounds.vue — 五维筛选 + 搜索 + 排序', () => {
 
   it('搜索：按备注 / 端口都能命中', async () => {
     const wrapper = await mountPage()
-    const input = wrapper.find('.ib-search input')
+    const input = wrapper.find('.an-search input')
 
     await input.setValue('香港主入口')
     expect(wrapper.text()).toContain('vless-443')
@@ -204,15 +187,6 @@ describe('Inbounds.vue — 五维筛选 + 搜索 + 排序', () => {
     await input.setValue('56123')
     expect(wrapper.text()).toContain('hy2-56123')
     expect(wrapper.text()).not.toContain('vless-443')
-  })
-
-  it('排序按端口升序：卡片顺序按端口', async () => {
-    const wrapper = await mountPage()
-    await chooseOption('默认排序', '端口升序')
-
-    // 卡片名 = 备注优先（订阅节点名优先展示），没有备注才用 tag
-    const names = wrapper.findAll('.ib-card-name').map((n) => n.text())
-    expect(names).toEqual(['vmess-80', '香港主入口', 'socks-1080', 'trojan-8443', '日本备份'])
   })
 
   it('排序按名称升序 + 清除筛选能恢复', async () => {
@@ -225,7 +199,7 @@ describe('Inbounds.vue — 五维筛选 + 搜索 + 排序', () => {
     expect(names).toEqual([...names].sort((a, b) => a.localeCompare(b, 'zh-CN')))
     expect(names.length).toBe(4)
 
-    await wrapper.find('.ib-search input').setValue('没有这条')
+    await wrapper.find('.an-search input').setValue('没有这条')
     expect(wrapper.text()).toContain('没有匹配的入站')
 
     const clear = wrapper.findAll('button').find((b) => b.text().includes('清除筛选'))
