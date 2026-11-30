@@ -285,6 +285,18 @@
   color: var(--text-muted);
   font-size: var(--text-xs);
 }
+/* 传输列：协议名 + 跳跃区间。跳跃区间**换到第二行**（独占一行），
+   否则和大写协议名挤在一行会把「传输」列撑宽，表头与表体列宽对不上。
+   注意容器挂在 td 内部的 span 上，不要给 td 加 display:flex。 */
+.an-transport-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  align-items: flex-start;
+}
+.an-transport-cell .an-hop {
+  white-space: nowrap;
+}
 /* 跳跃区间：起点框 – 终点框，「-」写死在中间（用户只填数字） */
 .an-hop-range {
   display: flex;
