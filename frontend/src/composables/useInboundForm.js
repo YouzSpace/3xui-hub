@@ -51,11 +51,26 @@ export function useInboundForm({ nodeId, onSaved, nodeVersion }) {
   // ── 归属分组（#入站级分组）──────────────────────────────────────
   // 地区字典很小（id 小、数量少），打开表单时拉一次即可；拉不到就只留「跟随节点」
   // 一项 —— 归属地区是可选功能，地区接口不可用不该挡住建/改入站。
+  //
+  // 组级下发模型：**单个入站只能归进严格组**。默认组是「按整台均衡、每人 1 台」的，
+  // 把一个端口单独塞进去会让「这台机器算不算他的一台」说不清，所以这里只列严格组，
+  // 后端也会拦（422）。想用端口粒度，先去「地区」页把那个组设为严格组。
   const regionOptions = ref([])
+  const strictRegions = computed(() => regionOptions.value.filter((r) => !!r.strict))
   const regionChoices = computed(() => [
     { label: '跟随节点（默认）', value: null },
-    ...regionOptions.value.map((r) => ({ label: r.name, value: r.id })),
+    ...strictRegions.value.map((r) => ({ label: r.name, value: r.id })),
   ])
+
+  // 当前入站已归到的分组如果是默认组（历史数据 / 别人设的），下拉里选不出来：
+  // 单独把这一项补进去，让管理员看得见现状，同时明确提示它不合规、保存会被拒。
+  const staleRegionChoice = computed(() => {
+    const id = form.value.region_id
+    if (!id) return null
+    const r = regionOptions.value.find((x) => x.id === id)
+    if (!r || r.strict) return null
+    return r
+  })
 
   const loadRegions = async () => {
     try {
@@ -433,6 +448,8 @@ export function useInboundForm({ nodeId, onSaved, nodeVersion }) {
     form,
     advOpen,
     regionChoices,
+    staleRegionChoice,
+    strictRegions,
     customAddress,
     modalOpen,
     editing,

@@ -55,6 +55,7 @@ func (s *recFakeStore) RegionUpdate(context.Context, uint64, *string, *int64) (*
 func (s *recFakeStore) RegionDelete(context.Context, uint64) error { return sql.ErrNoRows }
 
 func (s *recFakeStore) RegionExists(context.Context, uint64) (bool, error) { return false, nil }
+func (s *recFakeStore) RegionStrict(context.Context, uint64) (bool, error) { return false, nil }
 
 func (s *recFakeStore) RegionNames(context.Context) (map[uint64]string, error) { return nil, nil }
 

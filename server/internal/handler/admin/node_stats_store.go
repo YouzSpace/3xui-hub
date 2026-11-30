@@ -260,6 +260,19 @@ func (s *nodeSQLStore) RegionExists(ctx context.Context, id uint64) (bool, error
 	return n > 0, nil
 }
 
+// RegionStrict 判断该地区是不是严格组；地区不存在按「非严格」处理（与老数据兼容）。
+func (s *nodeSQLStore) RegionStrict(ctx context.Context, id uint64) (bool, error) {
+	var strict bool
+	err := s.db.QueryRowContext(ctx, "SELECT strict FROM regions WHERE id = ?", id).Scan(&strict)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return strict, nil
+}
+
 func (s *nodeSQLStore) XrayInboundTagTaken(ctx context.Context, nodeID uint64, tag string, excludeID *uint64) (bool, error) {
 	query := "SELECT COUNT(*) FROM xray_inbounds WHERE node_id = ? AND tag = ?"
 	args := []any{nodeID, tag}
