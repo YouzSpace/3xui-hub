@@ -463,15 +463,19 @@ const syncAllTraffic = async () => {
   }
 }
 
-/** 流量列显示：按套餐类型区分 */
-const trafficDisplay = (u) => {
+/** 流量列：周期套餐分两行显示（当月 / 总计），避免单行过长把整列撑宽。
+ *  返回数组 = 每行一个字符串；单套餐返回一行。 */
+const trafficLines = (u) => {
   if (u.plan_type === 'period') {
-    return `${fmtBytes(u.monthly_traffic_used)} / ${fmtBytes(u.monthly_traffic_limit)} | 总 ${fmtBytes(u.traffic_used)} / ${fmtBytes(u.traffic_limit)}`
+    return [
+      `当月 ${fmtBytes(u.monthly_traffic_used)} / ${fmtBytes(u.monthly_traffic_limit)}`,
+      `总 ${fmtBytes(u.traffic_used)} / ${fmtBytes(u.traffic_limit)}`,
+    ]
   }
   if (u.plan_type === 'total') {
-    return `${fmtBytes(u.traffic_used)} / ${fmtBytes(u.traffic_limit)}`
+    return [`${fmtBytes(u.traffic_used)} / ${fmtBytes(u.traffic_limit)}`]
   }
-  return '无流量'
+  return ['无流量']
 }
 
 // ── 静默轮询 ──────────────────────────────────────────────
@@ -582,7 +586,11 @@ onUnmounted(() => { stopSyncWatch(); stopSilentPoll(); document.removeEventListe
                 <span v-else class="au-muted">无</span>
               </td>
               <td class="au-bound-nodes">{{ boundNodesText(u) }}</td>
-              <td class="mono au-traffic-cell">{{ trafficDisplay(u) }}</td>
+              <td class="mono au-traffic-cell">
+                <div class="au-traffic-lines">
+                  <span v-for="(line, i) in trafficLines(u)" :key="i">{{ line }}</span>
+                </div>
+              </td>
               <td>{{ u.expired_at ? new Date(u.expired_at).toLocaleDateString() : '永久' }}</td>
               <td><Badge :variant="u.enabled ? 'success' : 'danger'" dot>{{ u.enabled ? '启用' : '禁用' }}</Badge></td>
               <td>

@@ -1022,8 +1022,18 @@ const cardRegionText = (n) => regionText(n)
 
 /** 连接数：agent 没上报就是「—」，不写成 0。 */
 const cardConns = (n) => {
-  const v = n?.agent?.conns
-  return Number.isFinite(Number(v)) ? String(Number(v)) : '—'
+  const v = n?.agent?.conns ?? n?.metrics?.conns
+  return Number.isFinite(Number(v)) && v != null ? String(Number(v)) : '—'
+}
+
+/**
+ * 活跃人数：agent 心跳上报的 active_users（窗口内有流量的用户数）。
+ * 与 conns（TCP 连接数）不是一回事——一个用户可能开多条连接。
+ * 取不到（旧 agent / 非 xray 节点）显示「—」，不写成 0。
+ */
+const cardActiveUsers = (n) => {
+  const v = n?.agent?.active_users ?? n?.metrics?.active_users
+  return Number.isFinite(Number(v)) && v != null ? String(Number(v)) : '—'
 }
 
 /** 数据滞后：只有 >60s 才值得提示（与表格里那颗「滞后」角标同一阈值）。 */
@@ -1163,10 +1173,11 @@ onUnmounted(() => clearTimeout(searchTimer))
             </div>
           </div>
 
-          <!-- 流量行：本月流量 + 连接数 + 数据滞后 -->
+          <!-- 流量行：本月流量（左） + 活跃人数与连接数（右，并列一行） + 数据滞后 -->
           <div class="an-card-foot">
             <span class="an-card-traffic">本月 {{ trafficText(n) }}</span>
             <span class="an-card-sub">
+              <span>活跃 {{ cardActiveUsers(n) }}</span>
               <span>连接 {{ cardConns(n) }}</span>
               <span v-if="cardLagText(n)">{{ cardLagText(n) }}</span>
             </span>
@@ -1205,26 +1216,37 @@ onUnmounted(() => clearTimeout(searchTimer))
                 <Badge v-else :variant="statusVariant(n.status)" dot>{{ n.status === 'online' ? '在线' : n.status === 'offline' ? '离线' : n.status }}</Badge>
                 <span v-if="n.driver_type === 'xray' && n.lag_seconds > 60" class="an-muted"> 滞后 {{ n.lag_seconds }}s</span>
               </td>
-              <td class="an-name-cell">
-                <span class="an-name">{{ n.name }}</span>
-                <Badge v-if="n.driver_type === 'xray'" variant="info">xray</Badge>
-                <span class="an-region">{{ regionText(n) }}</span>
+              <!-- flex 容器必须放 td 内部的 div：direct td { display:flex } 会让该单元格
+                   退出表格列模型，表头/表体列宽对不上（v3.5.0 起的错位 bug）。 -->
+              <td>
+                <div class="an-name-cell">
+                  <span class="an-name">{{ n.name }}</span>
+                  <Badge v-if="n.driver_type === 'xray'" variant="info">xray</Badge>
+                  <span class="an-region">{{ regionText(n) }}</span>
+                </div>
               </td>
-              <td class="mono an-ip">{{ n.host || '—' }}<template v-if="n.host_v6"> / {{ n.host_v6 }}</template></td>
-              <td class="mono an-version">
-                <span class="an-version-kernel">{{ n.driver_type === 'xray' ? (n.xray_version || '内核未上报') : (n.driver_version || '—') }}</span>
-                <span
-                  v-if="n.driver_type === 'xray'"
-                  :class="['an-agent-ver', { 'is-outdated': rowAgentOutdated(n) }]"
-                  :title="rowAgentTitle(n)"
-                >agent {{ n.agent_version || '未上报' }}</span>
+              <td class="mono an-ip">
+                <span class="an-ip-line">{{ n.host || '—' }}</span>
+                <span v-if="n.host_v6" class="an-ip-line">{{ n.host_v6 }}</span>
               </td>
-              <td class="an-online-cell">
-                <span class="an-online">{{ onlineText(n) }}</span>
-                <span v-if="n.driver_type === 'xray' && (n.agent || n.metrics)" class="an-metrics">
-                  CPU {{ (n.agent?.cpu ?? n.metrics?.cpu) != null ? Math.round(n.agent?.cpu ?? n.metrics?.cpu) + '%' : '—' }} · 内存
-                  {{ (n.agent?.mem ?? n.metrics?.mem) != null ? Math.round(n.agent?.mem ?? n.metrics?.mem) + '%' : '—' }} · 连接 {{ n.agent?.conns ?? '—' }}
-                </span>
+              <td class="mono">
+                <div class="an-version">
+                  <span class="an-version-kernel">{{ n.driver_type === 'xray' ? (n.xray_version || '内核未上报') : (n.driver_version || '—') }}</span>
+                  <span
+                    v-if="n.driver_type === 'xray'"
+                    :class="['an-agent-ver', { 'is-outdated': rowAgentOutdated(n) }]"
+                    :title="rowAgentTitle(n)"
+                  >agent {{ n.agent_version || '未上报' }}</span>
+                </div>
+              </td>
+              <td>
+                <div class="an-online-cell">
+                  <span class="an-online">{{ onlineText(n) }}</span>
+                  <span v-if="n.driver_type === 'xray' && (n.agent || n.metrics)" class="an-metrics">
+                    CPU {{ (n.agent?.cpu ?? n.metrics?.cpu) != null ? Math.round(n.agent?.cpu ?? n.metrics?.cpu) + '%' : '—' }} · 内存
+                    {{ (n.agent?.mem ?? n.metrics?.mem) != null ? Math.round(n.agent?.mem ?? n.metrics?.mem) + '%' : '—' }} · 连接 {{ n.agent?.conns ?? '—' }}
+                  </span>
+                </div>
               </td>
               <td class="mono an-traffic">{{ trafficText(n) }}</td>
               <td @click.stop>
