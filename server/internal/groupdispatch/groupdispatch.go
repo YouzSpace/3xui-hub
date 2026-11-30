@@ -108,7 +108,7 @@ func (s *Scope) NodeAllowed(regionID *int64, regionStrict bool, nodeID int64, ex
 //
 // 与 NodeAllowed 的区别只在「只勾了某个入站」这一档：那种情况下整台不算可用，
 // 但被勾的那个入站要单独放出来（NodeAllowed=false 时订阅仍需据此逐入站放行）。
-func (s *Scope) InboundAllowed(nodeRegionID *int64, nodeRegionStrict bool, nodeID int64, inboundRegionID *int64, inboundRegionStrict bool, inboundID int64, explicitFull bool) bool {
+func (s *Scope) InboundAllowed(nodeRegionID *int64, nodeRegionStrict bool, nodeID int64, inboundRegionID *int64, inboundRegionStrict bool, inboundID int64, explicitFull bool, userBoundToNode, userHasBindingInGroup bool) bool {
 	if explicitFull {
 		return true
 	}
@@ -123,9 +123,62 @@ func (s *Scope) InboundAllowed(nodeRegionID *int64, nodeRegionStrict bool, nodeI
 		return true // 裸机全量
 	}
 	if !effStrict {
-		return true // 默认组自动可用
+		// 默认组：组内跟随（每人 1 台）。入站被划进默认组时，沿用同一套「组内跟随」。
+		return userBoundToNode || !userHasBindingInGroup
 	}
 	return s.StrictRegions[*effRegionID] || s.StrictNodes[nodeID] || s.StrictInbounds[inboundID]
+}
+
+// UserSeesNode 判断「这个用户（按套餐勾选范围 grants）是否能看到这台服务器」（渲染注入用，
+// 与 Scope.NodeAllowed / InboundAllowed 是同一套语义，只是方向变成「按用户问」）。
+//
+//   - 显式 full / 裸机 → 该用户能看到（true）；
+//   - 默认组 → 组内跟随：本组还没绑过（!userHasBindingInGroup）→ 可见本组全部；绑过 → 只可见绑定的那台（userBoundToNode）；
+//   - 严格组 → 仅当套餐勾了整组、整台服务器、或这台机器上任一入站。
+//
+// nodeInboundIDs 是这台机器上启用的入站 id（严格组单入站勾选时用来判断）。
+func UserSeesNode(grants *Scope, nodeRegion *int64, nodeStrict bool, nodeID int64, nodeInboundIDs []int64, explicitFull bool, userBoundToNode, userHasBindingInGroup bool) bool {
+	if explicitFull || nodeRegion == nil {
+		return true
+	}
+	if !nodeStrict {
+		// 默认组：组内跟随（每人 1 台）。
+		return userBoundToNode || !userHasBindingInGroup
+	}
+	if grants.StrictRegions[*nodeRegion] || grants.StrictNodes[nodeID] {
+		return true
+	}
+	for _, ib := range nodeInboundIDs {
+		if grants.StrictInbounds[ib] {
+			return true
+		}
+	}
+	return false
+}
+
+// InboundVisible 判断「这台服务器上的某个入站」对用户是否可见（订阅逐入站过滤用）。
+//
+// 与 Scope.InboundAllowed 的区别：节点级可见性已由 NodeVisibilityFilter 在 SQL 层过滤过，
+// 这里只补「同节点上被划进别的严格组/未勾选的入站」这一层。因此：
+//   - 显式 full / 有效组为 NULL（裸机）/ 有效组是默认组 → 可见（节点级已保证）；
+//   - 有效组是严格组 → 仅当勾了整组 / 整台 / 该入站。
+//
+// strictMap 是「region id → 是否严格」。
+func InboundVisible(grants *Scope, nodeRegion *int64, nodeID int64, inboundRegion *int64, strictMap map[int64]bool, inboundID int64, explicitFull bool) bool {
+	if explicitFull {
+		return true
+	}
+	eff := nodeRegion
+	if inboundRegion != nil {
+		eff = inboundRegion
+	}
+	if eff == nil {
+		return true
+	}
+	if !strictMap[*eff] {
+		return true
+	}
+	return grants.StrictRegions[*eff] || grants.StrictNodes[nodeID] || grants.StrictInbounds[inboundID]
 }
 
 // ---- DB 层：读一个用户的套餐范围；读一个地区是否严格 ----
@@ -219,20 +272,20 @@ func RegionStrict(ctx context.Context, db *sql.DB, regionID int64) (bool, error)
 // 约束：nodes 的表别名必须是 n。返回的谓词**永远非空**（人人至少能看裸机+默认组）。
 // 返回的 args 需由调用方按顺序并进自己的 args（先把谓词参数并进去再拼后续条件）。
 //
-// strictRegions 是「region id → 是否严格」（RegionStrictMap 的结果）。用它筛出默认组；
-// scope 里则是该用户套餐勾选的严格组/整台/入站。
+// strictRegions 是「region id → 是否严格」（RegionStrictMap 的结果）。userID 用于默认组的
+// 「组内跟随」判定。
 //
 // 命中任一即保留该节点：
 //   - 显式 full（兼容旧数据）            n.dispatch_mode = 'full'
 //   - 裸机                               n.region_id IS NULL
-//   - 默认组                             n.region_id IN (默认组ids)
-//   - 严格组勾整组                        n.region_id IN (勾选整组ids)
+//   - 默认组（组内跟随 = 每人 1 台）       n.region_id IN (默认组) 且（本组还没绑过 → 全组可见；绑过 → 只可见绑定的那台）
+//   - 严格组勾整组                        n.region_id IN (勾选整组ids) — 整组全给，不均衡
 //   - 严格组勾整台                        n.id IN (勾选整台ids)
 //   - 勾了该台某入站（严格组单入站）       EXISTS(xray_inbounds xi WHERE xi.node_id=n.id AND xi.id IN (勾选入站ids))
 //
-// 注意：这只是「节点级」粗筛——严格组只勾了某入站时整台会被保留，但真正下发时由
-// Scope.InboundAllowed 逐入站再筛一次，只放出被勾的那个入站。
-func NodeVisibilityFilter(s *Scope, strictRegions map[int64]bool) (string, []any) {
+// 「组内跟随」正是升级前 inherit 的按组版本：user_nodes 空表时所有人都看到默认组全部机器
+// （老数据行为不变）；一旦给某人绑了某台，他就只看到那台 —— 这就是「默认组每人 1 台」。
+func NodeVisibilityFilter(scope *Scope, strictRegions map[int64]bool, userID int64) (string, []any) {
 	clauses := []string{"n.dispatch_mode = 'full'", "n.region_id IS NULL"}
 	var args []any
 
@@ -244,31 +297,35 @@ func NodeVisibilityFilter(s *Scope, strictRegions map[int64]bool) (string, []any
 	}
 	if len(defaultRegionIDs) > 0 {
 		ph, a := idPlaceholders(defaultRegionIDs)
-		clauses = append(clauses, "n.region_id IN "+ph)
+		// 组内跟随：本组还没绑过 → 全组可见；绑过 → 只可见绑定的那台。
+		clauses = append(clauses, "(n.region_id IN "+ph+
+			" AND (NOT EXISTS (SELECT 1 FROM user_nodes un0 JOIN nodes n0 ON n0.id = un0.node_id WHERE un0.user_id = ? AND n0.region_id = n.region_id)"+
+			"      OR EXISTS (SELECT 1 FROM user_nodes un WHERE un.user_id = ? AND un.node_id = n.id)))")
 		args = append(args, a...)
+		args = append(args, userID, userID)
 	}
 
-	if len(s.StrictRegions) > 0 {
-		ids := make([]int64, 0, len(s.StrictRegions))
-		for id := range s.StrictRegions {
+	if len(scope.StrictRegions) > 0 {
+		ids := make([]int64, 0, len(scope.StrictRegions))
+		for id := range scope.StrictRegions {
 			ids = append(ids, id)
 		}
 		ph, a := idPlaceholders(ids)
 		clauses = append(clauses, "n.region_id IN "+ph)
 		args = append(args, a...)
 	}
-	if len(s.StrictNodes) > 0 {
-		ids := make([]int64, 0, len(s.StrictNodes))
-		for id := range s.StrictNodes {
+	if len(scope.StrictNodes) > 0 {
+		ids := make([]int64, 0, len(scope.StrictNodes))
+		for id := range scope.StrictNodes {
 			ids = append(ids, id)
 		}
 		ph, a := idPlaceholders(ids)
 		clauses = append(clauses, "n.id IN "+ph)
 		args = append(args, a...)
 	}
-	if len(s.StrictInbounds) > 0 {
-		ids := make([]int64, 0, len(s.StrictInbounds))
-		for id := range s.StrictInbounds {
+	if len(scope.StrictInbounds) > 0 {
+		ids := make([]int64, 0, len(scope.StrictInbounds))
+		for id := range scope.StrictInbounds {
 			ids = append(ids, id)
 		}
 		ph, a := idPlaceholders(ids)
