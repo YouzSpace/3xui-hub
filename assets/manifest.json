@@ -49,7 +49,8 @@
         "arch": "linux-64",
         "file": "controlhub-agent-linux-64",
         "sha256": "3de6e9077d2d0efb5dcba000f59ff98a6fe81ea2a1c4fd18fc74a20581623290",
-        "size": 7585916
+        "size": 7585916,
+        "url": "https://github.com/YouzSpace/3xui-hub/releases/download/v3.5.1/controlhub-agent-linux-64"
       }
     ]
   }
