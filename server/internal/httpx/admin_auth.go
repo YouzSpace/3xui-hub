@@ -20,7 +20,9 @@ package httpx
 import (
 	"database/sql"
 	"net/http"
+	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -64,7 +66,7 @@ func (a *App) SetAdminSession(c *gin.Context, adminID uint64) string {
 	if a.Cfg != nil && a.Cfg.Session.Lifetime > 0 {
 		maxAge = int(a.Cfg.Session.Lifetime / time.Second)
 	}
-	secure := c.Request.TLS != nil
+	secure := adminCookieSecure(c.Request)
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name:     AdminSessionCookie,
 		Value:    id,
@@ -77,7 +79,32 @@ func (a *App) SetAdminSession(c *gin.Context, adminID uint64) string {
 	return id
 }
 
+// adminCookieSecure 判定管理端会话 cookie 是否加 Secure 标记。
+//
+// 为什么不能只看 c.Request.TLS：面板几乎都挂在 nginx/Caddy 反代后面，Go 收到的是
+// 明文 HTTP，TLS != nil 恒为 false —— cookie 不带 Secure，浏览器在降级到 http
+// 的请求里照样会带上它。反代场景以 X-Forwarded-Proto 为准。
+//
+// 优先级：
+//   - COOKIE_SECURE=1 / 0 显式强制开 / 关（调试、自签证书、内网明文部署会用到）；
+//   - 未设或取值无法识别 → 自动：直连 TLS 或 XFP 含 https。
+func adminCookieSecure(r *http.Request) bool {
+	switch strings.TrimSpace(os.Getenv("COOKIE_SECURE")) {
+	case "1":
+		return true
+	case "0":
+		return false
+	}
+	if r == nil {
+		return false
+	}
+	return r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
+}
+
 // ClearAdminSession 注销会话：删存储 + 让浏览器丢弃 cookie（MaxAge=-1）。
+//
+// Secure 与本会话下发时同口径：浏览器只在同名 cookie 的安全属性匹配时才覆盖/删除，
+// 设 Secure、删不设（或反过来）会留下一个删不掉的会话 cookie。
 func (a *App) ClearAdminSession(c *gin.Context) {
 	if id, err := c.Cookie(AdminSessionCookie); err == nil && id != "" {
 		a.session.Del(id)
@@ -88,6 +115,7 @@ func (a *App) ClearAdminSession(c *gin.Context) {
 		Path:     "/",
 		MaxAge:   -1,
 		HttpOnly: true,
+		Secure:   adminCookieSecure(c.Request),
 		SameSite: http.SameSiteLaxMode,
 	})
 }
