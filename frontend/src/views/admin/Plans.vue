@@ -121,22 +121,35 @@ const grantsLabel = (p) => {
 
 // ===== 组级下发：严格组勾选（plans.plan_grants）=====
 // 只有「严格组」需要套餐勾选才下发；默认组自动对所有人可用，不用在这里勾。
-// 勾整组 = 该组全部机器都下发；只想给其中某几台就展开该组勾单台。
+//
+// 两种粒度，**互相独立**：
+//   - 勾「整组」  → 写 regions[]，该组全部机器都给；
+//   - 展开选「单台」→ 写 nodes[]，只给选中的几台。
+// 展开/收起 是纯 UI 状态，与「勾没勾整组」解耦 —— 否则「只想要 1、3 两台」
+// 会被迫先勾整组（等于全给），单台选择就永远表达不出来。
 const strictRegions = computed(() => regions.value.filter((r) => !!r.strict))
 // 严格组的节点列表（按地区 id 缓存），展开时懒加载。
 const strictRegionNodes = ref({})
+// 展开状态（与勾选无关）
+const grantsExpanded = ref({})
+const toggleExpandRegion = async (id) => {
+  grantsExpanded.value = { ...grantsExpanded.value, [id]: !grantsExpanded.value[id] }
+  if (grantsExpanded.value[id]) await loadStrictRegionNodes(id)
+}
 const toggleGrantsRegion = async (id) => {
   const arr = form.value.grants.regions
   const i = arr.indexOf(id)
   if (i >= 0) {
     arr.splice(i, 1)
-    // 取消整组时，连带清掉该组的单台勾选（否则会出现「没勾组却勾了组里的机器」的迷惑状态）
-    const ids = new Set((strictRegionNodes.value[id] ?? []).map((n) => n.id))
-    form.value.grants.nodes = form.value.grants.nodes.filter((nid) => !ids.has(nid))
     return
   }
   arr.push(id)
+  // 整组已全给，组内单台勾选就失去意义：清掉，避免「取消整组后突然留下几台」的迷惑状态
+  const ids = new Set((strictRegionNodes.value[id] ?? []).map((n) => n.id))
+  form.value.grants.nodes = form.value.grants.nodes.filter((nid) => !ids.has(nid))
   await loadStrictRegionNodes(id)
+  // 勾了整组自动展开，让管理员看到组里到底有哪些机器
+  grantsExpanded.value = { ...grantsExpanded.value, [id]: true }
 }
 const loadStrictRegionNodes = async (id) => {
   if (strictRegionNodes.value[id]) return
@@ -200,9 +213,12 @@ const openEdit = (p) => {
   }
   loadThirdSubs()
   loadRegions()
-  // 已勾选的严格组要把它的机器列表也拉出来，否则「单台」勾选框根本渲染不出来、
-  // 用户看不出这台套餐到底勾了哪几台（回填时最容易漏）。
-  for (const id of form.value.grants.regions) loadStrictRegionNodes(id)
+  // 编辑时把所有严格组展开并拉出机器列表：这样才能看清这张套餐到底勾了哪几台
+  //（只勾了单台、没勾整组时，光看复选框是看不出来的）。
+  for (const r of strictRegions.value) {
+    grantsExpanded.value = { ...grantsExpanded.value, [r.id]: true }
+    loadStrictRegionNodes(r.id)
+  }
   modalOpen.value = true
 }
 
@@ -440,20 +456,34 @@ onActivated(load)
         <div class="pl-regions" data-test="plan-grants">
           <span class="pl-nodes-title">隔离组（严格组）</span>
           <p class="pl-sub-label">
-            不勾选 = 这些组不下发。勾整组 = 该组全部机器都给；只想给其中某几台就展开勾单台。
+            不勾选 = 这些组不下发。勾「整组」= 该组全部机器都给；
+            只想给其中某几台，就点「展开」只勾那几台（不用勾整组）。
           </p>
           <template v-if="strictRegions.length">
             <div v-for="r in strictRegions" :key="r.id" class="pl-region-list">
-              <label class="pl-nodes-row">
-                <input
-                  type="checkbox"
-                  :checked="grantsRegionChecked(r.id)"
-                  :data-test="`grant-region-${r.id}`"
-                  @change="toggleGrantsRegion(r.id)"
-                />
-                <span>{{ r.name }}（整组）</span>
-              </label>
-              <div v-if="grantsRegionChecked(r.id)" class="pl-grant-nodes">
+              <div class="pl-grant-head">
+                <label class="pl-nodes-row">
+                  <input
+                    type="checkbox"
+                    :checked="grantsRegionChecked(r.id)"
+                    :data-test="`grant-region-${r.id}`"
+                    @change="toggleGrantsRegion(r.id)"
+                  />
+                  <span>{{ r.name }}（整组）</span>
+                </label>
+                <button
+                  type="button"
+                  class="pl-link pl-grant-expand"
+                  :data-test="`grant-expand-${r.id}`"
+                  @click="toggleExpandRegion(r.id)"
+                >
+                  {{ grantsExpanded[r.id] ? '收起' : '展开选单台' }}
+                </button>
+              </div>
+              <div v-if="grantsExpanded[r.id]" class="pl-grant-nodes">
+                <p v-if="grantsRegionChecked(r.id)" class="pl-hint" data-test="grant-allhint">
+                  已勾「整组」= 该组全部机器都给，下面的单台勾选不再需要。
+                </p>
                 <label
                   v-for="n in strictRegionNodes[r.id] ?? []"
                   :key="n.id"
@@ -461,7 +491,8 @@ onActivated(load)
                 >
                   <input
                     type="checkbox"
-                    :checked="grantsNodeChecked(n.id)"
+                    :checked="grantsRegionChecked(r.id) || grantsNodeChecked(n.id)"
+                    :disabled="grantsRegionChecked(r.id)"
                     :data-test="`grant-node-${n.id}`"
                     @change="toggleGrantsNode(n.id)"
                   />

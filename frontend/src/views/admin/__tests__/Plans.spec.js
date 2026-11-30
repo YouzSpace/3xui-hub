@@ -154,6 +154,7 @@ describe('Plans.vue — 弹窗里的隔离组勾选', () => {
 
   const regionBox = (id) => document.querySelector(`[data-test="grant-region-${id}"]`)
   const nodeBox = (id) => document.querySelector(`[data-test="grant-node-${id}"]`)
+  const expandBtn = (id) => document.querySelector(`[data-test="grant-expand-${id}"]`)
 
   it('只列严格组，默认组不出现', async () => {
     const wrapper = await mountPage()
@@ -183,34 +184,49 @@ describe('Plans.vue — 弹窗里的隔离组勾选', () => {
     expect(payload.plan_grants).toEqual({ regions: [11], nodes: [] })
   })
 
-  it('展开后勾单台 → plan_grants.nodes 带该机器', async () => {
+  it('不勾整组、只展开勾单台 → plan_grants.nodes 带该机器（regions 为空）', async () => {
     const wrapper = await mountPage()
     await openCreate(wrapper)
 
-    regionBox(11).click()
+    // 「只给组里某几台」不该被迫先勾整组（那样等于全给）
+    expandBtn(11).click()
     await flushPromises()
     nodeBox(45).click()
     await flushPromises()
     await clickFooterButton('保存')
 
     const payload = adminApi.createPlan.mock.calls[0][0]
-    expect(payload.plan_grants).toEqual({ regions: [11], nodes: [45] })
+    expect(payload.plan_grants).toEqual({ regions: [], nodes: [45] })
   })
 
-  it('取消整组时连带清掉该组的单台勾选', async () => {
+  it('勾整组后：单台勾选变禁用，并提示「整组全给」', async () => {
     const wrapper = await mountPage()
     await openCreate(wrapper)
 
     regionBox(11).click()
     await flushPromises()
+    // 勾整组会自动展开
+    expect(nodeBox(37)).toBeTruthy()
+    expect(nodeBox(37).disabled).toBe(true)
+    expect(document.body.querySelector('[data-test="grant-allhint"]')).toBeTruthy()
+  })
+
+  it('勾整组会清掉该组已选的单台（避免取消整组后莫名残留）', async () => {
+    const wrapper = await mountPage()
+    await openCreate(wrapper)
+
+    // 先只勾单台
+    expandBtn(11).click()
+    await flushPromises()
     nodeBox(45).click()
     await flushPromises()
-    regionBox(11).click() // 取消整组
+    // 再勾整组
+    regionBox(11).click()
     await flushPromises()
     await clickFooterButton('保存')
 
     const payload = adminApi.createPlan.mock.calls[0][0]
-    expect(payload.plan_grants).toBeNull()
+    expect(payload.plan_grants).toEqual({ regions: [11], nodes: [] })
   })
 
   it('一个都不勾 → plan_grants:null（不是空对象）', async () => {
