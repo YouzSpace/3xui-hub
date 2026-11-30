@@ -505,34 +505,38 @@ onActivated(load)
             只想给其中某几台，就点「展开」只勾那几台（不用勾整组）。
           </p>
           <template v-if="strictRegions.length">
-            <div v-for="r in strictRegions" :key="r.id" class="pl-region-list">
+            <div v-for="r in strictRegions" :key="r.id" class="pl-grant-group">
               <div class="pl-grant-head">
-                <label class="pl-nodes-row">
+                <label class="pl-nodes-row pl-grant-label">
                   <input
                     type="checkbox"
                     :checked="grantsRegionChecked(r.id)"
                     :data-test="`grant-region-${r.id}`"
                     @change="toggleGrantsRegion(r.id)"
                   />
-                  <span>{{ r.name }}（整组）</span>
+                  <span class="pl-grant-name">{{ r.name }}</span>
+                  <span class="pl-grant-badge">整组</span>
                 </label>
                 <button
                   type="button"
-                  class="pl-link pl-grant-expand"
+                  class="pl-grant-toggle"
                   :data-test="`grant-expand-${r.id}`"
+                  :aria-expanded="!!grantsExpanded[r.id]"
                   @click="toggleExpandRegion(r.id)"
                 >
-                  {{ grantsExpanded[r.id] ? '收起' : '展开选单台' }}
+                  {{ grantsExpanded[r.id] ? '收起' : '展开选单台 / 单端口' }}
+                  <span class="pl-grant-caret" :class="{ 'is-open': !!grantsExpanded[r.id] }"></span>
                 </button>
               </div>
-              <div v-if="grantsExpanded[r.id]" class="pl-grant-nodes">
+              <div v-if="grantsExpanded[r.id]" class="pl-grant-body">
                 <p v-if="grantsRegionChecked(r.id)" class="pl-hint" data-test="grant-allhint">
                   已勾「整组」= 该组全部机器都给，下面的单台 / 单端口勾选不再需要。
                 </p>
                 <label
                   v-for="n in strictRegionNodes[r.id] ?? []"
                   :key="n.id"
-                  class="pl-nodes-row pl-grant-node"
+                  class="pl-grant-item"
+                  :class="{ 'is-muted': grantsRegionChecked(r.id) }"
                 >
                   <input
                     type="checkbox"
@@ -541,13 +545,15 @@ onActivated(load)
                     :data-test="`grant-node-${n.id}`"
                     @change="toggleGrantsNode(n.id)"
                   />
-                  <span>{{ n.name }}<span class="pl-hint">（单台）</span></span>
+                  <span class="pl-grant-item-name">{{ n.name }}</span>
+                  <span class="pl-grant-type">单台</span>
                 </label>
                 <!-- 端口：在「入站」页把「归属分组」选成本组即可，机器本身可以不在本组 -->
                 <label
                   v-for="pt in strictRegionPorts[r.id] ?? []"
                   :key="`p${pt.id}`"
-                  class="pl-nodes-row pl-grant-node"
+                  class="pl-grant-item"
+                  :class="{ 'is-muted': grantsRegionChecked(r.id) }"
                   :title="`${pt.node_name} · ${pt.tag}`"
                 >
                   <input
@@ -557,10 +563,9 @@ onActivated(load)
                     :data-test="`grant-port-${pt.id}`"
                     @change="toggleGrantsPort(pt.id)"
                   />
-                  <span>
-                    {{ pt.node_name }} : {{ pt.port }}
-                    <span class="pl-hint">（单端口 · {{ pt.protocol }}<template v-if="!pt.enabled"> · 已停用</template>）</span>
-                  </span>
+                  <span class="pl-grant-item-name">{{ pt.node_name }}</span>
+                  <span class="pl-grant-port">:{{ pt.port }}</span>
+                  <span class="pl-grant-type">单端口 · {{ pt.protocol }}<template v-if="!pt.enabled"> · 已停用</template></span>
                 </label>
                 <p
                   v-if="(strictRegionNodes[r.id] ?? []).length === 0 && (strictRegionPorts[r.id] ?? []).length === 0"
