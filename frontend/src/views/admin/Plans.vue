@@ -17,6 +17,7 @@ import Skeleton from '@/components/ui/Skeleton.vue'
 import { adminApi } from '@/api/admin'
 import { useToast } from '@/components/ui/Toast.vue'
 import { usePagedList } from '@/composables/usePagedList'
+import { adminUrl } from '@/utils/adminPath'
 
 const toast = useToast()
 const plans = ref([])
@@ -485,7 +486,7 @@ onActivated(load)
             </label>
           </template>
           <p v-else class="pl-hint">
-            <router-link to="/admin/upstream/third-party" class="pl-link">去「上游 · 第三方」页</router-link> 接入线路后，可在此勾选进套餐。
+            <router-link :to="adminUrl('/upstream/third-party')" class="pl-link">去「上游 · 第三方」页</router-link> 接入线路后，可在此勾选进套餐。
           </p>
           <!-- 只有「本地 + 第三方 + 严格勾选」三样都没有时，订阅才真的空。
                关掉「本地节点」+ 勾严格组 = 纯严格组套餐，是合法卖法，不能报空。 -->
@@ -572,7 +573,7 @@ onActivated(load)
                   class="pl-hint"
                 >
                   该组还没有机器、也没有端口。去
-                  <router-link to="/admin/regions" class="pl-link">「地区」页</router-link>
+                  <router-link :to="adminUrl('/regions')" class="pl-link">「地区」页</router-link>
                   加机器，或在「入站」页把某个入站的「归属分组」选成本组。
                 </p>
               </div>
@@ -580,7 +581,7 @@ onActivated(load)
           </template>
           <p v-else class="pl-hint">
             还没有严格组。去
-            <router-link to="/admin/regions" class="pl-link">「地区」页</router-link>
+            <router-link :to="adminUrl('/regions')" class="pl-link">「地区」页</router-link>
             给某个地区打开「严格」开关，它就会出现在这里。
           </p>
         </div>
