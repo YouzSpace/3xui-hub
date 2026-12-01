@@ -206,9 +206,12 @@ type XrayInboundRecord struct {
 //
 // KeyEnc 是库里的密文原文（与 reality_private_key 同口径），明文只在渲染时出现。
 type XrayCertificate struct {
-	ID       uint64
-	Name     string
-	Domain   *string
+	ID     uint64
+	Name   string
+	Domain *string
+	// Method 当初签发用的 ACME 验证方式（http-01 / dns-01），续签时按它走：
+	// 走 DNS-01 签的证书如果续签时回落 http-01，域名挂 CF 小黄云就会续期失败。
+	Method   string
 	CertPEM  string
 	KeyEnc   string
 	NotAfter *time.Time
@@ -216,8 +219,10 @@ type XrayCertificate struct {
 
 // XrayCertificateInput 是证书入库字段（私钥明文，由 store 加密后落 key_enc）。
 type XrayCertificateInput struct {
-	Name    string
-	Domain  *string
+	Name   string
+	Domain *string
+	// Method ACME 验证方式；空值由 store 落库时补 http-01（老调用方语义不变）。
+	Method  string
 	CertPEM string
 	KeyPEM  string
 }

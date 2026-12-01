@@ -547,7 +547,7 @@ func inboundFamiliesOf(protocol, network string) []string {
 // XrayCertificates 读 TLS 证书库全表（证书库是人工维护的小表）。
 func (s *nodeSQLStore) XrayCertificates(ctx context.Context) ([]XrayCertificate, error) {
 	rows, err := s.db.QueryContext(ctx,
-		"SELECT id, name, domain, cert_pem, key_enc, not_after FROM xray_certificates ORDER BY id")
+		"SELECT id, name, domain, method, cert_pem, key_enc, not_after FROM xray_certificates ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
@@ -562,7 +562,7 @@ func (s *nodeSQLStore) XrayCertificates(ctx context.Context) ([]XrayCertificate,
 			keyEnc   sql.NullString
 			notAfter sql.NullTime
 		)
-		if err := rows.Scan(&c.ID, &c.Name, &domain, &certPEM, &keyEnc, &notAfter); err != nil {
+		if err := rows.Scan(&c.ID, &c.Name, &domain, &c.Method, &certPEM, &keyEnc, &notAfter); err != nil {
 			return nil, err
 		}
 		c.Domain = nullStrPtr(domain)
@@ -611,6 +611,15 @@ func (s *nodeSQLStore) XrayCertificatePEM(ctx context.Context, id uint64) (*Xray
 	return &out, nil
 }
 
+// certMethod 归一化证书的 ACME 验证方式：空值补 http-01（老调用方语义不变）。
+func certMethod(m string) string {
+	m = strings.ToLower(strings.TrimSpace(m))
+	if m == "" {
+		return "http-01"
+	}
+	return m
+}
+
 // CreateXrayCertificate 写一条证书（私钥加密落 key_enc）。
 //
 // not_after 由 cert_pem 解析得出（页面上显示「还剩 N 天」）；解析不了就留空，
@@ -626,9 +635,9 @@ func (s *nodeSQLStore) CreateXrayCertificate(ctx context.Context, in XrayCertifi
 		notAfter = t.UTC().Truncate(time.Second)
 	}
 	res, err := s.db.ExecContext(ctx,
-		"INSERT INTO xray_certificates (name, domain, cert_pem, key_enc, not_after, created_at, updated_at) "+
-			"VALUES (?, ?, ?, ?, ?, ?, ?)",
-		in.Name, nullStrValue(in.Domain), in.CertPEM, keyEnc, notAfter, now, now)
+		"INSERT INTO xray_certificates (name, domain, method, cert_pem, key_enc, not_after, created_at, updated_at) "+
+			"VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+		in.Name, nullStrValue(in.Domain), certMethod(in.Method), in.CertPEM, keyEnc, notAfter, now, now)
 	if err != nil {
 		return nil, err
 	}
@@ -663,9 +672,10 @@ func (s *nodeSQLStore) UpdateXrayCertificate(ctx context.Context, id uint64, in 
 		notAfter = t.UTC().Truncate(time.Second)
 	}
 	_, err = s.db.ExecContext(ctx,
-		"UPDATE xray_certificates SET domain = COALESCE(?, domain), cert_pem = ?, key_enc = ?, "+
+		"UPDATE xray_certificates SET domain = COALESCE(?, domain), "+
+			"method = COALESCE(NULLIF(?, ''), method), cert_pem = ?, key_enc = ?, "+
 			"not_after = ?, updated_at = ? WHERE id = ?",
-		nullStrValue(in.Domain), in.CertPEM, keyEnc, notAfter, now, id)
+		nullStrValue(in.Domain), strings.TrimSpace(in.Method), in.CertPEM, keyEnc, notAfter, now, id)
 	return err
 }
 

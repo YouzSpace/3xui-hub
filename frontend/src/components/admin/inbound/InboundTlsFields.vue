@@ -19,6 +19,8 @@ const {
   certSignDomain,
   certSignDomainIsIp,
   issuingCert,
+  certIssueMethod,
+  certIssueDNSToken,
   issueNodeCert,
   pemFilling,
   fillTlsPemFromLibrary,
@@ -30,6 +32,13 @@ const {
 } = useInboundCtx()
 
 const pemCertIdModel = writable(pemCertId)
+
+// 两种 ACME 验证方式：HTTP-01 要求节点 80 端口能被 Let's Encrypt 回连；
+// DNS-01 走 Cloudflare API 加 TXT 记录，域名挂小黄云、80 端口被封都能签和续。
+const certIssueMethodOptions = [
+  { label: 'HTTP-01（80 端口验证）', value: 'http-01' },
+  { label: 'DNS-01（Cloudflare，挂 CF 也能签）', value: 'dns-01' },
+]
 </script>
 
 <template>
@@ -57,7 +66,21 @@ const pemCertIdModel = writable(pemCertId)
       </Button>
     </span>
   </div>
-  <p class="an-hint">
+  <label class="an-field">
+    <span>签发方式</span>
+    <Select v-model="certIssueMethod" :options="certIssueMethodOptions" />
+  </label>
+  <template v-if="certIssueMethod === 'dns-01'">
+    <label class="an-field">
+      <span>Cloudflare API Token</span>
+      <Input v-model="certIssueDNSToken" placeholder="留空则复用上次保存的 token" />
+    </label>
+    <p class="an-hint">
+      DNS-01 在 Cloudflare 加 TXT 记录验证：不开 80 端口、域名挂小黄云也能签发和续期。
+      Token 只需 Zone → DNS → Edit 权限；填一次后保存在面板里，以后留空自动复用。
+    </p>
+  </template>
+  <p v-else class="an-hint">
     域名要能解析到本节点、80 端口可从公网访问；签发要等几十秒，签好自动填进来。
     <template v-if="certSignDomainIsIp">当前填的是 IP，Let's Encrypt 不签 IP，请先把 serverName 改成域名。</template>
   </p>

@@ -3,22 +3,30 @@ package main
 // cert_status / cert_issue（issue #98）：节点侧证书的「看一眼」和「签一张」。
 //
 // 固定落地路径 /root/cert/<domain>/{fullchain.pem,privkey.pem}（面板按同一约定读，
-// 别改）。签发一律交给 acme.sh（--standalone HTTP-01），这里绝不手写 ACME 协议：
-// 自己实现校验、重试、账户注册是给生产埋雷。
+// 别改）。签发用 lego（Go 的 ACME 库，Traefik 同款），两种验证方式：
+//
+//   - http-01：占 80 端口自证（不依赖外部 acme.sh，节点自带完整能力）
+//   - dns-01：Cloudflare API Token，加/删 TXT 记录（域名挂 CF 小黄云也能签、能续）
+//
+// 为什么从 acme.sh 换成 lego：acme.sh 要节点预装（#168 的 500 报错就是它缺失），
+// lego 是纯 Go 库静态编进 agent，节点零外部依赖；错误也是结构化 Go error 而不是解析文本。
 //
 // 面板侧契约（字段名一字不差）：
 //
 //	cert_status 入参 {"domain":"..."}                         回执 {"exists":true,"not_after":"...","remaining_days":N}
-//	cert_issue  入参 {"domain":"...","method":"http-01","email":"..."}
+//	cert_issue  入参 {"domain":"...","method":"http-01|dns-01","email":"...","dns_token":"..."}
 //	            回执 {"ok":true,"not_after":"...","cert_path":"...","key_path":"...","cert_pem":"...","key_pem":"..."}
 //
 // cert_pem / key_pem 是刚装好的 certFileName / keyFileName 的原文（面板读不到节点磁盘，
 // 证书库里的 PEM 只能从这里来）。读不回来时给空串，ok 仍为 true —— 签发/落盘本身已成功。
 //
-// 失败一律 false + reason（acme.sh 原始输出摘录），不静默。
+// 失败一律 false + reason，不静默。
 
 import (
-	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -26,52 +34,35 @@ import (
 	"math"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/go-acme/lego/v4/certcrypto"
+	"github.com/go-acme/lego/v4/certificate"
+	"github.com/go-acme/lego/v4/challenge/http01"
+	"github.com/go-acme/lego/v4/lego"
+	"github.com/go-acme/lego/v4/providers/dns/cloudflare"
+	"github.com/go-acme/lego/v4/registration"
 )
 
-// 证书目录与 acme.sh 位置做成包级变量：单测改成临时目录，不碰真实节点、不跑真 ACME。
+// 证书目录与账户密钥位置做成包级变量：单测改成临时目录，不碰真实节点、不跑真 ACME。
 var (
 	// certRootDir 证书落地根目录（面板按 /root/cert/<domain>/ 读）。
 	certRootDir = "/root/cert"
-	// acmeShBin acme.sh 主程序；它的同级目录就是 acme.sh 的 home（放 _ecc 子目录）。
-	acmeShBin = "/root/.acme.sh/acme.sh"
+	// legoAccountKey lego 的 ACME 账户私钥（持久化，避免每次签发重新注册）。
+	legoAccountKey = "/root/cert/.lego-account.key"
 )
 
 const (
-	// certIssueTimeout ACME 签发的整段上限。HTTP-01 要真的从外网回连 80 端口，
-	// 正常 10-60s，排队/重试时更久，给 3 分钟。
-	certIssueTimeout = 3 * time.Minute
-	// certInstallTimeout --install-cert 只搬文件，很快。
-	certInstallTimeout = 60 * time.Second
-	// certCmdOutMax acme.sh 输出进回执时的截断长度（面板 ack 上限 40000，这里只留摘录）。
-	certCmdOutMax = 1200
-
 	certFileName = "fullchain.pem"
 	keyFileName  = "privkey.pem"
 )
 
-// certCmdRunner 执行外部命令的缝：单测替换掉，避免真跑 acme.sh / 真连 Let's Encrypt。
-type certCmdRunner func(ctx context.Context, timeout time.Duration, name string, args ...string) (string, error)
-
-var runCertCmd certCmdRunner = execCertCmd
-
 // readCertFile 读证书文件的缝：单测换成必定失败，验证「PEM 读不回来」不会把
 // 已经成功的签发拖成失败回执。
 var readCertFile = os.ReadFile
-
-// execCertCmd 生产实现：带超时执行并合并输出。
-func execCertCmd(ctx context.Context, timeout time.Duration, name string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	c := exec.CommandContext(ctx, name, args...)
-	c.Env = append(os.Environ(), "PATH="+systemPath())
-	out, err := c.CombinedOutput()
-	return strings.TrimSpace(string(out)), err
-}
 
 // certStatusResult cert_status 回执。字段名即面板契约。
 type certStatusResult struct {
@@ -216,14 +207,124 @@ func runCertStatus(_ Paths, cmd Command) AckResult {
 	return marshalCertAck(cmd.ID, true, res)
 }
 
-// runCertIssue 用 acme.sh 走 HTTP-01 签发，成功后装到固定路径。
+// legoUser 实现 lego 的 registration.User 接口（ACME 账户身份）。
+type legoUser struct {
+	Email        string
+	key          crypto.PrivateKey
+	registration *registration.Resource
+}
+
+func (u *legoUser) GetEmail() string                        { return u.Email }
+func (u *legoUser) GetPrivateKey() crypto.PrivateKey        { return u.key }
+func (u *legoUser) GetRegistration() *registration.Resource { return u.registration }
+
+// loadOrCreateAccountKey 读/生成 lego 的 ACME 账户密钥（EC P-256）。
+// 持久化到 legoAccountKey：复用同一账户可以避免每次签发都重新注册（LE 有注册频率限制）。
+func loadOrCreateAccountKey() (crypto.PrivateKey, error) {
+	if raw, err := os.ReadFile(legoAccountKey); err == nil {
+		block, _ := pem.Decode(raw)
+		if block == nil {
+			return nil, fmt.Errorf("账户密钥 PEM 解析失败: %s", legoAccountKey)
+		}
+		key, err := x509.ParseECPrivateKey(block.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("账户密钥解析失败: %w", err)
+		}
+		return key, nil
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("生成账户密钥失败: %w", err)
+	}
+	der, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return nil, fmt.Errorf("序列化账户密钥失败: %w", err)
+	}
+	raw := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})
+	if err := atomicWrite(legoAccountKey, raw, 0o600); err != nil {
+		return nil, fmt.Errorf("保存账户密钥失败: %w", err)
+	}
+	return key, nil
+}
+
+// legoIssue 用 lego 签发（http-01 / dns-01），返回证书链与私钥 PEM。
+func legoIssue(domain, method, dnsToken, email string) (certPEM, keyPEM []byte, err error) {
+	accountKey, err := loadOrCreateAccountKey()
+	if err != nil {
+		return nil, nil, err
+	}
+	user := &legoUser{Email: email, key: accountKey}
+	config := lego.NewConfig(user)
+	config.CADirURL = lego.LEDirectoryProduction
+	config.Certificate.KeyType = certcrypto.EC256
+
+	client, err := lego.NewClient(config)
+	if err != nil {
+		return nil, nil, fmt.Errorf("lego 客户端初始化失败: %w", err)
+	}
+
+	switch method {
+	case "dns-01":
+		token := strings.TrimSpace(dnsToken)
+		if token == "" {
+			return nil, nil, fmt.Errorf("dns-01 需要 dns_token（Cloudflare API Token）")
+		}
+		cfg := cloudflare.NewDefaultConfig()
+		cfg.AuthToken = token
+		provider, err := cloudflare.NewDNSProviderConfig(cfg)
+		if err != nil {
+			return nil, nil, fmt.Errorf("Cloudflare DNS provider 初始化失败: %w", err)
+		}
+		if err := client.Challenge.SetDNS01Provider(provider); err != nil {
+			return nil, nil, fmt.Errorf("设置 DNS-01 失败: %w", err)
+		}
+	default: // http-01：lego 内置 HTTP 服务器临时占 80 端口
+		if err := client.Challenge.SetHTTP01Provider(http01.NewProviderServer("", "80")); err != nil {
+			return nil, nil, fmt.Errorf("设置 HTTP-01 失败: %w", err)
+		}
+	}
+
+	// 注册（或复用）账户。TermsOfServiceAgreed 是 LE 的硬要求。
+	reg, err := client.Registration.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
+	if err != nil {
+		return nil, nil, fmt.Errorf("ACME 账户注册失败: %w", err)
+	}
+	user.registration = reg
+
+	request := certificate.ObtainRequest{
+		Domains: []string{domain},
+		Bundle:  true, // 带完整链（fullchain）
+	}
+	certs, err := client.Certificate.Obtain(request)
+	if err != nil {
+		return nil, nil, fmt.Errorf("签发失败: %w", err)
+	}
+	return certs.Certificate, certs.PrivateKey, nil
+}
+
+// atomicWrite 原子写（tmp + rename）：并发读方（nginx / xray）不会读到半截文件。
+func atomicWrite(path string, data []byte, perm os.FileMode) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, perm); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// runCertIssue 用 lego 签发，成功后原子落盘到固定路径。
+//
+// net/http 的 client 内部已有超时；lego 的 Obtain 也会在 ACME 轮询上限内返回，
+// 这里不再套额外 context（套了反而会让 DNS-01 的长传播等待被截断）。
 func runCertIssue(_ Paths, cmd Command) AckResult {
 	var payload struct {
 		Domain string `json:"domain"`
 		Method string `json:"method"`
 		Email  string `json:"email"`
-		// Force = 面板要求「立即重签」，即使 acme.sh 认为还没到续期时间。
-		// 手工续签（--renew-certs-once / 后台点「立即续签」）会带上；定时续签不带。
+		// DNSToken Cloudflare API Token（method=dns-01 时必填）。
+		// 由面板从 site_configs 解密后随命令下发，agent 不在本地落盘。
+		DNSToken string `json:"dns_token"`
+		// Force = 面板要求「立即重签」。lego 的 Obtain 每次都走完整签发流程，
+		// 这个字段目前只用于面板语义（是否来自手工触发），agent 侧不需要分支。
 		Force bool `json:"force"`
 	}
 	if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
@@ -235,13 +336,12 @@ func runCertIssue(_ Paths, cmd Command) AckResult {
 		return AckResult{ID: cmd.ID, Success: false, Output: err.Error()}
 	}
 
-	// 只做 HTTP-01（--standalone 占 80）；dns-01 需要 DNS API 凭据，是后续的事。
 	method := strings.ToLower(strings.TrimSpace(payload.Method))
 	if method == "" {
 		method = "http-01"
 	}
-	if method != "http-01" {
-		return AckResult{ID: cmd.ID, Success: false, Output: "method 只支持 http-01，收到: " + payload.Method}
+	if method != "http-01" && method != "dns-01" {
+		return AckResult{ID: cmd.ID, Success: false, Output: "method 只支持 http-01 / dns-01，收到: " + payload.Method}
 	}
 
 	email := strings.TrimSpace(payload.Email)
@@ -249,91 +349,37 @@ func runCertIssue(_ Paths, cmd Command) AckResult {
 		return AckResult{ID: cmd.ID, Success: false, Output: "email 非法: " + email}
 	}
 
-	// acme.sh 不存在就明确报错：不自动下载第三方脚本（面板密钥泄露时这就是个远程执行口）。
-	if !fileExists(acmeShBin) {
-		return marshalCertAck(cmd.ID, false, certIssueResult{
-			Reason: "acme.sh 不存在：" + acmeShBin + "（本 action 不自动安装，请先在节点上装 acme.sh）",
-		})
-	}
-
 	certPath, keyPath := certPaths(domain)
 	if err := os.MkdirAll(filepath.Dir(certPath), 0o700); err != nil {
 		return marshalCertAck(cmd.ID, false, certIssueResult{Reason: "创建证书目录失败: " + err.Error()})
 	}
 
-	ctx := context.Background()
-
-	// 1) 签发。已有证书且没到续期时间时 acme.sh 会直接跳过（非 0 退出），
-	//    这不算失败 —— 下面 --install-cert 把已有证书装到固定路径同样可用。
-	issueArgs := []string{"--issue", "-d", domain, "--standalone", "--httpport", "80", "--server", "letsencrypt"}
-	if email != "" {
-		issueArgs = append(issueArgs, "-m", email)
-	}
-	if payload.Force {
-		// 强制重签：acme.sh 默认会在到期前 30 天才续，面板手工触发时不受这个限制
-		// （否则会回 "Domains not changed ... Add '--force'" 直接跳过）。
-		issueArgs = append(issueArgs, "--force")
-	}
-	issueOut, issueErr := runCertCmd(ctx, certIssueTimeout, acmeShBin, issueArgs...)
-
-	// 2) 找准 acme.sh 自己那份证书的目录：默认 ec-256 落在 <domain>_ecc，
-	//    老账户/RSA 落在 <domain>。--install-cert 必须带上对应的 --ecc。
-	ecc, hasCert := acmeCertDir(domain)
-	if !hasCert && issueErr != nil {
-		return marshalCertAck(cmd.ID, false, certIssueResult{
-			Reason: "acme.sh 签发失败: " + truncate(strings.TrimSpace(issueOut), certCmdOutMax),
-		})
+	certPEM, keyPEM, err := legoIssue(domain, method, payload.DNSToken, email)
+	if err != nil {
+		return marshalCertAck(cmd.ID, false, certIssueResult{Reason: "lego 签发失败: " + err.Error()})
 	}
 
-	// 3) 装到固定路径（--key-file / --fullchain-file 由 acme.sh 负责写）。
-	installArgs := []string{"--install-cert", "-d", domain}
-	if ecc {
-		installArgs = append(installArgs, "--ecc")
+	// 原子写：nginx / xray 可能同时在读，rename 保证不会读到半截。
+	if err := atomicWrite(certPath, certPEM, 0o644); err != nil {
+		return marshalCertAck(cmd.ID, false, certIssueResult{Reason: "写入证书失败: " + err.Error()})
 	}
-	installArgs = append(installArgs, "--key-file", keyPath, "--fullchain-file", certPath)
-	installOut, installErr := runCertCmd(ctx, certInstallTimeout, acmeShBin, installArgs...)
-
-	if installErr != nil || !fileExists(certPath) || !fileExists(keyPath) {
-		reason := strings.TrimSpace(issueOut + "\n" + installOut)
-		return marshalCertAck(cmd.ID, false, certIssueResult{
-			Reason: "acme.sh 安装证书失败: " + truncate(reason, certCmdOutMax),
-		})
+	if err := atomicWrite(keyPath, keyPEM, 0o600); err != nil {
+		return marshalCertAck(cmd.ID, false, certIssueResult{Reason: "写入私钥失败: " + err.Error()})
 	}
 
-	// 内核以 root 读，证书公开、私钥收紧。
-	_ = os.Chmod(certPath, 0o644)
-	_ = os.Chmod(keyPath, 0o600)
-
-	// 回执带上两个文件的原文：面板读不到节点磁盘，证书库里的 PEM 只能从这里来。
-	// 读不回来只把原因记进 reason，success / ok 仍为 true。
-	certPEM, keyPEM, pemReason := loadCertPEM(certPath, keyPath)
-	res := certIssueResult{OK: true, CertPath: certPath, KeyPath: keyPath, CertPEM: certPEM, KeyPEM: keyPEM}
-
-	var notes []string
+	res := certIssueResult{
+		OK:       true,
+		CertPath: certPath,
+		KeyPath:  keyPath,
+		CertPEM:  string(certPEM),
+		KeyPEM:   string(keyPEM),
+	}
 	if notAfter, err := readCertNotAfter(certPath); err == nil {
 		res.NotAfter = notAfter.UTC().Format(time.RFC3339)
 	} else {
-		notes = append(notes, "读取到期日失败: "+err.Error())
-	}
-	if pemReason != "" {
-		notes = append(notes, "读取 PEM 失败（"+pemReason+"）")
-	}
-	if len(notes) > 0 {
-		res.Reason = "证书已安装，但" + strings.Join(notes, "；")
+		res.Reason = "证书已安装，但读取到期日失败: " + err.Error()
 	}
 	return marshalCertAck(cmd.ID, true, res)
-}
-
-// acmeCertDir 判断 acme.sh 里这个域名的证书目录（_ecc 优先）。
-func acmeCertDir(domain string) (ecc bool, ok bool) {
-	home := filepath.Dir(acmeShBin)
-	if st, err := os.Stat(filepath.Join(home, domain+"_ecc")); err == nil && st.IsDir() {
-		return true, true
-	}
-	if st, err := os.Stat(filepath.Join(home, domain)); err == nil && st.IsDir() {
-		return false, true
-	}
-	return false, false
 }
 
 // marshalCertAck 把证书回执序列化进 ack output（与 port_probe 同一写法）。

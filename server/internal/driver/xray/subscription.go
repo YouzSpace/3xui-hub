@@ -15,6 +15,7 @@ package xray
 // 刻意不做：不把 subscription 反向依赖 driver/xray（会有 import 环）。委托方向只能是 driver → subscription。
 
 import (
+	"encoding/json"
 	"strings"
 
 	"controlhub-server/internal/driver/internal/phpjson"
@@ -58,12 +59,41 @@ func SubscriptionURIs(node Node, inbounds []Inbound, user User) []string {
 			Settings:       string(ib.Settings),
 			StreamSettings: string(ib.StreamSettings),
 		}
+		// WS 入站优先用 tlsSettings.serverName 当对外地址：管理员把 CF 域名填在
+		// serverName 里，订阅才会指向走小黄云的那个域名；其他入站（reality 等）
+		// 继续用节点 host。这样一台节点可以同时挂「直连域名」和「CF 域名」。
+		ibHost := host
+		if sn := wsServerName(ib); sn != "" {
+			ibHost = sn
+		}
 		// XrayInboundURI 对不支持的协议返回空串；与旧 switch 的 default: continue 等价。
-		if uri := subscription.XrayInboundURI(snode, sib, suser, host); uri != "" {
+		if uri := subscription.XrayInboundURI(snode, sib, suser, ibHost); uri != "" {
 			uris = append(uris, uri)
 		}
 	}
 	return uris
+}
+
+// wsServerName 返回 WS+TLS 入站的 serverName（订阅的对外地址）。
+//
+// 只认 network=ws 且 security=tls：serverName 是管理员显式填的对外域名
+// （通常挂 CF 小黄云），订阅地址用它；reality 的 serverNames 是伪装目标、
+// 不能当连接地址，所以这里不碰 realitySettings。返回空串时调用方回落到节点 host。
+func wsServerName(ib Inbound) string {
+	var stream map[string]any
+	if err := json.Unmarshal(ib.StreamSettings, &stream); err != nil {
+		return ""
+	}
+	network, _ := stream["network"].(string)
+	if !strings.EqualFold(strings.TrimSpace(network), "ws") {
+		return ""
+	}
+	tls, _ := stream["tlsSettings"].(map[string]any)
+	if tls == nil {
+		return ""
+	}
+	sn, _ := tls["serverName"].(string)
+	return strings.TrimSpace(sn)
 }
 
 // HostOf 复刻 hostOf()：dest 串 → 主机名。

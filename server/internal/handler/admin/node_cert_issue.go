@@ -30,13 +30,16 @@ const (
 	certIssueMethodDefault = "http-01"
 	// certNameMaxLen 与 xray_certificates.name varchar(190) 对齐。
 	certNameMaxLen = 190
+	// dnsCFTokenKey site_configs 里存 Cloudflare API Token 的键。
+	// 首次签发弹窗填写后落库，之后留空自动复用（面板不下发到前端）。
+	dnsCFTokenKey = "dns_cf_token"
 )
 
 // certIssueMethods 是允许下发的 ACME 验证方式（白名单：面板只转发它认识的方式）。
+// tls-alpn-01 曾经列在这里但 agent 从未实现，支持它会让面板把请求转给一个必然失败的分支。
 var certIssueMethods = map[string]bool{
-	"http-01":     true,
-	"dns-01":      true,
-	"tls-alpn-01": true,
+	"http-01": true,
+	"dns-01":  true,
 }
 
 // certIssue 对裸内核节点签发证书，并把回执里的 PEM 写进证书库。
@@ -51,6 +54,9 @@ func (d *NodeDomain) certIssue(c *gin.Context) {
 	v.field("method", "nullable", "string", "max:16")
 	v.field("email", "nullable", "string", "max:190")
 	v.field("name", "nullable", "string", "max:190")
+	// dns_token：DNS-01 用的 Cloudflare API Token。首次填写后存 site_configs，
+	// 以后签发留空即自动复用（面板从库里读），前端只显示掩码。
+	v.field("dns_token", "nullable", "string", "max:500")
 	if !v.passes() {
 		d.failNodeValidation(c, v)
 		return
@@ -92,6 +98,30 @@ func (d *NodeDomain) certIssue(c *gin.Context) {
 		return
 	}
 
+	// DNS-01 需要 Cloudflare API Token：优先用本次传入的（前端填的），没有就回落到
+	// site_configs 里存过的（填一次自动记住）。token 只用于加/删 TXT 记录，
+	// 建议在 CF 后台只给 Zone:DNS:Edit 权限，不勾账号级管理。
+	var dnsToken string
+	if method == "dns-01" {
+		dnsToken = strings.TrimSpace(nodeStringField(input, "dns_token"))
+		if dnsToken == "" {
+			if values, err := d.store.SiteConfigMany(ctxOf(c), []string{dnsCFTokenKey}); err == nil {
+				dnsToken = strings.TrimSpace(values[dnsCFTokenKey])
+			}
+		}
+		if dnsToken == "" {
+			d.abort422(c, "DNS-01 需要 Cloudflare API Token：请在签发弹窗填写（填一次会自动记住）")
+			return
+		}
+		// 本次填了新的就覆盖保存，下次签发留空即可自动带出。
+		if strings.TrimSpace(nodeStringField(input, "dns_token")) != "" {
+			if err := d.store.SiteConfigSet(ctxOf(c), dnsCFTokenKey, &dnsToken); err != nil {
+				d.failServer(c, "保存 DNS Token", err)
+				return
+			}
+		}
+	}
+
 	// 证书库里的名字默认用域名：同一个域名重复签发就覆盖同一行，
 	// 入站的 tlsCertId 不会因为重建行而悬空。
 	name := strings.TrimSpace(nodeStringField(input, "name"))
@@ -104,6 +134,9 @@ func (d *NodeDomain) certIssue(c *gin.Context) {
 	}
 
 	payload := jo("domain", domain, "method", method)
+	if dnsToken != "" {
+		payload.put("dns_token", dnsToken)
+	}
 	if inputBool(input["force"]) {
 		// 立即重签：让 agent 给 acme.sh 带 --force（否则 acme 认为没到期会直接跳过）。
 		payload.put("force", true)
@@ -151,7 +184,7 @@ func (d *NodeDomain) certIssue(c *gin.Context) {
 			break
 		}
 	}
-	in := XrayCertificateInput{Name: name, CertPEM: certPEM, KeyPEM: keyPEM}
+	in := XrayCertificateInput{Name: name, Method: method, CertPEM: certPEM, KeyPEM: keyPEM}
 	if domain != "" {
 		dm := domain
 		in.Domain = &dm

@@ -332,6 +332,10 @@ func ensureSchema(db *sql.DB) error {
 		// 同一收件人可跨记录比对，但库被拖走也无法还原邮箱。ip 记发起请求的直连地址。
 		{"mail_logs", "to_email_hash", "varchar(64) NULL COMMENT '收件人邮箱 HMAC-SHA256（APP_KEY 为键），不存明文'"},
 		{"mail_logs", "ip", "varchar(45) NULL COMMENT '发起发码请求的客户端 IP'"},
+		// 证书签发的 ACME 验证方式：续签按原方式走（DNS-01 签的证书续签也必须走
+		// DNS-01，否则域名挂 CF 小黄云时续期会被 HTTP-01 的重定向打死）。
+		// 老数据补 http-01 与历史行为一致。
+		{"xray_certificates", "method", "varchar(16) NOT NULL DEFAULT 'http-01' COMMENT 'ACME 验证方式（http-01/dns-01），续签沿用'"},
 	}
 	for _, c := range columns {
 		if err := ensureColumn(db, c.table, c.column, c.definition); err != nil {
