@@ -15,6 +15,7 @@ package httpx
 // 溢出策略：桶空了就拒（429），不排队 —— 扫描器不该占住等待队列。
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"strconv"
@@ -26,10 +27,26 @@ import (
 )
 
 const (
-	defaultGlobalRateRPS   = 10    // 每秒补充的令牌数
-	defaultGlobalRateBurst = 30    // 桶容量：允许的瞬时突发
+	// 默认值已按安全改造契约（2026-12-01）从 10/30 降到 5/20。
+	defaultGlobalRateRPS   = 5     // 每秒补充的令牌数
+	defaultGlobalRateBurst = 20    // 桶容量：允许的瞬时突发
 	defaultGlobalRateMaxIP = 20000 // IP 表硬上限，防内存被扫描器打爆
+
+	// globalRateCfgTTL 是 DB 配置的内存缓存时长（契约 1.4：60 秒）。
+	globalRateCfgTTL = 60 * time.Second
 )
+
+// globalRateCfgKeys 是 A4 从 site_configs 读的 3 个参数 + 1 个开关。
+var globalRateCfgKeys = []string{
+	"rate_global_rps",
+	"rate_global_burst",
+	"rate_global_max_ips",
+	"rate_global_enabled",
+}
+
+// RateConfigSource 是 A4 读配置的接缝（cmd/server 注入一个查 site_configs 的闭包，
+// 避免 httpx 依赖 handler/admin 包）。
+type RateConfigSource func(ctx context.Context, keys []string) (map[string]string, error)
 
 // globalRateSkipPrefixes 不参与限流的路径前缀。
 //
@@ -65,6 +82,15 @@ type GlobalRateLimiter struct {
 	now      func() time.Time
 	logf     func(string, ...any)
 	lastWarn map[string]time.Time // 每个 IP 的 429 日志节流
+
+	// enabled 是 rate_global_enabled 的运行时值（默认 true）；false 时全部放行。
+	enabled bool
+	// cfgSource 从 site_configs 读 rate_global_* 四项；nil 表示未接线（只用 env/默认）。
+	cfgSource RateConfigSource
+	// 配置缓存状态（RefreshFromConfig 读写）。
+	cfgFetched bool
+	cfgAt      time.Time
+	cfgVersion uint64
 }
 
 // GlobalRateOptions 构造参数。零值字段走默认值。
@@ -86,6 +112,7 @@ func NewGlobalRateLimiter(opts GlobalRateOptions) *GlobalRateLimiter {
 		now:      opts.Now,
 		logf:     opts.Logf,
 		lastWarn: make(map[string]time.Time),
+		enabled:  true,
 	}
 	if l.rps <= 0 {
 		l.rps = defaultGlobalRateRPS
@@ -109,8 +136,8 @@ func NewGlobalRateLimiter(opts GlobalRateOptions) *GlobalRateLimiter {
 //
 // 可调参数（改完重启生效，不需要 nginx 重载）：
 //
-//	RATE_LIMIT_RPS     每秒补充令牌数，默认 10
-//	RATE_LIMIT_BURST   桶容量，默认 30
+//	RATE_LIMIT_RPS     每秒补充令牌数，默认 5（安全改造后从 10 降低）
+//	RATE_LIMIT_BURST   桶容量，默认 20（安全改造后从 30 降低）
 //	RATE_LIMIT_MAX_IPS IP 表上限，默认 20000
 func NewGlobalRateLimiterFromEnv(logf func(string, ...any)) *GlobalRateLimiter {
 	if envTruthy("RATE_LIMIT_DISABLED") {
@@ -128,11 +155,89 @@ func NewGlobalRateLimiterFromEnv(logf func(string, ...any)) *GlobalRateLimiter {
 	return NewGlobalRateLimiter(opts)
 }
 
+// SetConfigSource 注入 DB 配置读取接缝（cmd/server 在装配时调用）。
+// 设置后 Allow 会按 60 秒缓存 / 版本号变化从 site_configs 刷新参数。
+func (l *GlobalRateLimiter) SetConfigSource(src RateConfigSource) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	l.cfgSource = src
+	l.cfgFetched = false
+	l.mu.Unlock()
+}
+
+// RefreshFromConfig 从 site_configs 重读 rate_global_rps/burst/max_ips/enabled。
+//
+// 60 秒内存缓存；httpx.BumpRateConfigVersion() 之后下一次调用立即重读。
+// 读库失败保留当前值（不因一次抖动把所有 IP 关在门外）。参数 <= 0 视为非法，保留原值。
+func (l *GlobalRateLimiter) RefreshFromConfig(ctx context.Context) {
+	if l == nil {
+		return
+	}
+	version := RateConfigVersion()
+
+	l.mu.Lock()
+	if l.cfgSource == nil {
+		l.mu.Unlock()
+		return
+	}
+	if l.cfgFetched && l.cfgVersion == version && l.now().Sub(l.cfgAt) < globalRateCfgTTL {
+		l.mu.Unlock()
+		return
+	}
+	src := l.cfgSource
+	l.mu.Unlock()
+
+	values, err := src(ctx, globalRateCfgKeys)
+	if err != nil {
+		l.mu.Lock()
+		l.cfgFetched, l.cfgAt = true, l.now()
+		l.mu.Unlock()
+		return
+	}
+
+	l.mu.Lock()
+	if v, ok := cfgFloat(values["rate_global_rps"]); ok && v > 0 {
+		l.rps = v
+	}
+	if v, ok := cfgFloat(values["rate_global_burst"]); ok && v > 0 {
+		l.burst = v
+	}
+	if v, ok := cfgFloat(values["rate_global_max_ips"]); ok && v > 0 {
+		l.maxIPs = int(v)
+	}
+	// 开关：空值 = 开启；只有 "0" 关闭。
+	if raw, ok := values["rate_global_enabled"]; ok && raw != "" {
+		l.enabled = raw != "0"
+	}
+	l.cfgFetched, l.cfgAt, l.cfgVersion = true, l.now(), version
+	l.mu.Unlock()
+}
+
+// cfgFloat 解析配置浮点；空串/非法返回 false。
+func cfgFloat(raw string) (float64, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
+}
+
 // Allow 判断该 IP 本次请求是否放行。
 func (l *GlobalRateLimiter) Allow(ip string) bool {
 	now := l.now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+
+	// 开关关闭 = 全部放行（不查桶、不计数）。
+	if !l.enabled {
+		return true
+	}
 
 	b, ok := l.buckets[ip]
 	if !ok {
@@ -182,6 +287,8 @@ func (l *GlobalRateLimiter) Handler() gin.HandlerFunc {
 			c.Next()
 			return
 		}
+		// 命中限流范围才刷新 DB 配置（60 秒缓存），节点心跳/静态资源不触发查库。
+		l.RefreshFromConfig(c.Request.Context())
 		ip := c.ClientIP()
 		if l.Allow(ip) {
 			c.Next()

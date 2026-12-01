@@ -241,6 +241,9 @@ func (h *PaymentHandlers) handleBalancePayCreate(c *gin.Context, user *User, inp
 
 // handlePaymentCreateReset 对齐 PaymentController::createReset。
 func (h *PaymentHandlers) handlePaymentCreateReset(c *gin.Context) {
+	if !h.paymentOpsGuard(c) {
+		return
+	}
 	user := currentUser(c)
 	input := jsonInput(c)
 
@@ -285,10 +288,52 @@ func (h *PaymentHandlers) handlePaymentCreateReset(c *gin.Context) {
 
 // handlePaymentNotify 对齐 PaymentController::notify：
 // 应答是**纯文本**（payindex: OK/FAIL，epay: success/fail），不是 JSON —— 网关只认这几个字母。
+//
+// 限流（安全改造 2026-12，契约 1.1/1.2）：按来源 IP 每分 rate_payment_notify_per_minute。
+// 超限**不返回 429**，而是回纯文本 "FAIL" + HTTP 200 —— 网关只看这个字母，
+// 返回 429 会被当成「暂时故障」无限重推，反而放大流量。
 func (h *PaymentHandlers) handlePaymentNotify(c *gin.Context) {
+	ctx := c.Request.Context()
+	if h.cfg != nil {
+		ip := clientIP(c)
+		limits := h.cfg.loadRateLimits(ctx)
+		if blocked, err := h.cfg.paymentNotifyBlocked(ctx, ip, limits); err != nil {
+			h.logf("payment/notify 限流查询失败: %v", err)
+		} else if blocked {
+			h.logf("payment/notify 限流命中 ip=%s，返回 FAIL", ip)
+			c.Data(http.StatusOK, "text/html; charset=UTF-8", []byte("FAIL"))
+			return
+		}
+		if err := h.cfg.recordPaymentNotify(ctx, ip, limits); err != nil {
+			h.logf("payment/notify 记数失败: %v", err)
+		}
+	}
+
 	data := notifyParams(c)
-	result := h.svc.HandleNotify(c.Request.Context(), data)
+	result := h.svc.HandleNotify(ctx, data)
 	c.Data(http.StatusOK, "text/html; charset=UTF-8", []byte(result.Body))
+}
+
+// paymentOpsGuard 是支付操作组（status/retry/create-reset）的限流闸门。
+//
+// 按登录用户 id 计数（取不到时退回 IP），每分 rate_payment_ops_per_minute。
+// 超限返回 429；返回 false 表示应中止本次请求。
+func (h *PaymentHandlers) paymentOpsGuard(c *gin.Context) bool {
+	if h.cfg == nil {
+		return true
+	}
+	ctx := c.Request.Context()
+	limits := h.cfg.loadRateLimits(ctx)
+	if blocked, err := h.cfg.paymentOpsBlocked(ctx, c, limits); err != nil {
+		h.logf("payment ops 限流查询失败: %v", err)
+	} else if blocked {
+		failStatus(c, rateTooOftenMsg, 429, http.StatusTooManyRequests)
+		return false
+	}
+	if err := h.cfg.recordPaymentOps(ctx, c, limits); err != nil {
+		h.logf("payment ops 记数失败: %v", err)
+	}
+	return true
 }
 
 // queryInput 把 query string 读成「PHP 语义」的输入 map。
@@ -354,6 +399,9 @@ func notifyParams(c *gin.Context) map[string]string {
 // handlePaymentStatus 对齐 PaymentController::status：
 // pending 时先向网关查单（查单成功即完成订单），再回读订单状态。
 func (h *PaymentHandlers) handlePaymentStatus(c *gin.Context) {
+	if !h.paymentOpsGuard(c) {
+		return
+	}
 	user := currentUser(c)
 	ctx := c.Request.Context()
 
@@ -477,6 +525,9 @@ func (h *PaymentHandlers) handlePaymentOrders(c *gin.Context) {
 // 网关判重 → 作废 + code 410「支付链接已失效，请返回商城重新下单」；
 // 其它失败 → code 500；成功 → {order_no, pay_url}。
 func (h *PaymentHandlers) handlePaymentRetry(c *gin.Context) {
+	if !h.paymentOpsGuard(c) {
+		return
+	}
 	user := currentUser(c)
 
 	// 「允许继续支付」总开关：后台关掉后，用户端不展示入口，这里也直接拒绝

@@ -74,7 +74,25 @@ func (h *Handler) AuthMiddleware() gin.HandlerFunc {
 //
 //	{"token": "..."} → {"access_token": "..."}
 //	缺 token → 「token 必填」400；查不到或 disabled → 「token 无效」401
+//
+// 限流（安全改造 2026-12，契约 1.1/1.2）：按来源 IP 每分 rate_token_login_per_minute，
+// 超限 429。开关 rate_token_login_enabled 关闭时完全放行且不计数。
+// 判定排在查库之前（与 login-email 同序），但不区分 token 是否存在 —— 这个端点
+// 本来就是拿 token 换 access_token，按 IP 总量卡住即可挡住批量试 token。
 func (h *Handler) handleLogin(c *gin.Context) {
+	ctx := c.Request.Context()
+	ip := clientIP(c)
+	limits := h.loadRateLimits(ctx)
+	if blocked, err := h.tokenLoginBlocked(ctx, ip, limits); err != nil {
+		h.logger.Printf("login 限流查询失败: %v", err)
+	} else if blocked {
+		failStatus(c, rateTooOftenMsg, 429, http.StatusTooManyRequests)
+		return
+	}
+	if err := h.recordTokenLogin(ctx, ip, limits); err != nil {
+		h.logger.Printf("login 记数失败: %v", err)
+	}
+
 	input := jsonInput(c)
 	rawToken, ok := input["token"]
 	// PHP: $token = $data['token'] ?? null; if (!$token) → 「token 必填」。
@@ -88,7 +106,6 @@ func (h *Handler) handleLogin(c *gin.Context) {
 		return
 	}
 
-	ctx := c.Request.Context()
 	user, err := h.store.UserByToken(ctx, token)
 	if err != nil && !IsNoRows(err) {
 		h.logger.Printf("login 查询 user 失败: %v", err)
