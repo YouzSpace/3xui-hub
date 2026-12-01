@@ -27,9 +27,12 @@ import (
 )
 
 const (
-	// 默认值已按安全改造契约（2026-12-01）从 10/30 降到 5/20。
-	defaultGlobalRateRPS   = 5     // 每秒补充的令牌数
-	defaultGlobalRateBurst = 20    // 桶容量：允许的瞬时突发
+	// 默认值：2026-12-01 安全改造从 10/30 降到 5/20，发版前按实际上线风险调回 20/60。
+	// 2026-12 发版前调高：5/20 对「挂 CDN 未还原真实 IP」的部署太紧（全站共享一个
+	// CDN 出口，5 RPS 会把正常用户一起限掉）。20/60 仍远超单个正常用户的节奏，
+	// 扫描器照样在几十次内被拦。
+	defaultGlobalRateRPS   = 20 // 每秒补充的令牌数
+	defaultGlobalRateBurst = 60 // 桶容量：允许的瞬时突发
 	defaultGlobalRateMaxIP = 20000 // IP 表硬上限，防内存被扫描器打爆
 
 	// globalRateCfgTTL 是 DB 配置的内存缓存时长（契约 1.4：60 秒）。
