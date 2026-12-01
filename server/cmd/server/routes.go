@@ -46,9 +46,17 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	r.Use(httpx.SecurityHeaders())
 
 	// 全局限流（安全审计 6.2）：挂在审计之前 —— 被限流的请求不写 operation_logs，
-	// 否则单 IP 一分钟 762 次扫描能把审计表刷满。参数走 env，不依赖 nginx。
+	// 否则单 IP 一分钟 762 次扫描能把审计表刷满。参数默认走 env；配了库后由
+	// site_configs 的 rate_global_* 覆盖（60 秒缓存，改完立即生效），不依赖 nginx。
 	if limiter := httpx.NewGlobalRateLimiterFromEnv(logger.Printf); limiter != nil {
 		r.Use(limiter.Handler())
+		// DB 配置来源：读 site_configs 的 4 个键。app.DB 在只测路由的单测里可能为 nil，
+		// 此时不注入 —— 限流器退回 env/默认值，行为与升级前一致。
+		if app.DB != nil {
+			limiter.SetConfigSource(func(ctx context.Context, keys []string) (map[string]string, error) {
+				return admin.NewSQLStore(app.DB).SiteConfigMany(ctx, keys)
+			})
+		}
 	}
 
 	// 操作审计中间件（RecordOperationLog）：挂在全局，内部按路径过滤
@@ -213,8 +221,17 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	// 管理端认证（login 在 AdminAuth 之外）
 	adminAuth := admin.NewAdminAuthRoutes(app, db)
 	adminAuth.SetAppKey(cfg.AppKey)
+	// 登录限流阈值的 DB 来源（安全改造 2026-12）：site_configs 有值覆盖 env，60 秒缓存。
+	if db != nil {
+		adminAuth.SetRateConfigLoader(func(ctx context.Context) (map[string]string, error) {
+			return admin.NewSQLStore(db).SiteConfigMany(ctx, admin.LoginRateConfigKeys())
+		})
+	}
 	adminAuth.RegisterLogin(r) // POST /admin-api/login
 	adminAuth.RegisterAuthed(adminGroup)
+
+	// 限流配置读写（GET/PUT /admin-api/rate-limits，安全改造 2026-12，契约 1.5）。
+	admin.NewRateLimitDomain(admin.NewSQLStore(db)).Register(adminGroup)
 
 	// 教程 / 优惠码 / 站点配置（代理商城与 Webshare 上游已下线，不再挂载）。
 	adminHandler.Register(adminGroup)
