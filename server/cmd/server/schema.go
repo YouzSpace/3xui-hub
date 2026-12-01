@@ -327,6 +327,11 @@ func ensureSchema(db *sql.DB) error {
 		{"orders", "api_client_id", "bigint unsigned NOT NULL DEFAULT 0 COMMENT 'API 对接方 id，0=面板自营'"},
 		// 下游自己的订单号，幂等键：同一个号重复提交直接返回原订单，不重复扣款。
 		{"orders", "api_order_no", "varchar(64) DEFAULT NULL COMMENT '下游订单号（幂等键）'"},
+		// 用户发验证码 / 找回密码的审计（任务 D）：只记「发给了谁」，不落明文邮箱。
+		// to_email 存掩码，to_email_hash 存 HMAC-SHA256(小写 trim 后的邮箱, APP_KEY)，
+		// 同一收件人可跨记录比对，但库被拖走也无法还原邮箱。ip 记发起请求的直连地址。
+		{"mail_logs", "to_email_hash", "varchar(64) NULL COMMENT '收件人邮箱 HMAC-SHA256（APP_KEY 为键），不存明文'"},
+		{"mail_logs", "ip", "varchar(45) NULL COMMENT '发起发码请求的客户端 IP'"},
 	}
 	for _, c := range columns {
 		if err := ensureColumn(db, c.table, c.column, c.definition); err != nil {
