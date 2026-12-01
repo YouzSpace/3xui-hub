@@ -323,7 +323,25 @@ func (d *NodeDomain) pickCertRenewNode(cert *XrayCertificate, ids []uint64, node
 //   - 失败以 error 返回给调用方汇总，不写 HTTP 响应；
 //   - 同样要求回执带 cert_pem / key_pem（面板读不到节点磁盘）。
 func (d *NodeDomain) renewCertificateOnNode(ctx context.Context, node *NodeRecord, cert *XrayCertificate, domain string, force bool) (string, string, error) {
-	payload := jo("domain", domain, "method", certRenewMethod)
+	// 续签沿用当初签发的方式：DNS-01 签的证书（域名挂 CF 小黄云）续签也必须走
+	// DNS-01，回落 http-01 会被 CF 的 HTTPS 重定向打死。老数据没有 method 列值时
+	// 回落 certRenewMethod（http-01），与历史行为一致。
+	method := strings.ToLower(strings.TrimSpace(cert.Method))
+	if method == "" {
+		method = certRenewMethod
+	}
+	payload := jo("domain", domain, "method", method)
+	if method == "dns-01" {
+		// 与签发时同一份凭据：从 site_configs 取 Cloudflare token 随命令下发。
+		token := ""
+		if values, err := d.store.SiteConfigMany(ctx, []string{dnsCFTokenKey}); err == nil {
+			token = strings.TrimSpace(values[dnsCFTokenKey])
+		}
+		if token == "" {
+			return "", "", fmt.Errorf("证书 %s 用 DNS-01 签发，但面板里没有 Cloudflare Token：请在入站表单重新签发一次（会要求填写 token）", domain)
+		}
+		payload.put("dns_token", token)
+	}
 	if force {
 		payload.put("force", true)
 	}

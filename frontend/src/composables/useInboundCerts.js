@@ -241,6 +241,10 @@ export function useInboundCerts({ nodeId, form, isHy }) {
     return /^\d{1,3}(\.\d{1,3}){3}$/.test(h) || (h.includes(':') && !h.includes('.'))
   })
   const issuingCert = ref(false)
+  // 签发方式与 DNS token：组件生命周期内的临时状态，不写进 form（签发是一次性动作，
+  // 不是入站字段）。token 留空时后端会复用 site_configs 里存过的那份（填一次即记住）。
+  const certIssueMethod = ref('http-01')
+  const certIssueDNSToken = ref('')
 
   const issueNodeCert = async () => {
     if (issuingCert.value) return
@@ -258,7 +262,11 @@ export function useInboundCerts({ nodeId, form, isHy }) {
       const res = await adminApi.issueXrayCertificate({
         node_id: Number(nodeId.value),
         domain,
-        method: 'http-01',
+        method: certIssueMethod.value,
+        // DNS-01 时把 token 带上（空串 = 后端复用 site_configs 里存过的）。
+        ...(certIssueMethod.value === 'dns-01'
+          ? { dns_token: certIssueDNSToken.value.trim() }
+          : {}),
       })
       await loadCertificates()
       // 新条目 id 优先取回执；后端只回路径时，按域名在刷新后的库里取到期最晚的那张
@@ -305,6 +313,8 @@ export function useInboundCerts({ nodeId, form, isHy }) {
     certSignDomain,
     certSignDomainIsIp,
     issuingCert,
+    certIssueMethod,
+    certIssueDNSToken,
     issueNodeCert,
   }
 }
