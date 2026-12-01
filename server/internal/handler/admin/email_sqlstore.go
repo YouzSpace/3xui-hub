@@ -198,24 +198,27 @@ func mailRecipientWhere(f MailRecipientFilter, now time.Time) (string, []any) {
 	return strings.Join(where, " AND "), args
 }
 
-const mailLogSelectColumns = `id, type, status, to_email, to_user_id, subject, scene, batch_id, error, created_at`
+const mailLogSelectColumns = `id, type, status, to_email, to_email_hash, to_user_id, subject, scene, batch_id, error, ip, created_at`
 
 func scanMailLog(row interface{ Scan(...any) error }) (*MailLogRow, error) {
 	var (
-		l         MailLogRow
-		toEmail   sql.NullString
-		toUserID  sql.NullString // 列是 string，模型 cast 成 integer
-		subject   sql.NullString
-		scene     sql.NullString
-		batchID   sql.NullInt64
-		errText   sql.NullString
-		createdAt sql.NullTime
+		l           MailLogRow
+		toEmail     sql.NullString
+		toEmailHash sql.NullString
+		toUserID    sql.NullString // 列是 string，模型 cast 成 integer
+		subject     sql.NullString
+		scene       sql.NullString
+		batchID     sql.NullInt64
+		errText     sql.NullString
+		ip          sql.NullString
+		createdAt   sql.NullTime
 	)
-	if err := row.Scan(&l.ID, &l.Type, &l.Status, &toEmail, &toUserID, &subject, &scene,
-		&batchID, &errText, &createdAt); err != nil {
+	if err := row.Scan(&l.ID, &l.Type, &l.Status, &toEmail, &toEmailHash, &toUserID, &subject, &scene,
+		&batchID, &errText, &ip, &createdAt); err != nil {
 		return nil, err
 	}
 	l.ToEmail = nullStrPtr(toEmail)
+	l.ToEmailHash = nullStrPtr(toEmailHash)
 	if toUserID.Valid && toUserID.String != "" {
 		if n, err := parseInt64Strict(toUserID.String); err == nil {
 			l.ToUserID = &n
@@ -228,6 +231,7 @@ func scanMailLog(row interface{ Scan(...any) error }) (*MailLogRow, error) {
 		l.BatchID = &n
 	}
 	l.Error = nullStrPtr(errText)
+	l.IP = nullStrPtr(ip)
 	l.CreatedAt = nullTimePtr(createdAt)
 	return &l, nil
 }
@@ -261,6 +265,49 @@ func (s *mailSQLStore) MailLogPage(ctx context.Context, f MailLogFilter, page, p
 
 	rows, err := s.db.QueryContext(ctx,
 		"SELECT "+mailLogSelectColumns+" FROM mail_logs"+whereSQL+
+			" ORDER BY id DESC LIMIT ? OFFSET ?",
+		append(append([]any{}, args...), perPage, offset)...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var out []MailLogRow
+	for rows.Next() {
+		l, err := scanMailLog(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, *l)
+	}
+	return out, total, rows.Err()
+}
+
+// MailLogByType 按 type 分页取日志（任务 D：GET /admin-api/mail-logs?type=code）。
+//
+// 只支持 type 过滤 + 分页。按 id 降序（与 mailLogs 一致），type 为空时取全量。
+func (s *mailSQLStore) MailLogByType(ctx context.Context, typ string, page, perPage int64) ([]MailLogRow, int64, error) {
+	where := " WHERE 1=1"
+	args := []any{}
+	if typ != "" {
+		where += " AND type = ?"
+		args = append(args, typ)
+	}
+
+	var total int64
+	if err := s.db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM mail_logs"+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	if perPage < 1 {
+		perPage = 50
+	}
+	if page < 1 {
+		page = 1
+	}
+	offset := (page - 1) * perPage
+
+	rows, err := s.db.QueryContext(ctx,
+		"SELECT "+mailLogSelectColumns+" FROM mail_logs"+where+
 			" ORDER BY id DESC LIMIT ? OFFSET ?",
 		append(append([]any{}, args...), perPage, offset)...)
 	if err != nil {

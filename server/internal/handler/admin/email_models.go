@@ -103,16 +103,18 @@ type MailUser struct {
 //
 // ToUserID 按模型 cast 输出 integer；列本身是 string，空串视作 null。
 type MailLogRow struct {
-	ID        uint64
-	Type      string
-	Status    string
-	ToEmail   *string
-	ToUserID  *int64
-	Subject   *string
-	Scene     *string
-	BatchID   *int64
-	Error     *string
-	CreatedAt *time.Time
+	ID          uint64
+	Type        string
+	Status      string
+	ToEmail     *string
+	ToEmailHash *string // 收件人邮箱 HMAC-SHA256（任务 D，审计用；不对外输出）
+	ToUserID    *int64
+	Subject     *string
+	Scene       *string
+	BatchID     *int64
+	Error       *string
+	IP          *string // 发起发码请求的客户端 IP（任务 D）
+	CreatedAt   *time.Time
 }
 
 // MailLogFilter 是发信日志的筛选（GET /admin-api/email/logs）。
@@ -169,6 +171,8 @@ type MailStore interface {
 
 	// 发信日志
 	MailLogPage(ctx context.Context, f MailLogFilter, page, perPage int64) ([]MailLogRow, int64, error)
+	// MailLogByType 按 type 分页取日志（任务 D 的发码审计，GET /admin-api/mail-logs）。
+	MailLogByType(ctx context.Context, typ string, page, perPage int64) ([]MailLogRow, int64, error)
 	CreateMailLog(ctx context.Context, row MailLogRow) error
 	// MailBatchProgress 按 batch_id 聚合已发/失败（批量发信进度条用）。
 	MailBatchProgress(ctx context.Context, batchID int64) (*MailBatchProgress, error)
