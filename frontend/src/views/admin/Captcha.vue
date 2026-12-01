@@ -29,13 +29,15 @@ const PROVIDERS = [
   { value: 'cap', label: 'Cap（自建）' },
 ]
 
-// 数值是「浏览器最多试多少次」的上限，实际平均试一半。
-// 括号里的秒数是本机实测的量级（4 核桌面浏览器），手机大概慢一倍。
+// PBKDF2 的 cost（迭代次数）。用户端每找一个 counter 都要算 cost 次哈希，
+// 服务端只验一次。数值越大越抗刷，用户也等得越久。
+// 括号里的秒数是量级估计（4 核桌面浏览器），手机大概慢一倍。
 const DIFFICULTY = [
-  { value: '100000', label: '简单（约 0.5 秒）' },
-  { value: '500000', label: '较轻（约 1.5 秒）' },
-  { value: '1000000', label: '标准（约 3 秒）' },
-  { value: '3000000', label: '严格（约 8 秒）' },
+  { value: '1000', label: '轻量（约 0.5 秒）' },
+  { value: '3000', label: '较轻（约 1 秒）' },
+  { value: '5000', label: '标准（推荐，约 2 秒）' },
+  { value: '10000', label: '严格（约 4 秒）' },
+  { value: '50000', label: '很严格（约 20 秒）' },
 ]
 
 const form = ref({
@@ -44,7 +46,7 @@ const form = ref({
   turnstile_site_key: '',
   turnstile_secret: '',
   altcha_hmac_key: '',
-  altcha_max_number: '',
+  altcha_cost: '',
   altcha_ttl_minutes: '',
   cap_endpoint: '',
   cap_site_key: '',
@@ -105,7 +107,7 @@ async function save() {
       // 没动过就传空串，后端会保留原值
       turnstile_secret: secretTouched.value.turnstile_secret ? form.value.turnstile_secret.trim() : '',
       altcha_hmac_key: secretTouched.value.altcha_hmac_key ? form.value.altcha_hmac_key.trim() : '',
-      altcha_max_number: form.value.altcha_max_number || '1000000',
+      altcha_cost: form.value.altcha_cost || '5000',
       altcha_ttl_minutes: form.value.altcha_ttl_minutes || '10',
       cap_endpoint: form.value.cap_endpoint.trim(),
       cap_site_key: form.value.cap_site_key.trim(),
@@ -220,13 +222,13 @@ onMounted(load)
           <div class="cap-field">
             <label class="cap-label">难度</label>
             <Select
-              v-model="form.altcha_max_number"
+              v-model="form.altcha_cost"
               :options="DIFFICULTY"
               size="sm"
               wrapper-class="cap-select"
             />
             <p class="cap-hint">
-              浏览器要算的次数上限，越大越抗刷、用户也等得越久。改小会让脚本更容易暴力通过。
+              PBKDF2 迭代次数（cost）。越大越抗刷、用户也等得越久；太小基本等于没防脚本。官方推荐 5000。
             </p>
           </div>
           <div class="cap-field">
