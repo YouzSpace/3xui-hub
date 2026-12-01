@@ -36,3 +36,9 @@ sub_diag/
 
 # 临时 worktree（并行任务隔离用，任务结束即删）
 .worktrees/
+
+# planning-with-files 的会话状态（本地进度，不入库）
+task_plan.md
+findings.md
+progress.md
+.planning/
