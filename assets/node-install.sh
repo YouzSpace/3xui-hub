@@ -104,6 +104,29 @@ for dep in curl unzip sha256sum python3; do
   fi
 done
 
+# ── acme.sh（节点证书签发用）──────────────────────────────
+# 面板「签发证书」action 固定调 /root/.acme.sh/acme.sh，且 agent 刻意不自动下载
+# 第三方脚本（面板密钥泄露时那就是个远程执行口），所以只能由安装脚本负责装。
+# 不装不影响代理功能，只是证书签发按钮会报「acme.sh 不存在」。
+ACME_SH="/root/.acme.sh/acme.sh"
+if [ -x "$ACME_SH" ]; then
+  echo "==> acme.sh 已安装（$("$ACME_SH" --version 2>/dev/null | tail -1)），跳过"
+else
+  echo "==> 安装 acme.sh（节点证书签发用）"
+  # 注意：不能给它传参数（写成 bash get-acme.sh --nocron 会被当成 ----nocron 报错），
+  # 默认装 cron 无害：面板自己的续期任务是幂等的。
+  if curl -fsSL --max-time 60 "https://get.acme.sh" -o /tmp/get-acme.sh \
+     && bash /tmp/get-acme.sh >/tmp/get-acme.log 2>&1 \
+     && [ -x "$ACME_SH" ]; then
+    echo "  acme.sh 就位：$("$ACME_SH" --version 2>/dev/null | tail -1)"
+  else
+    echo "  ⚠ acme.sh 安装失败（常见原因：节点访问不了 get.acme.sh / GitHub）。"
+    echo "    不影响节点代理功能；要用面板「签发证书」时先手动装："
+    echo "      curl -fsSL https://get.acme.sh -o /tmp/get-acme.sh && bash /tmp/get-acme.sh"
+    rm -f /tmp/get-acme.sh
+  fi
+fi
+
 echo "==> 架构检测"
 MACHINE=$(uname -m)
 case "$MACHINE" in
