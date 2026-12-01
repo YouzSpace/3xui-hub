@@ -328,6 +328,33 @@
   color: var(--danger) !important;
 }
 
+/* 兑换限流卡片：两个参数 + 保存按钮一行排开，窄屏回落单列 */
+.gc-redeem-title {
+  font-size: var(--text-base);
+  font-weight: var(--font-semibold);
+  margin: 0;
+}
+.gc-redeem-sub {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  margin: 0 0 12px;
+  line-height: 1.6;
+}
+.gc-redeem-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: end;
+}
+.gc-redeem-actions {
+  display: flex;
+  align-items: flex-end;
+}
+@media (max-width: 720px) {
+  .gc-redeem-grid { grid-template-columns: minmax(0, 1fr); }
+  .gc-redeem-actions > button { width: 100%; }
+}
+
 @media (max-width: 720px) {
   .gc-folder-name {
     max-width: 130px;
