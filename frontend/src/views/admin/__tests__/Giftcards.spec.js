@@ -63,10 +63,50 @@ const setValue = async (input, value) => {
 beforeEach(() => {
   adminApi.listGiftcards = vi.fn(() => Promise.resolve({ list: [], total: 0 }))
   adminApi.createGiftcards = vi.fn(() => Promise.resolve({ count: 0, codes: [] }))
+  // 兑换限流卡（onMounted 会读一次 rate-limits）
+  adminApi.getRateLimits = vi.fn(() => Promise.resolve({ rate_redeem_max_attempts: '5', rate_redeem_lock_seconds: '300' }))
+  adminApi.saveRateLimits = vi.fn(() => Promise.resolve({}))
   vi.clearAllMocks()
   toast.success.mockClear()
   toast.error.mockClear()
   document.body.innerHTML = ''
+})
+
+describe('Giftcards.vue — 兑换限流卡', () => {
+  it('读出已有配置并回填', async () => {
+    const wrapper = await mountPage([])
+    const max = wrapper.find('[data-test="redeem-max-attempts"]')
+    expect(max.exists()).toBe(true)
+    expect(max.element.value).toBe('5')
+    expect(wrapper.find('[data-test="redeem-lock-seconds"]').element.value).toBe('300')
+    wrapper.unmount()
+  })
+
+  it('保存只提交两个限流键', async () => {
+    const wrapper = await mountPage([])
+    await wrapper.find('[data-test="redeem-max-attempts"]').setValue('8')
+    const btn = wrapper.findAll('.gc-redeem button').find((b) => b.text().includes('保存'))
+    await btn.trigger('click')
+    await flushPromises()
+
+    expect(adminApi.saveRateLimits).toHaveBeenCalledWith({
+      rate_redeem_max_attempts: '8',
+      rate_redeem_lock_seconds: '300',
+    })
+    wrapper.unmount()
+  })
+
+  it('非法值就地拦下，不发请求', async () => {
+    const wrapper = await mountPage([])
+    await wrapper.find('[data-test="redeem-max-attempts"]').setValue('')
+    const btn = wrapper.findAll('.gc-redeem button').find((b) => b.text().includes('保存'))
+    await btn.trigger('click')
+    await flushPromises()
+
+    expect(adminApi.saveRateLimits).not.toHaveBeenCalled()
+    expect(toast.error).toHaveBeenCalled()
+    wrapper.unmount()
+  })
 })
 
 describe('Giftcards.vue — 列表', () => {
