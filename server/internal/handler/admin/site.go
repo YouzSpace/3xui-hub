@@ -404,6 +404,14 @@ var discountRateKeys = []string{
 	"rate_discount_lock_seconds",
 }
 
+// redeemRateKeys 是余额兑换码限流的 2 项。
+//
+// 和优惠码限流放在同一个页面（邀请机制）：「码」类防穷举的规则集中一处，
+// 管理员不用在两个页面之间来回找。兑换码按 IP 记连续失败次数，超限锁一段时间。
+var redeemRateKeys = []string{
+	"rate_redeem_max_attempts", "rate_redeem_lock_seconds",
+}
+
 // inviteSettings 对齐 GET /admin-api/invite-settings。
 //
 // 限流 5 项刻意回「生效值」而不是原始 SiteConfig 值：没配过时回 config/panel.php
@@ -456,6 +464,24 @@ func (h *Handler) inviteSettings(c *gin.Context) {
 		o.put(k, stored)
 	}
 
+	// 余额兑换码限流（2 项，与优惠码限流同页）：没配过时回代码默认值 5 次 / 300 秒。
+	redeemValues, err := h.store.SiteConfigMany(ctxOf(c), redeemRateKeys)
+	if err != nil {
+		h.failServer(c, "读取兑换码限流配置", err)
+		return
+	}
+	redeemDefaults := map[string]string{
+		"rate_redeem_max_attempts": "5",
+		"rate_redeem_lock_seconds": "300",
+	}
+	for _, k := range redeemRateKeys {
+		if stored := redeemValues[k]; stored != "" {
+			o.put(k, stored)
+		} else {
+			o.put(k, redeemDefaults[k])
+		}
+	}
+
 	h.success(c, o)
 }
 
@@ -490,12 +516,15 @@ func (h *Handler) updateInviteSettings(c *gin.Context) {
 	for _, k := range discountRateKeys {
 		v.field(k, "sometimes", "nullable", "integer", "min:0")
 	}
+	for _, k := range redeemRateKeys {
+		v.field(k, "sometimes", "nullable", "integer", "min:0")
+	}
 	if !v.passes() {
 		h.failValidation(c, v)
 		return
 	}
 
-	kvs := make([]KV, 0, len(inviteKeys)+len(discountRateKeys))
+	kvs := make([]KV, 0, len(inviteKeys)+len(discountRateKeys)+len(redeemRateKeys))
 	for _, k := range inviteKeys {
 		val, ok := input[k]
 		if !ok {
@@ -518,6 +547,14 @@ func (h *Handler) updateInviteSettings(c *gin.Context) {
 			continue
 		}
 		// 限流项传 null 时 (string) 后是空串，正好等于「没配过、用 panel 默认值」。
+		s := phpScalarString(val)
+		kvs = append(kvs, KV{Key: k, Value: &s})
+	}
+	for _, k := range redeemRateKeys {
+		val, ok := input[k]
+		if !ok {
+			continue
+		}
 		s := phpScalarString(val)
 		kvs = append(kvs, KV{Key: k, Value: &s})
 	}

@@ -28,6 +28,9 @@ const form = ref({
   rate_discount_ip_fail_hourly: 100,
   rate_discount_max_attempts: 10,
   rate_discount_lock_seconds: 900,
+  // 余额兑换码限流（和优惠码同页管理）
+  rate_redeem_max_attempts: 5,
+  rate_redeem_lock_seconds: 300,
 })
 const loading = ref(false)
 const saving = ref(false)
@@ -76,6 +79,8 @@ const save = async () => {
       rate_discount_ip_fail_hourly: rateValue(f.rate_discount_ip_fail_hourly),
       rate_discount_max_attempts: rateValue(f.rate_discount_max_attempts),
       rate_discount_lock_seconds: rateValue(f.rate_discount_lock_seconds),
+      rate_redeem_max_attempts: rateValue(f.rate_redeem_max_attempts),
+      rate_redeem_lock_seconds: rateValue(f.rate_redeem_lock_seconds),
     })
     toast.success('已保存')
     // 成功反馈：按钮短暂变对勾（Submit Morph 成功段）
@@ -169,6 +174,25 @@ onMounted(load)
           <span class="iv-label">锁定时长（秒）</span>
           <Input v-model.number="form.rate_discount_lock_seconds" type="number" min="0" placeholder="900" />
           <span class="iv-tip">锁定期内不再查库，直接返回限流提示</span>
+        </label>
+      </div>
+    </Card>
+
+    <Card class="iv-card">
+      <h2 class="iv-section">余额兑换码限流</h2>
+      <p class="iv-tip iv-tip-block">
+        防脚本撞码：同一 IP 连续输错余额兑换码会被锁定。值为 0 表示不锁，留空回落到系统默认值。
+      </p>
+      <div class="iv-grid">
+        <label class="iv-field">
+          <span class="iv-label">连续失败锁定阈值</span>
+          <Input v-model.number="form.rate_redeem_max_attempts" type="number" min="0" placeholder="5" />
+          <span class="iv-tip">同一 IP 连续错几次后被锁定</span>
+        </label>
+        <label class="iv-field">
+          <span class="iv-label">锁定时长（秒）</span>
+          <Input v-model.number="form.rate_redeem_lock_seconds" type="number" min="0" placeholder="300" />
+          <span class="iv-tip">锁定期内不再查码表，直接返回限流提示</span>
         </label>
       </div>
     </Card>
