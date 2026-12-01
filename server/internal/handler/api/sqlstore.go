@@ -272,22 +272,30 @@ func (s *sqlStore) TutorialByID(ctx context.Context, id uint64) (*Tutorial, erro
 }
 
 const nodeColumns = `id, name, host, port, status, latency, driver_type, driver_config,
-	traffic_multiplier, scheme, web_base_path, username, password, api_key, verify_ssl`
+	traffic_multiplier, scheme, web_base_path, username, password, api_key, verify_ssl,
+	region_id, dispatch_mode`
 
 func scanNode(row interface{ Scan(...any) error }) (*Node, error) {
 	var n Node
 	var driverConfig sql.NullString
 	var multiplier *float64
 	var verifySSL int
+	var regionID sql.NullInt64
+	var dispatchMode sql.NullString
 	err := row.Scan(&n.ID, &n.Name, &n.Host, &n.Port, &n.Status, &n.Latency, &n.DriverType,
 		&driverConfig, &multiplier, &n.Scheme, &n.WebBasePath, &n.Username,
-		&n.PasswordEnc, &n.APIKeyEnc, &verifySSL)
+		&n.PasswordEnc, &n.APIKeyEnc, &verifySSL, &regionID, &dispatchMode)
 	if err != nil {
 		return nil, err
 	}
 	n.DriverConfig = driverConfig.String
 	n.TrafficMultiplier = multiplier
 	n.VerifySSL = verifySSL != 0
+	if regionID.Valid {
+		v := regionID.Int64
+		n.RegionID = &v
+	}
+	n.DispatchMode = dispatchMode.String
 	return &n, nil
 }
 
@@ -341,12 +349,40 @@ func (s *sqlStore) OnlineNodesForProtocol(ctx context.Context, protocol string, 
 		return nil, err
 	}
 
+	// 入站级一致性（issue #166）：节点级可见不等于有可用入口。
+	// 一台机器可能因为在默认组里可见而进了列表，却把所有入站都划进了用户没勾的
+	// 严格组 —— 列表就会出现一个「点进去没有链接」的空节点。
+	// 判据复用 groupdispatch.InboundVisible，与订阅完全同一套口径。
+	kept := make([]Node, 0, len(nodes))
 	for i := range nodes {
 		if err := s.loadNodeInbounds(ctx, &nodes[i]); err != nil {
 			return nil, err
 		}
+		if !nodeHasVisibleInbound(gscope, strictMap, &nodes[i]) {
+			continue
+		}
+		kept = append(kept, nodes[i])
 	}
-	return nodes, nil
+	return kept, nil
+}
+
+// nodeHasVisibleInbound 判断「这台机器上是否至少有一条入站对当前用户可见」（issue #166）。
+//
+//   - 3x-ui 节点：入站在远端，按现有 node_inbounds 协议匹配即可 —— 保持老行为；
+//   - xray 节点：逐条跑 groupdispatch.InboundVisible（与订阅、渲染同一套口径）。
+//
+// 不这么做的话，节点能进列表但没有链接：用户点进去是空的，客服还要解释一遍。
+func nodeHasVisibleInbound(scope *groupdispatch.Scope, strictMap map[int64]bool, n *Node) bool {
+	if n.DriverType != "xray" || len(n.XrayInbounds) == 0 {
+		return true
+	}
+	for _, ib := range n.XrayInbounds {
+		if groupdispatch.InboundVisible(scope, n.RegionID, int64(n.ID), ib.RegionID,
+			strictMap, int64(ib.ID), n.DispatchMode == "full") {
+			return true
+		}
+	}
+	return false
 }
 
 // EnabledNodesForSwitch 对齐 ProtocolSwitchService 里 Node::where('enabled', true)->get()。
@@ -399,7 +435,7 @@ func (s *sqlStore) loadNodeInbounds(ctx context.Context, n *Node) error {
 	// NodeController 用 `with('xrayInbounds')` 取的是**无排序**的关联集合（MySQL 通常按主键返回），
 	// 端口取「该协议第一个启用入站」时必须与那个顺序一致，所以这里按 id 升序（不用 sort）。
 	xrows, err := s.db.QueryContext(ctx,
-		`SELECT id, protocol, port, enabled FROM xray_inbounds
+		`SELECT id, protocol, port, enabled, region_id FROM xray_inbounds
 		 WHERE node_id = ? AND enabled = 1 ORDER BY id`, n.ID)
 	if err != nil {
 		return err
@@ -408,10 +444,15 @@ func (s *sqlStore) loadNodeInbounds(ctx context.Context, n *Node) error {
 	for xrows.Next() {
 		var in XrayInbound
 		var enabled int
-		if err := xrows.Scan(&in.ID, &in.Protocol, &in.Port, &enabled); err != nil {
+		var regionID sql.NullInt64
+		if err := xrows.Scan(&in.ID, &in.Protocol, &in.Port, &enabled, &regionID); err != nil {
 			return err
 		}
 		in.Enabled = enabled != 0
+		if regionID.Valid {
+			v := regionID.Int64
+			in.RegionID = &v
+		}
 		n.XrayInbounds = append(n.XrayInbounds, in)
 	}
 	return xrows.Err()

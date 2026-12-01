@@ -90,6 +90,9 @@ type XrayInbound struct {
 	Protocol string
 	Port     int
 	Enabled  bool
+	// RegionID 是入站自己的组归属（nil = 跟随节点）。
+	// 用户端列表要按「入站级可见性」剔除空节点时用（issue #166）。
+	RegionID *int64
 }
 
 // Node 是 nodes 表一行（含 xray 入站列表）。
@@ -112,6 +115,11 @@ type Node struct {
 	PasswordEnc sql.NullString
 	APIKeyEnc   sql.NullString
 	VerifySSL   bool
+
+	// RegionID 是节点归属的组（nil = 裸机）；DispatchMode 是旧分发模式（只用于 full 兼容）。
+	// 用户端列表按入站级可见性剔除空节点时要用（issue #166）。
+	RegionID     *int64
+	DispatchMode string
 
 	XrayInbounds []XrayInbound
 	Inbounds     []NodeInbound
