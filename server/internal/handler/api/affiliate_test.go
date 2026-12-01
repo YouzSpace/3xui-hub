@@ -257,7 +257,7 @@ func TestAffiliateSummary(t *testing.T) {
 	if sum.InvitedCount != 2 {
 		t.Fatalf("InvitedCount = %d, 期望 2（全量）", sum.InvitedCount)
 	}
-	if got := maskEmail(sum.Invitees[0].Email); got != "fr***@example.com" {
+	if got := maskInviteeEmail(sum.Invitees[0].Email); got != "fr***@example.com" {
 		t.Fatalf("邮箱打码 = %v, 期望 fr***@example.com", got)
 	}
 }
@@ -292,7 +292,7 @@ func TestAffiliateSummaryRecentWindow(t *testing.T) {
 	}
 }
 
-// TestMaskEmail 邮箱打码：用户端不展示被邀请人完整邮箱。
+// TestMaskInviteeEmail 邮箱打码：用户端不展示被邀请人完整邮箱。
 func TestMaskEmail(t *testing.T) {
 	cases := []struct {
 		in   sql.NullString
@@ -306,9 +306,9 @@ func TestMaskEmail(t *testing.T) {
 		{sql.NullString{String: "nodomain", Valid: true}, "no***"},
 	}
 	for _, tc := range cases {
-		got := maskEmail(tc.in)
+		got := maskInviteeEmail(tc.in)
 		if got != tc.want {
-			t.Fatalf("maskEmail(%q) = %v, 期望 %v", tc.in.String, got, tc.want)
+			t.Fatalf("maskInviteeEmail(%q) = %v, 期望 %v", tc.in.String, got, tc.want)
 		}
 	}
 }

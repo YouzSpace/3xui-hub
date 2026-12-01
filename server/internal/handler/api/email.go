@@ -154,9 +154,12 @@ func (h *Handler) handleEmailVerifySend(c *gin.Context) {
 	}
 	if err := h.mailer.Send(ctx, email, fromName, body); err != nil {
 		h.logger.Printf("Send email verify code failed: %v", err)
+		// 审计：发信失败也记一条（error 截断 500 字），拒绝的请求（人机验证/限流）不记。
+		h.auditCodeMail(ctx, mailSceneEmailVerify, mailStatusFailed, email, ip, err.Error())
 		failStatus(c, "发送失败："+err.Error(), 500, http.StatusInternalServerError)
 		return
 	}
+	h.auditCodeMail(ctx, mailSceneEmailVerify, mailStatusSent, email, ip, "")
 
 	writeJSON(c, phpEncode(jo("code", 0, "msg", msgCodeSent, "data", nil)))
 }
@@ -244,6 +247,8 @@ func (h *Handler) handlePasswordResetSend(c *gin.Context) {
 	}
 	if !exists {
 		h.logger.Printf("password reset for unregistered email: %s", emailLogTag(email))
+		// 审计：未注册也要留痕（仍然只存掩码）；对外响应与已注册完全一致，防枚举。
+		h.auditCodeMail(ctx, mailScenePasswordReset, mailStatusSkipped, email, ip, "unregistered")
 		success(c, nil, msgResetSent)
 		return
 	}
@@ -264,9 +269,11 @@ func (h *Handler) handlePasswordResetSend(c *gin.Context) {
 	}
 	if err := h.mailer.Send(ctx, email, resetMailSubject, body); err != nil {
 		h.logger.Printf("Send password reset code failed: %v %s", err, emailLogTag(email))
+		h.auditCodeMail(ctx, mailScenePasswordReset, mailStatusFailed, email, ip, err.Error())
 		success(c, nil, msgResetSent)
 		return
 	}
+	h.auditCodeMail(ctx, mailScenePasswordReset, mailStatusSent, email, ip, "")
 
 	// 只有真正发信成功才落码（5 分钟有效）：发不出去的码不允许用来改密。
 	if err := h.cache.Put(ctx, pwdResetKey(email), code, time.Duration(codeTTLSeconds)*time.Second); err != nil {
