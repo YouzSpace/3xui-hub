@@ -33,3 +33,6 @@ server/node_modules/
 
 # 临时诊断/备份产物，一律不进仓库
 sub_diag/
+
+# 临时 worktree（并行任务隔离用，任务结束即删）
+.worktrees/
