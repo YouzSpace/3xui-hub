@@ -2,7 +2,7 @@
 
 企业级跨境电商网络服务运营平台 | Enterprise Cross-border Network Service Platform
 
-**版本：3.6.0**
+**版本：3.7.0**
 
 <!-- PROJECT SHIELDS -->
 [![Version][version-shield]][version-url]
@@ -71,6 +71,7 @@ docker-compose up -d --build  # 更新并重启
 - **邮件系统**：SMTP 配置与多账号池轮换（按最久未用挑号、失败自动冷却/隔离）、通知场景开关、批量群发（带实时进度条与预计时长）、每月定时发信、发信日志
 - **多域名**：绑定、SSL 申请与自动续期、Nginx 配置助手
 - **站点与内容**：站点名称 / Logo / 公告 / 自定义首页、教程分类与 Markdown 编辑
+- **安全**：登录 / 注册 / 验证码 / 支付回调 / 订阅重置等 **10 组接口限流**全部后台可调（每组独立开关 + 阈值，改完立即生效，关闭即完全放行）；人机验证支持 **ALTCHA**（PBKDF2 自建、零成本）/ Turnstile / Cap 三种；**管理员后台路径可自定义**（改完旧路径立即 404，扫描器扫不到后台）；验证码与找回密码邮件写审计（收件人掩码 + HMAC 指纹，可追溯但不存明文）
 - **系统工具**：异步任务日志（失败可重试）、数据库备份与差异合并、Google 二步验证、PHP 运行时安全基线检测
 
 ### 用户端
@@ -179,7 +180,7 @@ MIT License
 
 Enterprise cross-border network service platform — centralized management of nodes, users, plans, orders and payments.
 
-**Version: 3.6.0**
+**Version: 3.7.0**
 
 ## Screenshots
 
