@@ -32,17 +32,8 @@ const emit = defineEmits(['update:modelValue', 'error', 'verified'])
 
 const theme = useThemeStore()
 
-// ALTCHA 的默认界面是英文（I'm not a robot / Protected by ALTCHA），
-// 而且它是「点击才开始算」的复选框样式。两处都得治：
-//   文案 → strings 覆盖；自动开始 → auto=onload，且属性必须在插入 DOM 前就位（见模板）
-const altchaStrings = JSON.stringify({
-  label: '我不是机器人',
-  verifying: '验证中…',
-  verified: '验证通过',
-  error: '验证失败，请重试',
-  waitAlert: '请稍候…',
-  verifyingLink: '验证中',
-})
+// ALTCHA v3（PBKDF2）：界面文案由官方 i18n 文件提供（zh-cn），
+// 不再用旧的 strings 属性——v3 不认它。
 // Cap widget 自己会在 endpoint 后面拼 /challenge 和 /redeem，得补齐结尾斜杠
 const capEndpointFull = computed(() => {
   const e = props.capEndpoint
@@ -123,7 +114,7 @@ async function mountTurnstile() {
   })
 }
 
-/** ALTCHA：官方 Web Component，challenge 从本服务拉。 */
+/** ALTCHA v3：官方 Web Component（PBKDF2），challenge 从本服务拉。 */
 async function mountAltcha() {
   // 脚本随面板一起分发（public/vendor/altcha.js → 打进二进制），
   // 不从 CDN 拉：国内访问 jsdelivr 经常连不上，一挂整个验证就没了，
@@ -134,9 +125,12 @@ async function mountAltcha() {
     () => fail('altcha 脚本加载失败'),
     8000,
   )
+  // 中文文案：v3 用独立的 i18n 文件注册到 globalThis.$altcha.i18n，
+  // 模板上 language="zh-cn" 才会生效。加载失败不影响验证本身（退回英文）。
+  await loadScriptOnce('/vendor/altcha-zh-cn.js').catch(() => {})
   await nextTick()
   if (!widgetEl.value) return
-  // 属性（challengeurl / auto / strings）都写在模板上：
+  // 属性（challenge / auto / language）都写在模板上：
   // auto=onload 只在元素插入 DOM 的那一刻被读到，事后 setAttribute 不生效，
   // 结果就是永远停在「点击才开始」的待验证状态。
   widgetEl.value.addEventListener('statechange', (ev) => {
@@ -148,6 +142,19 @@ async function mountAltcha() {
       emit('update:modelValue', '')
       emit('error', { provider: 'altcha', reason: 'verify-error' })
     }
+  })
+}
+
+/** 普通脚本加载一次（用于 i18n 这类不注册自定义元素的文件）。 */
+function loadScriptOnce(src) {
+  if (document.querySelector(`script[src="${src}"]`)) return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    const s = document.createElement('script')
+    s.src = src
+    s.async = true
+    s.onload = () => resolve()
+    s.onerror = () => reject(new Error(`${src} 加载失败`))
+    document.head.appendChild(s)
   })
 }
 
@@ -320,11 +327,9 @@ defineExpose({ reset, activeProvider })
       v-if="activeProvider === 'altcha'"
       ref="widgetEl"
       class="ch-captcha-el"
-      challengeurl="/api/captcha/altcha-challenge"
+      challenge="/api/captcha/altcha-challenge"
       auto="onload"
-      hidefooter
-      hidelogo
-      :strings="altchaStrings"
+      language="zh-cn"
       :theme="theme.isDark ? 'dark' : 'light'"
     />
     <cap-widget

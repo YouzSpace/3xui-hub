@@ -11,7 +11,7 @@ package admin
 //   turnstile_site_key   公开 key，前端渲染 widget 用
 //   turnstile_secret     服务端校验用，加密存（和 smtp_password 同一套 Crypt）
 //   altcha_hmac_key      ALTCHA 验签密钥，加密存（泄露就等于能伪造通过）
-//   altcha_max_number    难度上限：浏览器从 0 试到它为止，平均试一半（越大越抗刷也越慢）
+//   altcha_cost          PBKDF2 迭代次数（越大越抗刷也越慢；SHA 系已移除，只剩 PBKDF2）
 //   altcha_ttl_minutes   challenge 有效期（分钟），过期 payload 直接作废
 //   cap_endpoint         Cap 服务 API 地址，形如 http://127.0.0.1:3000/cap
 //   cap_site_key         Cap widget 用的公开标识
@@ -33,7 +33,7 @@ var captchaConfigKeys = []string{
 	"turnstile_site_key",
 	"turnstile_secret",
 	"altcha_hmac_key",
-	"altcha_max_number",
+	"altcha_cost",
 	"altcha_ttl_minutes",
 	"cap_endpoint",
 	"cap_site_key",
@@ -98,7 +98,7 @@ func (d *CaptchaDomain) show(c *gin.Context) {
 	out := &jsObj{}
 	// 没设过的键回默认值，让管理员看到「当前实际生效」的数字，而不是空白
 	captchaDefaults := map[string]string{
-		"altcha_max_number": "1000000",
+		"altcha_cost":        "5000",
 		"altcha_ttl_minutes": "10",
 	}
 	for _, k := range captchaConfigKeys {
@@ -128,7 +128,7 @@ func (d *CaptchaDomain) save(c *gin.Context) {
 	v.field("turnstile_site_key", "nullable", "string", "max:255")
 	v.field("turnstile_secret", "nullable", "string", "max:255")
 	v.field("altcha_hmac_key", "nullable", "string", "max:255")
-	v.field("altcha_max_number", "nullable", "integer")
+	v.field("altcha_cost", "nullable", "integer")
 	v.field("altcha_ttl_minutes", "nullable", "integer")
 	v.field("cap_endpoint", "nullable", "string", "max:255")
 	v.field("cap_site_key", "nullable", "string", "max:255")
@@ -162,9 +162,9 @@ func (d *CaptchaDomain) save(c *gin.Context) {
 	kv := map[string]string{"captcha_provider": provider, "captcha_fallback": fallback}
 
 	// 难度和有效期的范围：太小等于没防护，太大会把正常用户挡在门外
-	if n, ok := intInput(data, "altcha_max_number"); ok && n != 0 {
-		if n < 10000 || n > 10000000 {
-			d.fail(c, "ALTCHA 难度需要在 10000 ~ 10000000 之间", 422)
+	if n, ok := intInput(data, "altcha_cost"); ok && n != 0 {
+		if n < 1000 || n > 100000 {
+			d.fail(c, "ALTCHA 的 cost（PBKDF2 迭代次数）需要在 1000 ~ 100000 之间", 422)
 			return
 		}
 	}

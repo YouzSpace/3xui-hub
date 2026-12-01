@@ -1,119 +1,227 @@
 package httpx
 
-// ALTCHA 校验的端到端测试：按 widget 的真实行为走一遍
-// 「服务端发 challenge → 前端口算 PoW → 提交 payload → 服务端验签」。
+// ALTCHA v2（PBKDF2）端到端测试：按 widget 的真实行为走一遍
+// 「服务端发 challenge → 前端口算 PoW → 提交 payload → 服务端校验」。
 
 import (
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
+	"strings"
 	"testing"
 	"time"
+
+	altcha "github.com/altcha-org/altcha-lib-go/v2"
 )
 
-// solveALTCHA 模拟 widget：拿到 challenge 后从 0 开始试，找出能对上 challenge 的 number。
-func solveALTCHA(t *testing.T, ch map[string]any) altchaPayload {
+// decodeChallenge 把 NewALTCHAChallenge 的 map 转回官方 Challenge 结构。
+func decodeChallenge(t *testing.T, ch map[string]any) altcha.Challenge {
 	t.Helper()
-	algorithm, _ := ch["algorithm"].(string)
-	salt, _ := ch["salt"].(string)
-	signature, _ := ch["signature"].(string)
-	want, _ := ch["challenge"].(string)
-	maxNumber := int64(0)
-	switch v := ch["maxNumber"].(type) {
-	case int:
-		maxNumber = int64(v)
-	case int64:
-		maxNumber = v
-	}
-
-	for n := int64(0); n <= maxNumber; n++ {
-		got, err := altchaHash(algorithm, salt+fmt.Sprint(n))
-		if err != nil {
-			t.Fatalf("算 hash 失败: %v", err)
-		}
-		if got == want {
-			return altchaPayload{
-				Algorithm: algorithm,
-				Challenge: want,
-				Number:    n,
-				Salt:      salt,
-				Signature: signature,
-			}
-		}
-	}
-	t.Fatalf("在 %d 次内没解出 challenge", maxNumber)
-	return altchaPayload{}
-}
-
-func encodePayload(t *testing.T, p altchaPayload) string {
-	t.Helper()
-	raw, err := json.Marshal(p)
+	raw, err := json.Marshal(ch)
 	if err != nil {
-		t.Fatalf("序列化失败: %v", err)
+		t.Fatalf("序列化 challenge 失败: %v", err)
 	}
-	return base64.StdEncoding.EncodeToString(raw)
+	var challenge altcha.Challenge
+	if err := json.Unmarshal(raw, &challenge); err != nil {
+		t.Fatalf("反序列化 challenge 失败: %v", err)
+	}
+	return challenge
 }
 
-func TestALTCHAChallengeSolveAndVerify(t *testing.T) {
-	const key = "test-hmac-key-please-change"
+// solvePayload 用官方求解器算出 widget 会提交的 base64(JSON{challenge, solution})。
+func solvePayload(t *testing.T, ch map[string]any) string {
+	t.Helper()
+	challenge := decodeChallenge(t, ch)
+	sol, err := altcha.SolveChallenge(altcha.SolveChallengeOptions{
+		Challenge: challenge,
+		DeriveKey: altcha.DeriveKeyPBKDF2(),
+		Timeout:   60 * time.Second,
+	})
+	if err != nil || sol == nil {
+		t.Fatalf("求解失败: err=%v sol=%v", err, sol)
+	}
+	payload, err := json.Marshal(altcha.Payload{Challenge: challenge, Solution: *sol})
+	if err != nil {
+		t.Fatalf("序列化 payload 失败: %v", err)
+	}
+	return base64.StdEncoding.EncodeToString(payload)
+}
 
-	ch, err := NewALTCHAChallenge(key, "abc123?expires=9999999999", 4242, "SHA-256")
+// TestALTCHARoundTrip：生成 → 求解 → 校验通过；同一 payload 第二次用是重放。
+func TestALTCHARoundTrip(t *testing.T) {
+	const key = "test-hmac-key-please-change"
+	ch, err := NewALTCHAChallenge(key, ALTCHADefaultCost, 10*time.Minute)
 	if err != nil {
 		t.Fatalf("生成 challenge 失败: %v", err)
 	}
-
-	// 服务端下发的 salt 必须已带 & 后缀（widget 直接拼 number）
-	if salt := ch["salt"].(string); salt != "abc123?expires=9999999999&" {
-		t.Fatalf("salt 格式不对: %q", salt)
+	// 结构必须是 v2 的嵌套形态（widget 直接吃它）
+	if _, ok := ch["parameters"]; !ok {
+		t.Fatalf("challenge 缺 parameters 字段: %v", ch)
+	}
+	if _, ok := ch["signature"]; !ok {
+		t.Fatalf("challenge 缺 signature 字段: %v", ch)
 	}
 
-	payload := solveALTCHA(t, ch)
-	verified, reason := VerifyALTCHA(encodePayload(t, payload), key)
-	if !verified {
-		t.Fatalf("正确的 payload 应该通过，实际被拒: %s", reason)
+	payload := solvePayload(t, ch)
+
+	ok, reason := VerifyALTCHA(payload, key)
+	if !ok {
+		t.Fatalf("首次校验应通过，实际 reason=%s", reason)
+	}
+
+	ok, reason = VerifyALTCHA(payload, key)
+	if ok {
+		t.Fatalf("重放应被拒，实际通过")
+	}
+	if reason != "altcha-replayed" {
+		t.Fatalf("重放 reason 应为 altcha-replayed，实际 %s", reason)
 	}
 }
 
+// TestALTCHAExpired：过期挑战校验失败。
+// 注意：官方库内部用 time.Now() 判过期（VerifySolutionOptions 没有时间字段），
+// 所以这里直接构造一个 expiresAt 已经过去的挑战，而不是注入时间。
+func TestALTCHAExpired(t *testing.T) {
+	const key = "test-hmac-key-please-change"
+	exp := time.Now().Add(-time.Minute)
+	ch, err := altcha.CreateChallenge(altcha.CreateChallengeOptions{
+		Algorithm:           ALTCHAAlgorithm,
+		Cost:                ALTCHADefaultCost,
+		DeriveKey:           altcha.DeriveKeyPBKDF2(),
+		HMACSignatureSecret: key,
+		KeyLength:           ALTCHAKeyLength,
+		ExpiresAt:           &exp,
+	})
+	if err != nil {
+		t.Fatalf("生成过期 challenge 失败: %v", err)
+	}
+	raw, err := json.Marshal(ch)
+	if err != nil {
+		t.Fatalf("序列化 challenge 失败: %v", err)
+	}
+	var chMap map[string]any
+	if err := json.Unmarshal(raw, &chMap); err != nil {
+		t.Fatalf("反序列化 challenge 失败: %v", err)
+	}
+	sol, err := altcha.SolveChallenge(altcha.SolveChallengeOptions{
+		Challenge: ch,
+		DeriveKey: altcha.DeriveKeyPBKDF2(),
+		Timeout:   60 * time.Second,
+	})
+	if err != nil || sol == nil {
+		t.Fatalf("求解失败: %v", err)
+	}
+	payloadRaw, err := json.Marshal(altcha.Payload{Challenge: ch, Solution: *sol})
+	if err != nil {
+		t.Fatalf("序列化 payload 失败: %v", err)
+	}
+	payload := base64.StdEncoding.EncodeToString(payloadRaw)
+
+	ok, reason := VerifyALTCHA(payload, key)
+	if ok {
+		t.Fatalf("过期挑战应被拒")
+	}
+	if reason != "altcha-expired" {
+		t.Fatalf("过期 reason 应为 altcha-expired，实际 %s", reason)
+	}
+	_ = chMap
+}
+
+// TestALTCHARejectsSHA：payload 里带 SHA 算法（旧版/伪造）一律拒绝。
+func TestALTCHARejectsSHA(t *testing.T) {
+	const key = "test-hmac-key-please-change"
+	legacy := map[string]any{
+		"challenge": map[string]any{
+			"parameters": map[string]any{
+				"algorithm": "SHA-256",
+				"nonce":     "abc",
+				"salt":      "salt",
+				"cost":      1,
+				"keyLength": 32,
+				"keyPrefix": "00",
+			},
+			"signature": "deadbeef",
+		},
+		"solution": map[string]any{"counter": 1, "derivedKey": "00"},
+	}
+	raw, _ := json.Marshal(legacy)
+	payload := base64.StdEncoding.EncodeToString(raw)
+
+	ok, reason := VerifyALTCHA(payload, key)
+	if ok {
+		t.Fatalf("SHA 算法 payload 应被拒")
+	}
+	if reason != "altcha-unsupported-algorithm" {
+		t.Fatalf("reason 应为 altcha-unsupported-algorithm，实际 %s", reason)
+	}
+}
+
+// TestALTCHARejectsTampering：签名 / counter / salt / key 被改都必须拒。
 func TestALTCHARejectsTampering(t *testing.T) {
 	const key = "test-hmac-key-please-change"
-
-	ch, err := NewALTCHAChallenge(key, "salt123", 777, "SHA-256")
+	ch, err := NewALTCHAChallenge(key, ALTCHADefaultCost, 10*time.Minute)
 	if err != nil {
 		t.Fatalf("生成 challenge 失败: %v", err)
 	}
-	good := solveALTCHA(t, ch)
+	challenge := decodeChallenge(t, ch)
+	sol, err := altcha.SolveChallenge(altcha.SolveChallengeOptions{
+		Challenge: challenge,
+		DeriveKey: altcha.DeriveKeyPBKDF2(),
+		Timeout:   60 * time.Second,
+	})
+	if err != nil || sol == nil {
+		t.Fatalf("求解失败: %v", err)
+	}
+
+	encode := func(p altcha.Payload) string {
+		raw, _ := json.Marshal(p)
+		return base64.StdEncoding.EncodeToString(raw)
+	}
 
 	cases := []struct {
 		name string
+		pay  altcha.Payload
 		key  string
-		pay  func() altchaPayload
 	}{
-		{"签名被改", key, func() altchaPayload { p := good; p.Signature = "deadbeef"; return p }},
-		{"number 被改", key, func() altchaPayload { p := good; p.Number++; return p }},
-		{"salt 被改", key, func() altchaPayload { p := good; p.Salt = "evil&"; return p }},
-		{"换了别的 key", "another-key", func() altchaPayload { return good }},
+		{"签名被改", altcha.Payload{Challenge: altcha.Challenge{
+			Parameters: challenge.Parameters, Signature: "deadbeef"}, Solution: *sol}, key},
+		{"counter 被改", altcha.Payload{Challenge: challenge, Solution: altcha.Solution{
+			Counter: sol.Counter + 1, DerivedKey: sol.DerivedKey}}, key},
+		{"salt 被改", altcha.Payload{Challenge: func() altcha.Challenge {
+			c := challenge
+			c.Parameters.Salt = "evil-salt"
+			return c
+		}(), Solution: *sol}, key},
+		{"换了别的 key", altcha.Payload{Challenge: challenge, Solution: *sol}, "another-key"},
 	}
-
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if ok, _ := VerifyALTCHA(encodePayload(t, tc.pay()), tc.key); ok {
+			if ok, _ := VerifyALTCHA(encode(tc.pay), tc.key); ok {
 				t.Fatal("篡改后的 payload 不该通过")
 			}
 		})
 	}
 }
 
+// TestALTCHAHandlesJunk：空 payload / 坏 base64 / 坏 JSON / 未配 key。
 func TestALTCHAHandlesJunk(t *testing.T) {
-	cases := map[string]string{
-		"空 payload":   "",
-		"不是 base64":  "!!!not-base64!!!",
-		"base64 非 JSON": base64.StdEncoding.EncodeToString([]byte("hello")),
-		"缺字段":         base64.StdEncoding.EncodeToString([]byte(`{"algorithm":"SHA-256"}`)),
+	cases := []struct {
+		name   string
+		body   string
+		reason string
+	}{
+		{"空 payload", "", "altcha-empty-payload"},
+		{"坏 base64", "!!!not-base64!!!", "altcha-bad-base64"},
+		{"坏 JSON", base64.StdEncoding.EncodeToString([]byte("hello")), "altcha-bad-json"},
+		{"缺字段", base64.StdEncoding.EncodeToString([]byte(`{"challenge":{"parameters":{},"signature":""},"solution":{}}`)), "altcha-incomplete-payload"},
 	}
-	for name, payload := range cases {
-		t.Run(name, func(t *testing.T) {
-			if ok, _ := VerifyALTCHA(payload, "k"); ok {
-				t.Fatal("垃圾输入不该通过")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ok, reason := VerifyALTCHA(tc.body, "k")
+			if ok {
+				t.Fatalf("%s 不该通过", tc.name)
+			}
+			if reason != tc.reason {
+				t.Fatalf("%s reason 应为 %s，实际 %s", tc.name, tc.reason, reason)
 			}
 		})
 	}
@@ -124,58 +232,43 @@ func TestALTCHAHandlesJunk(t *testing.T) {
 	}
 }
 
-func TestALTCHAUnsupportedAlgorithm(t *testing.T) {
-	payload := base64.StdEncoding.EncodeToString([]byte(
-		`{"algorithm":"MD5","challenge":"a","number":1,"salt":"b&","signature":"c"}`))
-	if ok, _ := VerifyALTCHA(payload, "k"); ok {
-		t.Fatal("不支持的算法不该通过")
-	}
-}
-
-func TestALTCHARejectsReplay(t *testing.T) {
-	const key = "replay-test-key"
-	now := time.Unix(1790000000, 0)
-
-	ch, err := NewALTCHAChallenge(key, "replaysalt?expires=1790000600", 321, "SHA-256")
+// TestALTCHAChallengeUsesPBKDF2：生成的 challenge 算法必须是 PBKDF2/SHA-256、cost 正确。
+func TestALTCHAChallengeUsesPBKDF2(t *testing.T) {
+	ch, err := NewALTCHAChallenge("key", 5000, 5*time.Minute)
 	if err != nil {
 		t.Fatalf("生成 challenge 失败: %v", err)
 	}
-	payload := encodePayload(t, solveALTCHA(t, ch))
-
-	// 第一次：通过
-	if ok, reason := verifyALTCHAAt(payload, key, now); !ok {
-		t.Fatalf("首次提交应该通过，实际被拒: %s", reason)
+	params, ok := ch["parameters"].(map[string]any)
+	if !ok {
+		t.Fatalf("parameters 不是对象: %v", ch["parameters"])
 	}
-	// 第二次：同一个 payload 必须被拒（否则算一次就能刷一万个注册）
-	ok, reason := verifyALTCHAAt(payload, key, now)
-	if ok {
-		t.Fatal("重放同一个 payload 不该通过")
+	algo, _ := params["algorithm"].(string)
+	if !strings.EqualFold(algo, ALTCHAAlgorithm) {
+		t.Fatalf("算法应为 %s，实际 %s", ALTCHAAlgorithm, algo)
 	}
-	if reason != "altcha-replayed" {
-		t.Fatalf("拒绝原因应该是 altcha-replayed，实际 %q", reason)
+	cost, _ := params["cost"].(float64)
+	if int(cost) != 5000 {
+		t.Fatalf("cost 应为 5000，实际 %v", params["cost"])
 	}
 }
 
-func TestALTCHARejectsExpired(t *testing.T) {
-	const key = "expire-test-key"
-	issued := time.Unix(1790000000, 0)
-
-	ch, err := NewALTCHAChallenge(key, "expsalt?expires=1790000600", 99, "SHA-256")
-	if err != nil {
-		t.Fatalf("生成 challenge 失败: %v", err)
+// TestNormalizeALTCHACost：越界/非法值回默认。
+func TestNormalizeALTCHACost(t *testing.T) {
+	cases := []struct {
+		in, want int
+	}{
+		{0, ALTCHADefaultCost},
+		{-1, ALTCHADefaultCost},
+		{100, ALTCHADefaultCost},
+		{999999, ALTCHADefaultCost},
+		{5000, 5000},
+		{10000, 10000},
+		{ALTCHAMinCost, ALTCHAMinCost},
+		{ALTCHAMaxCost, ALTCHAMaxCost},
 	}
-	payload := encodePayload(t, solveALTCHA(t, ch))
-
-	// 到期前：通过
-	if ok, reason := verifyALTCHAAt(payload, key, issued); !ok {
-		t.Fatalf("未过期时应该通过，实际被拒: %s", reason)
-	}
-	// 到期后：拒绝
-	ok, reason := verifyALTCHAAt(payload, key, time.Unix(1790000601, 0))
-	if ok {
-		t.Fatal("过期 payload 不该通过")
-	}
-	if reason != "altcha-expired" {
-		t.Fatalf("拒绝原因应该是 altcha-expired，实际 %q", reason)
+	for _, tc := range cases {
+		if got := NormalizeALTCHACost(tc.in); got != tc.want {
+			t.Fatalf("NormalizeALTCHACost(%d) = %d，期望 %d", tc.in, got, tc.want)
+		}
 	}
 }
