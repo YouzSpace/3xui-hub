@@ -21,6 +21,7 @@ import { useAdminStore } from '@/stores/admin'
 import { useSiteConfigStore } from '@/stores/siteConfig'
 import { adminApi } from '@/api/admin'
 import { applyPanelColors, clearPanelColors } from '@/utils/panelColors'
+import { adminUrl } from '@/utils/adminPath'
 import { useNavPill } from '@/composables/useNavPill'
 
 provide('toast', useToast())
@@ -50,8 +51,9 @@ const SIDEBAR_AUTO_COLLAPSE_WIDTH = 1280
 //   上游货源 = 进货渠道（机场订阅、Webshare 代理）
 //   站点运营 = 用户能看到的页面与文案
 //   系统设置 = 基建、安全、审计
+// 后台路径可配（安全改造 · 任务 C）：菜单 to 全部走 adminUrl() 派生，换前缀后自动跟随。
 const navItems = [
-  { to: '/admin', name: 'admin-dashboard', label: '仪表盘', icon: 'dashboard' },
+  { to: adminUrl(''), name: 'admin-dashboard', label: '仪表盘', icon: 'dashboard' },
 ]
 
 const groups = [
@@ -60,9 +62,9 @@ const groups = [
     label: '线路',
     icon: 'server',
     items: [
-      { to: '/admin/nodes', name: 'admin-nodes', label: '服务器', icon: 'server' },
-      { to: '/admin/inbounds', name: 'admin-inbounds', label: '节点', icon: 'activity' },
-      { to: '/admin/regions', name: 'admin-regions', label: '地区', icon: 'globe' },
+      { to: adminUrl('/nodes'), name: 'admin-nodes', label: '服务器', icon: 'server' },
+      { to: adminUrl('/inbounds'), name: 'admin-inbounds', label: '节点', icon: 'activity' },
+      { to: adminUrl('/regions'), name: 'admin-regions', label: '地区', icon: 'globe' },
     ],
   },
   {
@@ -70,9 +72,9 @@ const groups = [
     label: '分发',
     icon: 'users',
     items: [
-      { to: '/admin/users', name: 'admin-users', label: '用户', icon: 'users' },
-      { to: '/admin/subscription', name: 'admin-subscription', label: '订阅', icon: 'package' },
-      { to: '/admin/api', name: 'admin-api', label: 'API', icon: 'key' },
+      { to: adminUrl('/users'), name: 'admin-users', label: '用户', icon: 'users' },
+      { to: adminUrl('/subscription'), name: 'admin-subscription', label: '订阅', icon: 'package' },
+      { to: adminUrl('/api'), name: 'admin-api', label: 'API', icon: 'key' },
     ],
   },
   {
@@ -80,9 +82,9 @@ const groups = [
     label: '系统',
     icon: 'settings',
     items: [
-      { to: '/admin/site', name: 'admin-site', label: '站点', icon: 'edit' },
-      { to: '/admin/xray', name: 'admin-xray', label: 'Xray', icon: 'activity' },
-      { to: '/admin/system', name: 'admin-system', label: '设置', icon: 'settings' },
+      { to: adminUrl('/site'), name: 'admin-site', label: '站点', icon: 'edit' },
+      { to: adminUrl('/xray'), name: 'admin-xray', label: 'Xray', icon: 'activity' },
+      { to: adminUrl('/system'), name: 'admin-system', label: '设置', icon: 'settings' },
     ],
   },
 ]
