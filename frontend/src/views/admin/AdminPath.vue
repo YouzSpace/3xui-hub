@@ -17,12 +17,14 @@ import { useToast } from '@/components/ui/Toast.vue'
 
 const toast = useToast()
 
-// 保留字（后端同口径）：这些会被站点其它路由占用，不能拿来当后台前缀
+// 保留字（后端同口径）：这些会被站点其它路由占用，不能拿来当后台前缀。
+// 注意：admin 不在里面 —— 它是出厂默认值，必须允许「改回 admin 恢复原状」。
 const RESERVED = new Set([
-  'api', 'admin', 'login', 'register', 'dashboard', 'forgot-password',
-  'node-api', 'ws', 'assets', 'vendor', 'images', 'tutorials', 'static',
+  'api', 'login', 'register', 'dashboard', 'forgot-password',
+  'node-api', 'ws', 'assets', 'vendor', 'images', 'tutorials', 'static', 'admin-api',
 ])
-const PATH_RE = /^[a-z0-9-]{2,32}$/i
+// 与后端 ValidateAdminPath 的 adminPathPattern 一致：小写字母/数字开头，只含小写字母数字连字符
+const PATH_RE = /^[a-z0-9][a-z0-9-]{1,31}$/
 
 const path = ref('admin')
 const loading = ref(false)
