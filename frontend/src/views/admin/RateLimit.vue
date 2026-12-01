@@ -118,8 +118,8 @@ const GROUPS = [
     enableKey: 'rate_global_enabled',
     tip: '所有 /api/* 请求合计的令牌桶：每 IP 每秒放行这么多，突发不超过桶容量；IP 表有上限防止内存膨胀。',
     params: [
-      { key: 'rate_global_rps', label: '每秒', unit: '次', def: '5' },
-      { key: 'rate_global_burst', label: '突发', unit: '次', def: '20' },
+      { key: 'rate_global_rps', label: '每秒', unit: '次', def: '20' },
+      { key: 'rate_global_burst', label: '突发', unit: '次', def: '60' },
       { key: 'rate_global_max_ips', label: 'IP 表上限', unit: '个', def: '20000' },
     ],
   },
