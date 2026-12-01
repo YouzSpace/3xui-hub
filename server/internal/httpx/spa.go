@@ -19,17 +19,18 @@ import (
 // frontendRouteRoots 是前端路由允许出现的第一段（区分大小写，与 Vue Router 默认一致）。
 //
 //   - 用户端：/、/login、/register、/forgot-password、/dashboard/*
-//   - 管理端：/admin、/admin/login 以及 /admin/* 下的全部子页
 //
-// "dashboard" 与 "admin" 放在这里意味着「两段以下任意子路径都算前端路由」——
-// 换取的是前端加了新页面不需要同步改后端；代价是 /admin/xxx.txt 这类路径只有在
+// 管理端**不在**这张静态表里：它的第一段是可配置的（见 admin_path.go），由
+// IsFrontendPath 现读 GetAdminPath() 动态判定。因此默认 admin 之外的旧前缀
+// （以及以后改名前的旧值）不命中白名单 → /admin/* 走真实 404。
+// "dashboard" 放在这里意味着「两段以下任意子路径都算前端路由」——
+// 换取的是前端加了新页面不需要同步改后端；代价是 /dashboard/xxx.txt 这类路径只有在
 // 带扩展名时才会被下面的 IsStaticAssetPath 拦下。
 var frontendRouteRoots = map[string]bool{
 	"login":           true,
 	"register":        true,
 	"forgot-password": true,
 	"dashboard":       true,
-	"admin":           true,
 }
 
 // IsFrontendPath 报告 p 是否是应当回 index.html 的前端路由。
@@ -39,7 +40,7 @@ var frontendRouteRoots = map[string]bool{
 //  2. "/" 是首页，直接放行。
 //  3. 形如静态文件/隐藏路径的一律不是前端路由（见 IsStaticAssetPath）—— 前端路由
 //     不含点号，带点号的是浏览器/扫描器在要一个文件，不存在就该 404，不该回 HTML。
-//  4. 第一段必须命中 frontendRouteRoots。
+//  4. 第一段命中 frontendRouteRoots，或等于当前管理端路径（GetAdminPath，动态）。
 //
 // 大小写：Vue Router 默认（未设 sensitive:false）按**大小写敏感**匹配，所以这里也不转
 // 小写 —— 否则 /Admin/Users 会拿到 index.html、前端再跳登录页或 404，等于用 200 掩盖了
@@ -57,6 +58,10 @@ func IsFrontendPath(p string) bool {
 	}
 	if IsStaticAssetPath(clean) {
 		return false
+	}
+	// 管理端第一段是运行时可配的：现读当前值，旧前缀自然不在名单里 → 真实 404。
+	if segs[0] == GetAdminPath() {
+		return true
 	}
 	return frontendRouteRoots[segs[0]]
 }

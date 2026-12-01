@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { adminApiBase } from '@/utils/adminPath'
 
 /**
  * ControlHub axios instance.
@@ -20,8 +21,22 @@ const client = axios.create({
   },
 })
 
+// 管理端接口前缀重写（安全改造 · 任务 C）。
+// 后台接口在 api/admin.js 与各组件里写了 220+ 处 /admin-api/xxx，后台路径改成
+// /mypanel 后这些都失效。不逐个改：请求拦截器统一把 /admin-api 前缀换成当前
+// 后台路径派生的前缀（默认 admin 时是恒等替换，行为与改造前完全一致）。
+const API_PREFIX = '/admin-api'
+
+// 只匹配「整段」前缀：/admin-api 或 /admin-api/xxx，不放行 /admin-api-v2 这类近似路径
+// （否则会被误改写成 /mypanel-api-v2）。用结尾判据而不是裸 startsWith。
+const isAdminAPIPath = (url) =>
+  url === API_PREFIX || url.startsWith(API_PREFIX + '/')
+
 client.interceptors.request.use(
   (config) => {
+    if (typeof config.url === 'string' && isAdminAPIPath(config.url)) {
+      config.url = adminApiBase() + config.url.slice(API_PREFIX.length)
+    }
     const token = localStorage.getItem('access_token')
     if (token) {
       config.headers.Authorization = `Bearer ${token}`

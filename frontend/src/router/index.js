@@ -1,8 +1,21 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useAdminStore } from '@/stores/admin'
+import { adminUrl } from '@/utils/adminPath'
 
-const routes = [
+/**
+ * 构造路由表。
+ *
+ * 管理端路径可配（安全改造 · 任务 C）：/admin/login、/admin 以及各 redirect 的绝对路径
+ * 全部由 adminUrl() 派生（读 window.__ADMIN_PATH__）。children 是相对路径，自动跟随父级。
+ * 这里只在「构造时」读一次路径 —— 后端保存新路径后前端整页跳转，路由表按新 index.html
+ * 注入的值重建。不给管理端段加 alias：父子嵌套 + 动态前缀 + redirect 组合下 alias 的解析
+ * 在刷新/深链时容易错位，直接把 path 变量化最稳。
+ *
+ * @param {(sub?: string) => string} adminUrlFn 后台路径拼接函数（默认 adminUrl；单测可注入固定前缀）
+ */
+export function buildRoutes(adminUrlFn = adminUrl) {
+  return [
   // ===== 用户端 =====
   {
     path: '/',
@@ -87,19 +100,19 @@ const routes = [
 
   // ===== Admin =====
   {
-    path: '/admin/login',
+    path: adminUrlFn('/login'),
     name: 'admin-login',
     component: () => import('@/views/admin/Login.vue'),
     meta: { guest: true },
   },
   {
-    path: '/admin',
+    path: adminUrlFn(''),
     component: () => import('@/layouts/AdminLayout.vue'),
     meta: { requiresAdmin: true },
     children: [
       { path: '', name: 'admin-dashboard', component: () => import('@/views/admin/Dashboard.vue') },
       // 独立监控页已并入仪表盘：旧路径重定向
-      { path: 'monitor', redirect: '/admin' },
+      { path: 'monitor', redirect: adminUrlFn('') },
 
       // ── 三个独立页（信息密度已经够，不再套 tab）──
       // 服务器：物理机/面板机
@@ -109,61 +122,64 @@ const routes = [
 
       // ── 地区（分组调度 / 迁移历史 / 流量倍率）──
       { path: 'regions', name: 'admin-regions', component: () => import('@/views/admin/RegionsHub.vue') },
-      { path: 'migrations', redirect: { path: '/admin/regions', query: { section: 'migrations' } } },
-      { path: 'nodes/multiplier', redirect: { path: '/admin/regions', query: { section: 'multiplier' } } },
+      { path: 'migrations', redirect: { path: adminUrlFn('/regions'), query: { section: 'migrations' } } },
+      { path: 'nodes/multiplier', redirect: { path: adminUrlFn('/regions'), query: { section: 'multiplier' } } },
 
       // ── 用户（用户 / 余额 / 邀请 / 码管理）──
       { path: 'users', name: 'admin-users', component: () => import('@/views/admin/UsersHub.vue') },
-      { path: 'balance', redirect: { path: '/admin/users', query: { section: 'balance' } } },
-      { path: 'invite-settings', redirect: { path: '/admin/users', query: { section: 'invite' } } },
-      { path: 'codes', redirect: { path: '/admin/users', query: { section: 'codes' } } },
-      { path: 'discount-codes', redirect: { path: '/admin/users', query: { section: 'codes' } } },
-      { path: 'giftcards', redirect: { path: '/admin/users', query: { section: 'codes' } } },
+      { path: 'balance', redirect: { path: adminUrlFn('/users'), query: { section: 'balance' } } },
+      { path: 'invite-settings', redirect: { path: adminUrlFn('/users'), query: { section: 'invite' } } },
+      { path: 'codes', redirect: { path: adminUrlFn('/users'), query: { section: 'codes' } } },
+      { path: 'discount-codes', redirect: { path: adminUrlFn('/users'), query: { section: 'codes' } } },
+      { path: 'giftcards', redirect: { path: adminUrlFn('/users'), query: { section: 'codes' } } },
 
       // ── 订阅（套餐 / 订单 / 第三方机场 / 订阅配置）──
       { path: 'subscription', name: 'admin-subscription', component: () => import('@/views/admin/SubscriptionHub.vue') },
       // 对外 API：平台 → 对接方/订单/文档（两层 tab 都在页面内）
       { path: 'api', name: 'admin-api', component: () => import('@/views/admin/ApiHub.vue') },
-      { path: 'plans', redirect: { path: '/admin/subscription', query: { section: 'plans' } } },
-      { path: 'orders', redirect: { path: '/admin/subscription', query: { section: 'orders' } } },
-      { path: 'upstream/third-party', redirect: { path: '/admin/subscription', query: { section: 'third-party' } } },
-      { path: 'subscription-settings', redirect: { path: '/admin/subscription', query: { section: 'settings' } } },
+      { path: 'plans', redirect: { path: adminUrlFn('/subscription'), query: { section: 'plans' } } },
+      { path: 'orders', redirect: { path: adminUrlFn('/subscription'), query: { section: 'orders' } } },
+      { path: 'upstream/third-party', redirect: { path: adminUrlFn('/subscription'), query: { section: 'third-party' } } },
+      { path: 'subscription-settings', redirect: { path: adminUrlFn('/subscription'), query: { section: 'settings' } } },
 
       // ── 站点（网站信息 / 主页与配色 / 公告 / 教程）──
       { path: 'site', name: 'admin-site', component: () => import('@/views/admin/SiteHub.vue') },
-      { path: 'site-settings', redirect: { path: '/admin/site', query: { section: 'info' } } },
-      { path: 'appearance', redirect: { path: '/admin/site', query: { section: 'appearance' } } },
+      { path: 'site-settings', redirect: { path: adminUrlFn('/site'), query: { section: 'info' } } },
+      { path: 'appearance', redirect: { path: adminUrlFn('/site'), query: { section: 'appearance' } } },
       // 外观页自己的两个子 tab（?tab=home / colors）继续有效
-      { path: 'home-custom', redirect: { path: '/admin/site', query: { section: 'appearance', tab: 'home' } } },
-      { path: 'panel-colors', redirect: { path: '/admin/site', query: { section: 'appearance', tab: 'colors' } } },
-      { path: 'announcement', redirect: { path: '/admin/site', query: { section: 'announcement' } } },
-      { path: 'tutorials', redirect: { path: '/admin/site', query: { section: 'tutorials' } } },
+      { path: 'home-custom', redirect: { path: adminUrlFn('/site'), query: { section: 'appearance', tab: 'home' } } },
+      { path: 'panel-colors', redirect: { path: adminUrlFn('/site'), query: { section: 'appearance', tab: 'colors' } } },
+      { path: 'announcement', redirect: { path: adminUrlFn('/site'), query: { section: 'announcement' } } },
+      { path: 'tutorials', redirect: { path: adminUrlFn('/site'), query: { section: 'tutorials' } } },
 
       // ── Xray（高级配置 / Geo / 证书）──
       { path: 'xray', name: 'admin-xray', component: () => import('@/views/admin/XrayHub.vue') },
-      { path: 'nodes/xray', redirect: { path: '/admin/xray', query: { section: 'advanced' } } },
+      { path: 'nodes/xray', redirect: { path: adminUrlFn('/xray'), query: { section: 'advanced' } } },
       // 高级配置自己的五个子 tab（?tab=inbounds / outbounds / routing / warp / templates）
-      { path: 'nodes/xray-inbounds', redirect: { path: '/admin/xray', query: { section: 'advanced', tab: 'inbounds' } } },
-      { path: 'nodes/xray-outbounds', redirect: { path: '/admin/xray', query: { section: 'advanced', tab: 'outbounds' } } },
-      { path: 'nodes/xray-routing', redirect: { path: '/admin/xray', query: { section: 'advanced', tab: 'routing' } } },
-      { path: 'nodes/xray-warp', redirect: { path: '/admin/xray', query: { section: 'advanced', tab: 'warp' } } },
-      { path: 'geodata', redirect: { path: '/admin/xray', query: { section: 'geodata' } } },
-      { path: 'certificates', redirect: { path: '/admin/xray', query: { section: 'certificates' } } },
+      { path: 'nodes/xray-inbounds', redirect: { path: adminUrlFn('/xray'), query: { section: 'advanced', tab: 'inbounds' } } },
+      { path: 'nodes/xray-outbounds', redirect: { path: adminUrlFn('/xray'), query: { section: 'advanced', tab: 'outbounds' } } },
+      { path: 'nodes/xray-routing', redirect: { path: adminUrlFn('/xray'), query: { section: 'advanced', tab: 'routing' } } },
+      { path: 'nodes/xray-warp', redirect: { path: adminUrlFn('/xray'), query: { section: 'advanced', tab: 'warp' } } },
+      { path: 'geodata', redirect: { path: adminUrlFn('/xray'), query: { section: 'geodata' } } },
+      { path: 'certificates', redirect: { path: adminUrlFn('/xray'), query: { section: 'certificates' } } },
 
       // ── 设置（监控 / 审计 / 管理员 / 域名 / 支付 / App / 邮箱 / TG / 备份）──
       { path: 'system', name: 'admin-system', component: () => import('@/views/admin/SettingsHub.vue') },
-      { path: 'system-status', redirect: { path: '/admin/system', query: { section: 'monitor' } } },
-      { path: 'audit-logs', redirect: { path: '/admin/system', query: { section: 'audit' } } },
-      { path: 'settings', redirect: { path: '/admin/system', query: { section: 'admin' } } },
-      { path: 'domains', redirect: { path: '/admin/system', query: { section: 'domains' } } },
-      { path: 'payments', redirect: { path: '/admin/system', query: { section: 'payments' } } },
-      { path: 'app-version', redirect: { path: '/admin/system', query: { section: 'app' } } },
-      { path: 'email', redirect: { path: '/admin/system', query: { section: 'email' } } },
-      { path: 'telegram', redirect: { path: '/admin/system', query: { section: 'telegram' } } },
-      { path: 'backup', redirect: { path: '/admin/system', query: { section: 'backup' } } },
+      { path: 'system-status', redirect: { path: adminUrlFn('/system'), query: { section: 'monitor' } } },
+      { path: 'audit-logs', redirect: { path: adminUrlFn('/system'), query: { section: 'audit' } } },
+      { path: 'settings', redirect: { path: adminUrlFn('/system'), query: { section: 'admin' } } },
+      { path: 'domains', redirect: { path: adminUrlFn('/system'), query: { section: 'domains' } } },
+      { path: 'payments', redirect: { path: adminUrlFn('/system'), query: { section: 'payments' } } },
+      { path: 'app-version', redirect: { path: adminUrlFn('/system'), query: { section: 'app' } } },
+      { path: 'email', redirect: { path: adminUrlFn('/system'), query: { section: 'email' } } },
+      { path: 'telegram', redirect: { path: adminUrlFn('/system'), query: { section: 'telegram' } } },
+      { path: 'backup', redirect: { path: adminUrlFn('/system'), query: { section: 'backup' } } },
     ],
   },
-]
+  ]
+}
+
+const routes = buildRoutes()
 
 const router = createRouter({
   history: createWebHistory(),

@@ -11,6 +11,8 @@ package httpx
 // index.html / 真实 404 / API JSON 都能带上头，不需要每个分支各写一遍。
 
 import (
+	"net/http"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -71,15 +73,24 @@ const CSPReportOnly = "default-src 'self'; " +
 // WebSocket 升级前的 101 响应）都会带上。
 func SecurityHeaders() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		h := c.Writer.Header()
-		// 只在写响应前设置一次；用 Set 而非 Add，避免上游中间件/代理重复追加出多值头。
-		h.Set(headerHSTS, valueHSTS)
-		h.Set(headerFrameOption, valueFrameOption)
-		h.Set(headerContentType, valueContentType)
-		h.Set(headerReferrer, valueReferrer)
-		h.Set(headerCSPReportOnly, CSPReportOnly)
+		SetSecurityHeaders(c.Writer.Header())
 		c.Next()
 	}
+}
+
+// SetSecurityHeaders 把与 SecurityHeaders 中间件一致的四个强制头 + Report-Only CSP
+// 写进一个 http.Header。
+//
+// 抽出来的原因：管理端 API 前缀可配，旧前缀的 404 由 gin 之前的 http 层直接回包
+// （见 AdminPathHTTPMiddleware），那里拿不到 gin 的中间件链，但响应同样必须带上这些头。
+// 中间件与裸 http 处理器共用这一份定义，避免两处漂移。
+func SetSecurityHeaders(h http.Header) {
+	// 用 Set 而非 Add，避免上游中间件/代理重复追加出多值头。
+	h.Set(headerHSTS, valueHSTS)
+	h.Set(headerFrameOption, valueFrameOption)
+	h.Set(headerContentType, valueContentType)
+	h.Set(headerReferrer, valueReferrer)
+	h.Set(headerCSPReportOnly, CSPReportOnly)
 }
 
 // FixedHeaders 是上面中间件写入的头（导出给单测/验收脚本断言用）。
