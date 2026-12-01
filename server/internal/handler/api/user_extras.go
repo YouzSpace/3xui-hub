@@ -110,6 +110,20 @@ func (e *UserExtras) handleSyncTraffic(c *gin.Context) {
 		return
 	}
 
+	// 支付操作组限流（安全改造 2026-12）：按用户 id / IP 每分 rate_payment_ops_per_minute。
+	// 与 payment.go 的 status/retry/create-reset 共用同一套计数。
+	ctx := c.Request.Context()
+	limits := e.handler.loadRateLimits(ctx)
+	if blocked, err := e.handler.paymentOpsBlocked(ctx, c, limits); err != nil {
+		e.handler.logger.Printf("sync-traffic 限流查询失败: %v", err)
+	} else if blocked {
+		failStatus(c, rateTooOftenMsg, 429, http.StatusTooManyRequests)
+		return
+	}
+	if err := e.handler.recordPaymentOps(ctx, c, limits); err != nil {
+		e.handler.logger.Printf("sync-traffic 记数失败: %v", err)
+	}
+
 	u := currentUser(c)
 
 	nodeIDs, err := e.enabledNodeIDs(c.Request.Context())
@@ -516,5 +530,3 @@ func (e *UserExtras) handleDiscountCheck(c *gin.Context) {
 		"message", "优惠码可用",
 	))
 }
-
-
