@@ -456,4 +456,13 @@ export const adminApi = {
   getGeodata: () => client.get('/admin-api/geodata'),
   updateGeodata: () => client.post('/admin-api/geodata/update', {}, { timeout: 600000 }),
   dispatchGeodata: () => client.post('/admin-api/geodata/dispatch'),
+
+  // 安全 · 限流规则与管理员路径（契约见 prompts/security-contract-20261201.md）
+  // 路径故意写 /admin-api/...：client.js 的拦截器会按当前自定义前缀重写；
+  // getRateLimits → {key: value}（字符串，含全部 rate_* 键）；saveRateLimits 提交同形对象。
+  getRateLimits: () => client.get('/admin-api/rate-limits'),
+  saveRateLimits: (data) => client.put('/admin-api/rate-limits', data),
+  // 管理员路径：GET → {path}；PUT {path} → {path}
+  getAdminPath: () => client.get('/admin-api/admin-path'),
+  saveAdminPath: (path) => client.put('/admin-api/admin-path', { path }),
 }
