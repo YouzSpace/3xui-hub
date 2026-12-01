@@ -43,6 +43,8 @@ func (d *MailDomain) Register(r gin.IRouter) {
 	r.GET("/email/schedule-mail", d.mailScheduleConfig)
 	r.PUT("/email/schedule-mail", d.mailSaveScheduleConfig)
 	r.GET("/email/logs", d.mailLogs)
+	// 发码审计（任务 D）：用户端验证码 / 找回密码邮件记录，供「操作审计」页按类型查看。
+	r.GET("/mail-logs", d.mailCodeLogs)
 	// 批量发信进度（goroutine 队列不落库，进度由队列水位+mail_logs 聚合得出）
 	r.GET("/email/batch-progress", d.mailBatchProgress)
 	// 多 SMTP 账号池（列表/新增/修改/删除/状态切换）
@@ -1154,6 +1156,81 @@ func (d *MailDomain) mailLogs(c *gin.Context) {
 			"per_page", 50,
 		),
 	)))
+}
+
+// mailCodeLogs 处理 GET /admin-api/mail-logs?type=code&page=&per_page=（任务 D）。
+//
+// 只支持 type 过滤 + 分页，别的参数一律忽略。返回字段最小集：
+// id, type, status, to_email(掩码), scene, error, ip, created_at。
+// to_email_hash / to_user_id / batch_id / subject 不对外输出（hash 仅内部审计用）。
+func (d *MailDomain) mailCodeLogs(c *gin.Context) {
+	typ := ""
+	if s := queryString(c, "type"); s != nil {
+		typ = strings.TrimSpace(*s)
+	}
+	page := int64(1)
+	if s := queryString(c, "page"); s != nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(*s)); err == nil && n >= 1 {
+			page = int64(n)
+		}
+	}
+	// per_page 限 10–100，默认 50（与审计页一致；不引入筛选面板）。
+	perPage := int64(50)
+	if s := queryString(c, "per_page"); s != nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(*s)); err == nil {
+			perPage = int64(n)
+		}
+	}
+	if perPage < 10 {
+		perPage = 10
+	}
+	if perPage > 100 {
+		perPage = 100
+	}
+
+	rows, total, err := d.store.MailLogByType(ctxOf(c), typ, page, perPage)
+	if err != nil {
+		d.failServer(c, "查询发码审计", err)
+		return
+	}
+
+	items := make(jsArr, 0, len(rows))
+	for i := range rows {
+		items = append(items, presentMailCodeLog(&rows[i]))
+	}
+	// 页码越界夹回最后一页（与审计页 successPage 同口径）。
+	lastPage := (total + perPage - 1) / perPage
+	if lastPage < 1 {
+		lastPage = 1
+	}
+	if page > lastPage {
+		page = lastPage
+	}
+	writeJSON(c, phpEncode(jo(
+		"code", 0,
+		"msg", "ok",
+		"data", items,
+		"pagination", jo(
+			"current_page", page,
+			"last_page", lastPage,
+			"total", total,
+			"per_page", perPage,
+		),
+	)))
+}
+
+// presentMailCodeLog 是发码审计一行的对外映射（最小字段集）。
+func presentMailCodeLog(l *MailLogRow) *jsObj {
+	return jo(
+		"id", l.ID,
+		"type", l.Type,
+		"status", l.Status,
+		"to_email", nullableStr(l.ToEmail),
+		"scene", nullableStr(l.Scene),
+		"error", nullableStr(l.Error),
+		"ip", nullableStr(l.IP),
+		"created_at", nullableISO(l.CreatedAt),
+	)
 }
 
 // presentMailLog 对齐 EmailController::mailLogs 的 map。

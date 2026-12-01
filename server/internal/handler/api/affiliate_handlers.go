@@ -37,7 +37,7 @@ func (e *UserExtras) handleAffiliate(c *gin.Context) {
 	for _, it := range sum.Invitees {
 		invitees = append(invitees, jo(
 			"user_id", it.UserID,
-			"email", maskEmail(it.Email),
+			"email", maskInviteeEmail(it.Email),
 			"rebate", it.Rebate,
 			"invited_at", nullableISOTime(it.InvitedAt),
 		))
@@ -50,10 +50,13 @@ func (e *UserExtras) handleAffiliate(c *gin.Context) {
 	))
 }
 
-// maskEmail 给被邀请人的邮箱打码：local 前 2 个字符 + *** + @domain。
+// maskInviteeEmail 给被邀请人的邮箱打码：local 前 2 个字符 + *** + @domain。
 //
 //	zhangsan@qq.com → zh***@qq.com；a@qq.com → a***@qq.com；无 @ 时按同样规则截断。
-func maskEmail(v sql.NullString) any {
+//
+// 与邮件审计的 maskEmail 分开：这里保留前两位（用户端展示他人邮箱的口径），
+// 审计只保留首字符（见 mailaudit.go）。
+func maskInviteeEmail(v sql.NullString) any {
 	if !v.Valid {
 		return nil
 	}
