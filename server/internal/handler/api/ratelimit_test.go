@@ -187,23 +187,28 @@ func TestCaptchaChallengeRateLimit(t *testing.T) {
 //
 // 超限必须返回纯文本 FAIL + HTTP 200，而不是 429（网关语义）。
 
-func newNotifyFixture(t *testing.T, cfg map[string]string) *PaymentHandlers {
+func newNotifyFixture(t *testing.T, cfg map[string]string) (*PaymentHandlers, *notifyFailStore) {
 	t.Helper()
 	f := newRLFixture(t, cfg)
 	cfgReader := fakeSiteConfigReader(cfg)
-	svc := NewPaymentService(&notifyFailStore{}, PaymentServiceOptions{SiteConfigs: cfgReader}, nil)
-	return &PaymentHandlers{svc: svc, store: &notifyFailStore{}, cfg: f.h, logger: log.New(io.Discard, "", 0)}
+	store := &notifyFailStore{}
+	svc := NewPaymentService(store, PaymentServiceOptions{SiteConfigs: cfgReader}, nil)
+	return &PaymentHandlers{svc: svc, store: store, cfg: f.h, logger: log.New(io.Discard, "", 0)}, store
 }
 
 // notifyFailStore 让 HandleNotify 走到「订单不存在 → FAIL」，不碰其它依赖。
 type notifyFailStore struct {
 	PaymentStore
+	lookups int // OrderByNo 被调用次数：区分「限流拒绝」与「订单不存在」
 }
 
-func (s *notifyFailStore) OrderByNo(context.Context, string) (*Order, error) { return nil, nil }
+func (s *notifyFailStore) OrderByNo(context.Context, string) (*Order, error) {
+	s.lookups++
+	return nil, nil
+}
 
 func TestPaymentNotifyRateLimit(t *testing.T) {
-	h := newNotifyFixture(t, map[string]string{"rate_payment_notify_per_minute": "1"})
+	h, _ := newNotifyFixture(t, map[string]string{"rate_payment_notify_per_minute": "1"})
 
 	first := doPOST(h.handlePaymentNotify, "/api/payment/notify", "198.51.100.30", "")
 	if first.Code != http.StatusOK {
@@ -218,7 +223,7 @@ func TestPaymentNotifyRateLimit(t *testing.T) {
 	}
 
 	// 开关关闭：第 2 次也照常走业务（订单不存在 → 也是 FAIL，但计数不再增长）。
-	h2 := newNotifyFixture(t, map[string]string{
+	h2, _ := newNotifyFixture(t, map[string]string{
 		"rate_payment_notify_enabled":    "0",
 		"rate_payment_notify_per_minute": "1",
 	})
@@ -232,7 +237,7 @@ func TestPaymentNotifyRateLimit(t *testing.T) {
 // ---- 支付操作（按用户 id 计）----
 
 func TestPaymentOpsRateLimit(t *testing.T) {
-	h := newNotifyFixture(t, map[string]string{"rate_payment_ops_per_minute": "2"})
+	h, _ := newNotifyFixture(t, map[string]string{"rate_payment_ops_per_minute": "2"})
 
 	call := func(userID uint64, ip string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
