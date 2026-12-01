@@ -50,9 +50,14 @@ package admin
 // 攻击者只要把节奏卡在窗口边界就能稳定拿到满额度（实测每 15~20 秒一次）。
 
 import (
+	"context"
+	"database/sql"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"controlhub-server/internal/httpx"
 )
 
 const (
@@ -183,6 +188,9 @@ type loginGuard struct {
 	globalCooldown   time.Duration
 	maxEntries       int
 	lastSweep        time.Time
+
+	// enabled 是 rate_admin_login_enabled 的运行时值：false 时跳过全部锁定（仍记录失败审计）。
+	enabled bool
 }
 
 // newLoginGuardFromEnv 按 env 构造计数器；非法值（非整数 / <=0 / 超上限）回退默认。
@@ -246,7 +254,155 @@ func newLoginGuard(maxAttempts int, lockFor time.Duration, now func() time.Time)
 		globalCooldown:   defaultLoginGlobalCooldownSeconds * time.Second,
 		maxEntries:       loginGuardMaxEntries,
 		lastSweep:        now(),
+		enabled:          true,
 	}
+}
+
+// ---- 运行时参数覆盖（安全改造 2026-12，契约 1.4）----
+//
+// 阈值优先级：site_configs 非空（且合法）> env（构造时的值）> 代码默认。
+// 因此从库读到的值只在「合法」时才覆盖：非法值/缺失一律保留构造时的值（即 env 或默认），
+// 而不是把它抹回代码默认 —— 那样会悄悄把运维在 env 里调过的阈值丢掉。
+
+// LoginRateConfigKeys 返回管理端登录限流读取的键（供 cmd/server 注入 loader 时复用）。
+func LoginRateConfigKeys() []string {
+	out := make([]string, len(loginCfgKeys))
+	copy(out, loginCfgKeys)
+	return out
+}
+
+// loginCfgKeys 是本 guard 从 site_configs 读的 8 个参数键 + 1 个开关。
+var loginCfgKeys = []string{
+	"rate_admin_login_max_attempts",
+	"rate_admin_login_lock_seconds",
+	"rate_admin_login_ip_per_minute",
+	"rate_admin_login_ip_fail_max",
+	"rate_admin_login_ip_fail_window_seconds",
+	"rate_admin_login_global_fail_max",
+	"rate_admin_login_global_fail_window_seconds",
+	"rate_admin_login_global_cooldown_seconds",
+	"rate_admin_login_enabled",
+}
+
+// applyLoginConfig 把 site_configs 里合法（正整数、未超上限）的阈值套到 guard 上。
+// 返回值表示是否有任何字段发生变化 —— 调用方据此判断是否值得清空锁状态缓存。
+func (g *loginGuard) applyLoginConfig(values map[string]string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	// env 兜底：构造时已写入 env/默认；这里以「当前值」为下一次判非法的回退，
+	// 但不把用户显式写成空串的键重置 —— 空串视为「未配置」。
+	pick := func(key string, cur, def, max int) int {
+		raw, ok := values[key]
+		if !ok || raw == "" {
+			return cur
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err != nil || n <= 0 {
+			return cur
+		}
+		if max > 0 && n > max {
+			return cur
+		}
+		_ = def
+		return n
+	}
+
+	g.maxAttempts = pick("rate_admin_login_max_attempts", g.maxAttempts, defaultLoginMaxAttempts, 0)
+	if secs := pick("rate_admin_login_lock_seconds", int(g.lockFor/time.Second), defaultLoginLockSeconds, maxLoginLockSeconds); secs != int(g.lockFor/time.Second) {
+		g.lockFor = time.Duration(secs) * time.Second
+	}
+	g.ipPerMinute = pick("rate_admin_login_ip_per_minute", g.ipPerMinute, defaultLoginIPPerMinute, 0)
+	g.ipFailMax = pick("rate_admin_login_ip_fail_max", g.ipFailMax, defaultLoginIPFailMax, 0)
+	if secs := pick("rate_admin_login_ip_fail_window_seconds", int(g.ipFailWindow/time.Second), defaultLoginIPFailWindowSeconds, maxLoginIPFailWindowSeconds); secs != int(g.ipFailWindow/time.Second) {
+		g.ipFailWindow = time.Duration(secs) * time.Second
+	}
+	g.globalFailMax = pick("rate_admin_login_global_fail_max", g.globalFailMax, defaultLoginGlobalFailMax, maxLoginGlobalFailMax)
+	if secs := pick("rate_admin_login_global_fail_window_seconds", int(g.globalFailWindow/time.Second), defaultLoginGlobalFailWindowSeconds, maxLoginGlobalFailWindowSeconds); secs != int(g.globalFailWindow/time.Second) {
+		g.globalFailWindow = time.Duration(secs) * time.Second
+	}
+	if secs := pick("rate_admin_login_global_cooldown_seconds", int(g.globalCooldown/time.Second), defaultLoginGlobalCooldownSeconds, maxLoginGlobalCooldownSeconds); secs != int(g.globalCooldown/time.Second) {
+		g.globalCooldown = time.Duration(secs) * time.Second
+	}
+
+	// 开关：空值 / 缺失 = 开启；只有 "0" 关闭。
+	if raw, ok := values["rate_admin_login_enabled"]; ok && raw != "" {
+		g.enabled = raw != "0"
+	}
+}
+
+// loginGuardCacheTTL 是管理端登录 guard 配置的内存缓存时长（契约 1.4：60 秒）。
+const loginGuardCacheTTL = 60 * time.Second
+
+// refreshFromConfig 从 site_configs 重读阈值（60 秒内存缓存，避免每请求查库）。
+//
+// 优先级：site_configs 有值 > env（构造时）> 代码默认。
+// 缓存失效有两条途径：到期（60 秒），或 httpx 的进程内配置版本号变化
+// —— 后者由 PUT /admin-api/rate-limits 保存后推进，使改动立即生效
+// （A3/A4 共用同一个版本号，见 httpx.BumpRateConfigVersion）。
+func (a *AdminAuthRoutes) refreshFromConfig(ctx context.Context) {
+	if a.auth == nil {
+		return
+	}
+	version := httpx.RateConfigVersion()
+
+	a.cfgMu.Lock()
+	if a.cfgFetched && a.cfgVersion == version && a.now().Sub(a.cfgAt) < loginGuardCacheTTL {
+		a.cfgMu.Unlock()
+		return
+	}
+	loader := a.rateConfigLoader
+	a.cfgMu.Unlock()
+
+	if loader == nil {
+		// 未接线（单测/精简部署）：只记一次「已就绪」，避免每请求重进。
+		a.cfgMu.Lock()
+		a.cfgFetched, a.cfgAt, a.cfgVersion = true, a.now(), version
+		a.cfgMu.Unlock()
+		return
+	}
+
+	values, err := loader(ctx)
+	if err != nil {
+		// 读库失败：继续用现有值（不要因为一次抖动把限流清零），60 秒后再试。
+		a.cfgMu.Lock()
+		a.cfgFetched, a.cfgAt = true, a.now()
+		a.cfgMu.Unlock()
+		return
+	}
+	a.cfgMu.Lock()
+	a.auth.applyLoginConfig(values)
+	a.cfgFetched, a.cfgAt, a.cfgVersion = true, a.now(), version
+	a.cfgMu.Unlock()
+}
+
+// loadLoginRateConfig 是 rateConfigLoader 的生产实现：读 loginCfgKeys。
+func (h *AdminAuthRoutes) loadLoginRateConfig(ctx context.Context) (map[string]string, error) {
+	if h.db == nil {
+		return nil, nil
+	}
+	out := make(map[string]string, len(loginCfgKeys))
+	marks := make([]string, 0, len(loginCfgKeys))
+	args := make([]any, 0, len(loginCfgKeys))
+	for _, k := range loginCfgKeys {
+		marks = append(marks, "?")
+		args = append(args, k)
+	}
+	rows, err := h.db.QueryContext(ctx,
+		"SELECT `key`, value FROM site_configs WHERE `key` IN ("+strings.Join(marks, ",")+")", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k string
+		var v sql.NullString
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, err
+		}
+		out[k] = v.String
+	}
+	return out, rows.Err()
 }
 
 // normalizeLoginUsername 是计数键的归一化口径：to lower + trim。
@@ -270,6 +426,11 @@ func loginUserKey(name string) string { return "user:" + normalizeLoginUsername(
 func (g *loginGuard) blocked(ip, username string) (bool, time.Duration) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+
+	// 开关关闭 = 跳过全部锁定（含账号/IP/全站）。失败仍由 recordFailure 记录审计。
+	if !g.enabled {
+		return false, 0
+	}
 
 	now := g.now()
 	g.sweepLocked(now)

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/gin-gonic/gin"
 )
 
 // RateGuardService 的 Go 复刻（backend/app/Services/RateGuardService.php）。
@@ -100,10 +102,14 @@ func cacheInt(v any) (int64, error) {
 }
 
 // rateLimits 是一次请求用到的全部阈值（对应 RateGuardService::limits()）。
+//
+// 安全改造（2026-12）：新增 9 组限流的参数 + 每组的开关（Toggles）。
+// 开关为 "0" 时该组完全放行（不查限流表、不计数）。
 type rateLimits struct {
 	CodeInterval     int // rate_code_interval
 	CodePerDay       int // rate_code_per_day
 	CodeIPHourly     int // rate_code_ip_hourly
+	CodeGlobalHourly int // rate_code_global_hourly（全站合计发信上限，新增）
 	VerifyMax        int // rate_verify_max_attempts
 	VerifyLockSecond int // rate_verify_lock_seconds
 	LoginMax         int // rate_login_max_attempts
@@ -111,13 +117,48 @@ type rateLimits struct {
 	RegisterIPHourly int // rate_register_ip_hourly
 	RedeemMax        int // rate_redeem_max_attempts（余额兑换码：同 IP 连续失败上限）
 	RedeemLockSecond int // rate_redeem_lock_seconds（余额兑换码：锁定时长）
+
+	TokenLoginPerMinute       int // rate_token_login_per_minute（Token 登录每 IP 每分钟）
+	CaptchaChallengePerMinute int // rate_captcha_challenge_per_minute（altcha 取挑战每 IP 每分钟）
+	PaymentNotifyPerMinute    int // rate_payment_notify_per_minute（支付回调每 IP 每分钟）
+	PaymentOpsPerMinute       int // rate_payment_ops_per_minute（支付操作 / 同步流量）
+	SubResetIntervalHours     int // rate_sub_reset_interval_hours（订阅重置最小间隔小时）
+
+	// 管理端登录 8 项：判定在 admin 包（login_guard.go 自己读库，带 60s 缓存），
+	// 这里保留字段是为了与契约 1.2 的键表一一对应、由同一处 loadRateLimits 读出，
+	// 便于测试与后续复用；api 侧不消费它们。
+	AdminLoginMaxAttempts             int
+	AdminLoginLockSeconds             int
+	AdminLoginIPPerMinute             int
+	AdminLoginIPFailMax               int
+	AdminLoginIPFailWindowSeconds     int
+	AdminLoginGlobalFailMax           int
+	AdminLoginGlobalFailWindowSeconds int
+	AdminLoginGlobalCooldownSeconds   int
+
+	// 全局限流 3 项：判定在 httpx 包（global_ratelimit.go，带 60s 缓存），
+	// 同上仅作契约键表映射。
+	GlobalRPS    int
+	GlobalBurst  int
+	GlobalMaxIPs int
+
+	// Toggles 是每组的开关，空值视为开启。
+	Toggles rateToggles
 }
 
-// 默认值逐字取自 config/panel.php 的 ratelimit 段（.env 未覆盖时）。
+// rateToggles 是 10 组限流的开关（契约 1.1）。true = 开启。
+type rateToggles struct {
+	Login, TokenLogin, Register, Verify, CaptchaChallenge,
+	PaymentNotify, PaymentOps, SubReset, AdminLogin, Global bool
+}
+
+// 默认值逐字取自 config/panel.php 的 ratelimit 段（.env 未覆盖时）；
+// 新增项取自安全改造共享契约（2026-12-01）1.2。
 const (
 	defaultRateCodeInterval     = 60
 	defaultRateCodePerDay       = 10
 	defaultRateCodeIPHourly     = 20
+	defaultRateCodeGlobalHourly = 200
 	defaultRateVerifyMax        = 10
 	defaultRateVerifyLockSecond = 300
 	defaultRateLoginMax         = 5
@@ -125,24 +166,79 @@ const (
 	defaultRateRegisterIPHourly = 10
 	defaultRateRedeemMax        = 5
 	defaultRateRedeemLockSecond = 300
+
+	defaultRateTokenLoginPerMinute       = 30
+	defaultRateCaptchaChallengePerMinute = 30
+	defaultRatePaymentNotifyPerMinute    = 60
+	defaultRatePaymentOpsPerMinute       = 20
+	defaultRateSubResetIntervalHours     = 24
+
+	// 管理端登录（与 admin 包 login_guard.go 的默认值一致）。
+	defaultRateAdminLoginMaxAttempts             = 5
+	defaultRateAdminLoginLockSeconds             = 900
+	defaultRateAdminLoginIPPerMinute             = 30
+	defaultRateAdminLoginIPFailMax               = 10
+	defaultRateAdminLoginIPFailWindowSeconds     = 600
+	defaultRateAdminLoginGlobalFailMax           = 100
+	defaultRateAdminLoginGlobalFailWindowSeconds = 300
+	defaultRateAdminLoginGlobalCooldownSeconds   = 120
+
+	// 全局限流（与 httpx 包 global_ratelimit.go 的默认值一致）。
+	defaultRateGlobalRPS    = 5
+	defaultRateGlobalBurst  = 20
+	defaultRateGlobalMaxIPs = 20000
 )
 
-// siteConfigRateKeys 是 RateGuardService::CONFIG_KEYS 的用户端子集。
+// siteConfigRateKeys 是 RateGuardService::CONFIG_KEYS 的用户端子集 + 安全改造新增项。
 var siteConfigRateKeys = []string{
 	"rate_code_interval", "rate_code_per_day", "rate_code_ip_hourly",
 	"rate_verify_max_attempts", "rate_verify_lock_seconds",
 	"rate_login_max_attempts", "rate_login_lock_seconds",
 	"rate_register_ip_hourly",
 	"rate_redeem_max_attempts", "rate_redeem_lock_seconds",
+	// 新增参数
+	"rate_code_global_hourly",
+	"rate_token_login_per_minute",
+	"rate_captcha_challenge_per_minute",
+	"rate_payment_notify_per_minute",
+	"rate_payment_ops_per_minute",
+	"rate_sub_reset_interval_hours",
+	// 管理端登录 8 项
+	"rate_admin_login_max_attempts",
+	"rate_admin_login_lock_seconds",
+	"rate_admin_login_ip_per_minute",
+	"rate_admin_login_ip_fail_max",
+	"rate_admin_login_ip_fail_window_seconds",
+	"rate_admin_login_global_fail_max",
+	"rate_admin_login_global_fail_window_seconds",
+	"rate_admin_login_global_cooldown_seconds",
+	// 全局限流 3 项
+	"rate_global_rps",
+	"rate_global_burst",
+	"rate_global_max_ips",
+	// 开关（10 组）
+	"rate_login_enabled",
+	"rate_token_login_enabled",
+	"rate_register_enabled",
+	"rate_verify_enabled",
+	"rate_captcha_challenge_enabled",
+	"rate_payment_notify_enabled",
+	"rate_payment_ops_enabled",
+	"rate_sub_reset_enabled",
+	"rate_admin_login_enabled",
+	"rate_global_enabled",
 }
 
-// loadRateLimits 取阈值：site_configs 有非空值就用它，否则用 config/panel.php 的默认值。
+// loadRateLimits 取阈值与开关：site_configs 有非空值就用它，否则用默认值。
 //
 // 刻意不缓存（与 PHP 同）：后台刚改的规则必须对下一个请求立即生效。
 func (h *Handler) loadRateLimits(ctx context.Context) rateLimits {
-	values, err := h.store.SiteConfigMany(ctx, siteConfigRateKeys)
-	if err != nil {
-		values = map[string]string{}
+	values := map[string]string{}
+	// store 为 nil 只出现在「只测某个 handler」的局部单测里：按全默认值处理。
+	if h.store != nil {
+		if v, err := h.store.SiteConfigMany(ctx, siteConfigRateKeys); err == nil {
+			values = v
+		}
 	}
 	pick := func(key string, def int) int {
 		raw, ok := values[key]
@@ -155,10 +251,18 @@ func (h *Handler) loadRateLimits(ctx context.Context) rateLimits {
 		}
 		return n
 	}
+	toggle := func(key string) bool {
+		raw, ok := values[key]
+		if !ok || raw == "" {
+			return true // 空值视为开启
+		}
+		return raw != "0"
+	}
 	return rateLimits{
 		CodeInterval:     pick("rate_code_interval", defaultRateCodeInterval),
 		CodePerDay:       pick("rate_code_per_day", defaultRateCodePerDay),
 		CodeIPHourly:     pick("rate_code_ip_hourly", defaultRateCodeIPHourly),
+		CodeGlobalHourly: pick("rate_code_global_hourly", defaultRateCodeGlobalHourly),
 		VerifyMax:        pick("rate_verify_max_attempts", defaultRateVerifyMax),
 		VerifyLockSecond: pick("rate_verify_lock_seconds", defaultRateVerifyLockSecond),
 		LoginMax:         pick("rate_login_max_attempts", defaultRateLoginMax),
@@ -166,6 +270,38 @@ func (h *Handler) loadRateLimits(ctx context.Context) rateLimits {
 		RegisterIPHourly: pick("rate_register_ip_hourly", defaultRateRegisterIPHourly),
 		RedeemMax:        pick("rate_redeem_max_attempts", defaultRateRedeemMax),
 		RedeemLockSecond: pick("rate_redeem_lock_seconds", defaultRateRedeemLockSecond),
+
+		TokenLoginPerMinute:       pick("rate_token_login_per_minute", defaultRateTokenLoginPerMinute),
+		CaptchaChallengePerMinute: pick("rate_captcha_challenge_per_minute", defaultRateCaptchaChallengePerMinute),
+		PaymentNotifyPerMinute:    pick("rate_payment_notify_per_minute", defaultRatePaymentNotifyPerMinute),
+		PaymentOpsPerMinute:       pick("rate_payment_ops_per_minute", defaultRatePaymentOpsPerMinute),
+		SubResetIntervalHours:     pick("rate_sub_reset_interval_hours", defaultRateSubResetIntervalHours),
+
+		AdminLoginMaxAttempts:             pick("rate_admin_login_max_attempts", defaultRateAdminLoginMaxAttempts),
+		AdminLoginLockSeconds:             pick("rate_admin_login_lock_seconds", defaultRateAdminLoginLockSeconds),
+		AdminLoginIPPerMinute:             pick("rate_admin_login_ip_per_minute", defaultRateAdminLoginIPPerMinute),
+		AdminLoginIPFailMax:               pick("rate_admin_login_ip_fail_max", defaultRateAdminLoginIPFailMax),
+		AdminLoginIPFailWindowSeconds:     pick("rate_admin_login_ip_fail_window_seconds", defaultRateAdminLoginIPFailWindowSeconds),
+		AdminLoginGlobalFailMax:           pick("rate_admin_login_global_fail_max", defaultRateAdminLoginGlobalFailMax),
+		AdminLoginGlobalFailWindowSeconds: pick("rate_admin_login_global_fail_window_seconds", defaultRateAdminLoginGlobalFailWindowSeconds),
+		AdminLoginGlobalCooldownSeconds:   pick("rate_admin_login_global_cooldown_seconds", defaultRateAdminLoginGlobalCooldownSeconds),
+
+		GlobalRPS:    pick("rate_global_rps", defaultRateGlobalRPS),
+		GlobalBurst:  pick("rate_global_burst", defaultRateGlobalBurst),
+		GlobalMaxIPs: pick("rate_global_max_ips", defaultRateGlobalMaxIPs),
+
+		Toggles: rateToggles{
+			Login:            toggle("rate_login_enabled"),
+			TokenLogin:       toggle("rate_token_login_enabled"),
+			Register:         toggle("rate_register_enabled"),
+			Verify:           toggle("rate_verify_enabled"),
+			CaptchaChallenge: toggle("rate_captcha_challenge_enabled"),
+			PaymentNotify:    toggle("rate_payment_notify_enabled"),
+			PaymentOps:       toggle("rate_payment_ops_enabled"),
+			SubReset:         toggle("rate_sub_reset_enabled"),
+			AdminLogin:       toggle("rate_admin_login_enabled"),
+			Global:           toggle("rate_global_enabled"),
+		},
 	}
 }
 
@@ -181,6 +317,13 @@ func keyCodeInterval(email string) string {
 }
 func keyCodeDaily(email string) string { return ratePrefix + "code_daily:" + normalizeEmail(email) }
 func keyCodeIP(ip string) string       { return ratePrefix + "code_ip:" + ip }
+
+// keyCodeGlobal 是全站发信上限的计数键：按自然小时分桶（契约 1.2 的 rate:code:global:<小时窗口>）。
+// 全站共享同一个键，不区分 IP/邮箱。
+func keyCodeGlobal(hour int64) string {
+	return ratePrefix + "code:global:" + strconv.FormatInt(hour, 10)
+}
+
 func keyVerify(email, ip string) string {
 	return ratePrefix + "verify:" + normalizeEmail(email) + "|" + ip
 }
@@ -188,6 +331,12 @@ func keyLogin(email, ip string) string {
 	return ratePrefix + "login:" + normalizeEmail(email) + "|" + ip
 }
 func keyRegister(ip string) string { return ratePrefix + "register:" + ip }
+
+// 安全改造（2026-12）新增的几组纯 IP 维度计数键。
+func keyTokenLogin(ip string) string       { return ratePrefix + "token_login:" + ip }
+func keyCaptchaChallenge(ip string) string { return ratePrefix + "captcha_challenge:" + ip }
+func keyPaymentNotify(ip string) string    { return ratePrefix + "payment_notify:" + ip }
+func keyPaymentOps(subject string) string  { return ratePrefix + "payment_ops:" + subject }
 
 // ---- 共享出口检测（CDN 未还原真实 IP / 大 NAT）----
 //
@@ -414,9 +563,11 @@ func (d *sharedExitDetector) trimLocked(now time.Time) {
 	}
 }
 
-// codeSendBlocked 对齐 RateGuardService::codeSendBlocked（间隔 / 每日 / 同 IP 每小时三条）。
+// codeSendBlocked 对齐 RateGuardService::codeSendBlocked（间隔 / 每日 / 同 IP 每小时 / 全站每小时四条）。
 //
 // 账号维度的间隔与每日上限永远生效；只有「同 IP 每小时」这一条在共享出口上被放大。
+// 「全站每小时」是不区分 IP/邮箱的总闸（rate_code_global_hourly，默认 200），
+// 挡住「换几百个 IP + 邮箱分摊打穿 SMTP 额度」的手法，不受共享出口放大影响。
 func (h *Handler) codeSendBlocked(ctx context.Context, email, ip string, l rateLimits) (bool, error) {
 	// 先登记「该 IP 关联了该账号」：判定必须发生在**拦截之前**。
 	// 否则 code_ip 默认 20 次/小时，共享出口在关联到第 21 个账号时就被拦住，
@@ -440,7 +591,17 @@ func (h *Handler) codeSendBlocked(ctx context.Context, email, ip string, l rateL
 	if shared {
 		limit = h.sharedExits.scaled(limit)
 	}
-	return h.limiter.tooManyAttempts(ctx, keyCodeIP(ip), limit)
+	if blocked, err := h.limiter.tooManyAttempts(ctx, keyCodeIP(ip), limit); err != nil || blocked {
+		return blocked, err
+	}
+	// 第 4 个维度：全站合计发信上限。共享出口放大对它不生效 —— 它的意义就是总闸。
+	if l.CodeGlobalHourly > 0 {
+		key := keyCodeGlobal(h.limiter.now().Unix() / 3600)
+		if blocked, err := h.limiter.tooManyAttempts(ctx, key, l.CodeGlobalHourly); err != nil || blocked {
+			return blocked, err
+		}
+	}
+	return false, nil
 }
 
 // recordCodeSend 记一次发码请求 —— 放行后必须无条件调用（防枚举，见函数头注释）。
@@ -463,36 +624,53 @@ func (h *Handler) recordCodeSend(ctx context.Context, email, ip string, l rateLi
 			return err
 		}
 	}
+	// 全站计数无条件累加（阈值 <= 0 表示全站不限，不记也不拦）。
+	if l.CodeGlobalHourly > 0 {
+		key := keyCodeGlobal(h.limiter.now().Unix() / 3600)
+		if err := h.limiter.hit(ctx, key, time.Hour); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
 // verifyBlocked 对齐 verifyBlocked：试错次数打满后，锁定期内连正确验证码也拒。
+//
+// 开关 rate_verify_enabled 关闭时放行且不查表 —— 由这里统一判断，email.go 不必改。
 func (h *Handler) verifyBlocked(ctx context.Context, email, ip string, l rateLimits) (bool, error) {
+	if !l.Toggles.Verify {
+		return false, nil
+	}
 	return h.limiter.tooManyAttempts(ctx, keyVerify(email, ip), l.VerifyMax)
 }
 
 func (h *Handler) recordVerifyFailure(ctx context.Context, email, ip string, l rateLimits) error {
-	if l.VerifyLockSecond <= 0 {
+	if !l.Toggles.Verify || l.VerifyLockSecond <= 0 {
 		return nil
 	}
 	return h.limiter.hit(ctx, keyVerify(email, ip), time.Duration(l.VerifyLockSecond)*time.Second)
 }
 
+// clearVerifyFailures 只删计数键，开关状态无关（关闭时无计数可删，调用也是空操作）。
 func (h *Handler) clearVerifyFailures(ctx context.Context, email, ip string) error {
 	return h.limiter.clear(ctx, keyVerify(email, ip))
 }
 
 func (h *Handler) loginBlocked(ctx context.Context, email, ip string, l rateLimits) (bool, error) {
+	if !l.Toggles.Login {
+		return false, nil
+	}
 	return h.limiter.tooManyAttempts(ctx, keyLogin(email, ip), l.LoginMax)
 }
 
 func (h *Handler) recordLoginFailure(ctx context.Context, email, ip string, l rateLimits) error {
-	if l.LoginLockSecond <= 0 {
+	if !l.Toggles.Login || l.LoginLockSecond <= 0 {
 		return nil
 	}
 	return h.limiter.hit(ctx, keyLogin(email, ip), time.Duration(l.LoginLockSecond)*time.Second)
 }
 
+// clearLoginFailures 只删计数键，开关状态无关。
 func (h *Handler) clearLoginFailures(ctx context.Context, email, ip string) error {
 	return h.limiter.clear(ctx, keyLogin(email, ip))
 }
@@ -505,6 +683,9 @@ func (h *Handler) clearLoginFailures(ctx context.Context, email, ip string) erro
 // 与 codeSendBlocked 同理，登记账号必须发生在拦截之前：register 默认 10 次/小时，
 // 否则共享出口在第 11 个账号处就被拦住，账号集合永远长不到阈值。
 func (h *Handler) registerBlocked(ctx context.Context, ip, email string, l rateLimits) (bool, error) {
+	if !l.Toggles.Register {
+		return false, nil
+	}
 	limit := l.RegisterIPHourly
 	if h.sharedExits.observe(ip, email) {
 		limit = h.sharedExits.scaled(limit)
@@ -516,11 +697,95 @@ func (h *Handler) registerBlocked(ctx context.Context, ip, email string, l rateL
 // email 用于共享出口检测（入口处已解析可用）；email 为空时不登记账号，
 // 检测结论退化为「该 IP 尚未关联任何账号」。
 func (h *Handler) recordRegister(ctx context.Context, ip, email string, l rateLimits) error {
+	if !l.Toggles.Register {
+		return nil
+	}
 	h.sharedExits.observe(ip, email)
 	if l.RegisterIPHourly <= 0 {
 		return nil
 	}
 	return h.limiter.hit(ctx, keyRegister(ip), time.Hour)
+}
+
+// ---- 安全改造（2026-12）新增的四组：Token 登录 / 取挑战 / 支付回调 / 支付操作 ----
+//
+// 全部是「每 IP 每分钟固定窗口计数」：首次命中开窗 1 分钟，窗口内累计，到期整条删除。
+// 阈值 <= 0 表示该项不限（沿用现有口径）；开关关闭时完全放行且不计数。
+
+// 以下四个 isRateLimitReady 判空只出现在「只测某个 handler」的局部单测里
+// （Handler 只填了部分字段），此时限流视为未接入 → 放行。
+func (h *Handler) isRateLimitReady() bool { return h != nil && h.limiter != nil }
+
+// tokenLoginBlocked 判 Token 登录（POST /api/login）是否超限。
+func (h *Handler) tokenLoginBlocked(ctx context.Context, ip string, l rateLimits) (bool, error) {
+	if !h.isRateLimitReady() || !l.Toggles.TokenLogin || strings.TrimSpace(ip) == "" {
+		return false, nil
+	}
+	return h.limiter.tooManyAttempts(ctx, keyTokenLogin(ip), l.TokenLoginPerMinute)
+}
+
+func (h *Handler) recordTokenLogin(ctx context.Context, ip string, l rateLimits) error {
+	if !h.isRateLimitReady() || !l.Toggles.TokenLogin || l.TokenLoginPerMinute <= 0 || strings.TrimSpace(ip) == "" {
+		return nil
+	}
+	return h.limiter.hit(ctx, keyTokenLogin(ip), time.Minute)
+}
+
+// captchaChallengeBlocked 判 altcha 取挑战（GET /api/captcha/altcha-challenge）是否超限。
+func (h *Handler) captchaChallengeBlocked(ctx context.Context, ip string, l rateLimits) (bool, error) {
+	if !h.isRateLimitReady() || !l.Toggles.CaptchaChallenge || strings.TrimSpace(ip) == "" {
+		return false, nil
+	}
+	return h.limiter.tooManyAttempts(ctx, keyCaptchaChallenge(ip), l.CaptchaChallengePerMinute)
+}
+
+func (h *Handler) recordCaptchaChallenge(ctx context.Context, ip string, l rateLimits) error {
+	if !h.isRateLimitReady() || !l.Toggles.CaptchaChallenge || l.CaptchaChallengePerMinute <= 0 || strings.TrimSpace(ip) == "" {
+		return nil
+	}
+	return h.limiter.hit(ctx, keyCaptchaChallenge(ip), time.Minute)
+}
+
+// paymentNotifyBlocked 判支付回调（POST /api/payment/notify）是否超限。
+// 回调来自网关，没有登录态，只能按来源 IP 计。
+func (h *Handler) paymentNotifyBlocked(ctx context.Context, ip string, l rateLimits) (bool, error) {
+	if !h.isRateLimitReady() || !l.Toggles.PaymentNotify || strings.TrimSpace(ip) == "" {
+		return false, nil
+	}
+	return h.limiter.tooManyAttempts(ctx, keyPaymentNotify(ip), l.PaymentNotifyPerMinute)
+}
+
+func (h *Handler) recordPaymentNotify(ctx context.Context, ip string, l rateLimits) error {
+	if !h.isRateLimitReady() || !l.Toggles.PaymentNotify || l.PaymentNotifyPerMinute <= 0 || strings.TrimSpace(ip) == "" {
+		return nil
+	}
+	return h.limiter.hit(ctx, keyPaymentNotify(ip), time.Minute)
+}
+
+// paymentOpsBlocked 判支付操作（status/retry/create-reset/sync-traffic）是否超限。
+//
+// 计数主体二选一：登录态用 user_id（更准 —— 同一用户换 IP 也照样受限，
+// 正常用户不受 CDN 共享出口影响），取不到用户时退回来源 IP。
+func (h *Handler) paymentOpsBlocked(ctx context.Context, c *gin.Context, l rateLimits) (bool, error) {
+	if !h.isRateLimitReady() || !l.Toggles.PaymentOps {
+		return false, nil
+	}
+	return h.limiter.tooManyAttempts(ctx, keyPaymentOps(paymentOpsSubject(c)), l.PaymentOpsPerMinute)
+}
+
+func (h *Handler) recordPaymentOps(ctx context.Context, c *gin.Context, l rateLimits) error {
+	if !h.isRateLimitReady() || !l.Toggles.PaymentOps || l.PaymentOpsPerMinute <= 0 {
+		return nil
+	}
+	return h.limiter.hit(ctx, keyPaymentOps(paymentOpsSubject(c)), time.Minute)
+}
+
+// paymentOpsSubject 取支付操作的计数主体：优先 user_id，退回来源 IP。
+func paymentOpsSubject(c *gin.Context) string {
+	if u := currentUser(c); u != nil && u.ID != 0 {
+		return "u:" + itoa64(u.ID)
+	}
+	return "ip:" + clientIP(c)
 }
 
 // ---- 余额兑换码限流（规划 §4「兑换码爆破」）----
