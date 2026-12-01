@@ -373,6 +373,10 @@ defineExpose({ reset, activeProvider })
 .ch-captcha-el {
   display: block;
   width: 100%;
+  /* ALTCHA 3.x 是 Web Component（shadow DOM），:deep() 穿不进去。
+     它内部用 --altcha-max-width 控制宽度上限（默认 320px），而 CSS 变量
+     能穿透 shadow DOM —— 放开成 100% 后才会和上面的输入框同宽。 */
+  --altcha-max-width: 100%;
 }
 
 /*
