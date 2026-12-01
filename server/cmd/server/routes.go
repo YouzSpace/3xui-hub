@@ -10,6 +10,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"log"
 	"net/http"
 	"os"
@@ -40,6 +41,10 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	logger := log.Default()
 	db := app.DB
 	cfg := app.Cfg
+
+	// 管理端路径前缀（安全改造 · 任务 C）：启动时从 site_configs 读一次
+	// （默认 admin，坏值回落默认），之后保存时由管理 API 走 atomic 立即生效。
+	loadAdminPath(db, logger)
 
 	// 安全响应头：挂在最前面，保证后面所有响应（含 NoRoute 的 index.html、真实 404、
 	// API JSON）都带上 HSTS / XFO / nosniff / Referrer-Policy 与 Report-Only CSP。
@@ -254,6 +259,9 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	captchaStore := admin.NewMailSQLStoreWithKey(db, cfg.AppKey)
 	admin.NewCaptchaDomain(admin.CaptchaDeps{Store: captchaStore, AppKey: cfg.AppKey}).Register(adminGroup)
 
+	// 管理端路径前缀（安全改造 · 任务 C）：SET / GET /admin-path，保存后立即生效。
+	admin.NewAdminPathDomain(admin.AdminPathDeps{Store: captchaStore}).Register(adminGroup)
+
 	// 验证码发信（注册 / 找回密码）统一走账号池：把邮件域注入给 api 侧的发信器。
 	// 必须在 mailDomain 构造之后、apiHandler 已存在之后调用（两处都在本函数内，顺序安全）。
 	apiMailer.SetPoolMailer(mailDomain)
@@ -429,13 +437,15 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	//
 	// 三类路径分开处理（2026-11-06 修「任意路径都回 200 + index.html」）：
 	//   1. /admin-api/*           → 管理端 JSON 口径 404
+	//      （管理端 API 前缀可配：请求已由 AdminPathRewriteMiddleware 改写，
+	//      命中不到路由的 /<custom>-api/* 走到这里时路径已是 /admin-api/*）
 	//   2. /api、/node-* 等后端路径 → API 口径 404（见 web.IsAPIPath）
 	//   3. 其它：只有**真正的前端路由**才回 index.html；静态资源类路径（带扩展名、
 	//      隐藏文件/目录）交给前端处理器后把 index.html 兜底改写成真实 404。
 	//      这样 /robots.txt、/.env、/backup.zip、/.git/config 不再伪装成 200。
 	r.NoRoute(func(c *gin.Context) {
 		p := c.Request.URL.Path
-		if len(p) >= 11 && p[:11] == "/admin-api/" {
+		if httpx.IsLegacyAdminAPIPath(p) {
 			writeAPI404(c)
 			return
 		}
@@ -482,4 +492,35 @@ func queueJobTimeout() time.Duration {
 // 在日志里必须一眼能认出是「不存在」而不是「读到数据」（安全审计 6.1）。
 func writeAPI404(c *gin.Context) {
 	c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "接口不存在", "data": nil})
+}
+
+// writeAPI404Raw 是 writeAPI404 的 net/http 版，供 gin 外层的 AdminPathHTTPMiddleware
+// 在「旧管理端前缀一律 404」时使用（那里拿不到 *gin.Context）。JSON 口径与 writeAPI404 一致。
+func writeAPI404Raw(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusNotFound)
+	_, _ = w.Write([]byte(`{"code":404,"msg":"接口不存在","data":null}`))
+}
+
+// loadAdminPath 启动时从 site_configs 读 admin_path 并落到 httpx 的全局状态。
+//
+// 读不到（表不存在、db 为 nil、没配过）或值非法一律回落默认 admin：
+// 管理端路径是所有后台入口的前提，不能因为一次查询失败就把站点切到不可用前缀。
+func loadAdminPath(db *sql.DB, logger *log.Logger) {
+	raw := ""
+	if db != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var v sql.NullString
+		if err := db.QueryRowContext(ctx,
+			"SELECT value FROM site_configs WHERE `key` = 'admin_path'").Scan(&v); err != nil && err != sql.ErrNoRows {
+			logger.Printf("读取 admin_path 失败，使用默认路径 %q: %v", httpx.DefaultAdminPath, err)
+		}
+		raw = v.String
+	}
+	p := httpx.NormalizeAdminPath(raw)
+	httpx.SetAdminPath(p)
+	if raw != "" && p != strings.TrimSpace(strings.ToLower(raw)) {
+		logger.Printf("site_configs.admin_path=%q 非法，已回落默认路径 %q", raw, p)
+	}
 }

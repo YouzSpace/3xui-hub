@@ -8,6 +8,7 @@ import Icon from '@/components/ui/Icon.vue'
 import CaptchaWidget from '@/components/ui/CaptchaWidget.vue'
 import { useAdminStore } from '@/stores/admin'
 import { adminApi } from '@/api/admin'
+import { adminUrl } from '@/utils/adminPath'
 import { useSiteConfigStore } from '@/stores/siteConfig'
 import { useToast } from '@/components/ui/Toast.vue'
 
@@ -60,7 +61,7 @@ const onSubmit = async () => {
   try {
     await admin.login(username.value.trim(), password.value, otp.value.trim(), captchaToken.value)
     toast.success('登录成功')
-    router.push('/admin')
+    router.push(adminUrl(''))
   } catch (e) {
     if (e.message && e.message.includes('验证码')) {
       needOtp.value = true
