@@ -1,55 +1,44 @@
 package httpx
 
-// ALTCHA 服务端校验（自建 PoW 验证码，不需要任何外部服务）。
+// ALTCHA v2（PBKDF2）挑战生成与校验。
 //
-// 协议（altcha-lib-go 的语义，逐字对齐）：
-//   服务端生成 challenge：salt = randomHex + "&"，challenge = hash(salt + number)，
-//                          signature = hmac(hashKey, challenge)
-//   前端算 PoW 找到 number，把 {algorithm, challenge, number, salt, signature} base64 后提交
-//   服务端重算 challenge 和 signature，两者都相等才算过
+// 为什么只留 PBKDF2：旧实现用 SHA-256 单次哈希，脚本每秒能算几十万个，
+// 对自动化注册/撞库基本没有防护。PBKDF2 让每个 challenge 付出 cost 次迭代
+// （串行、不可并行加速）：用户付一次，脚本付几千次。
 //
-// 与 Turnstile 的根本差别：Turnstile 判断「像不像人」（行为分析 + 设备指纹），
-// ALTCHA 只是提高单次请求的成本（算一次要几百毫秒到几秒）。它挡得住无脑脚本，
-// 挡不住愿意付算力的分布式攻击 —— 这是设计取舍，不是实现缺陷。
+// 协议：ALTCHA PoW v2（challenge = {parameters:{...}, signature}，
+// payload = base64(JSON{challenge, solution})），与 altcha-lib-go/v2 对齐。
+// SHA 系算法（SHA-1/256/512）已彻底移除，payload 里出现即判失败。
 //
-// 光验签不够，还必须堵住「算一次、重放一万次」：
-//   1. salt 里带了 expires，验签通过才检查过期（验签才能证明 salt 没被改过）
-//   2. 用过的 signature 记进内存 TTL 表，同一个 payload 只能用一次
-// 局限：多副本部署时各副本的内存表互相独立，攻击者打到不同副本可能各过一次。
-// 真要严格防重放，把这张表换成 Redis 或 DB 唯一约束。
-//
-// 支持 SHA-1 / SHA-256 / SHA-512 三种算法（ALTCHA widget 默认 SHA-256）。
+// 光验签不够，还必须堵住「算一次、重放一万次」：用过的 challenge signature
+// 记进内存 TTL 表，同一个 payload 只能用一次。多副本部署时各副本内存表独立，
+// 真要严格防重放应换成 Redis 或 DB 唯一约束。
 
 import (
-	"crypto/hmac"
-	"crypto/sha1"
-	"crypto/sha256"
-	"crypto/sha512"
-	"crypto/subtle"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
-	"fmt"
-	"hash"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	altcha "github.com/altcha-org/altcha-lib-go/v2"
 )
 
-// altchaPayload 是前端提交的 base64 解码后的结构。
-type altchaPayload struct {
-	Algorithm string `json:"algorithm"`
-	Challenge string `json:"challenge"`
-	Number    int64  `json:"number"`
-	Salt      string `json:"salt"`
-	Signature string `json:"signature"`
-}
+const (
+	// ALTCHAAlgorithm 是唯一支持的算法（SHA 全家已移除）。
+	ALTCHAAlgorithm = "PBKDF2/SHA-256"
+	// ALTCHADefaultCost 是 PBKDF2 迭代次数，官方推荐 5000。
+	ALTCHADefaultCost = 5000
+	// ALTCHAMinCost / ALTCHAMaxCost 是允许配置的取值范围（防止 0 或天价拖死用户）。
+	ALTCHAMinCost = 1000
+	ALTCHAMaxCost = 100000
+	// ALTCHAKeyLength 是派生密钥长度（字节），v2 默认 32。
+	ALTCHAKeyLength = 32
+	// altchaMaxAge 是 payload 的最长可用时间（重放表清理周期与之对齐）。
+	altchaMaxAge = 10 * time.Minute
+)
 
-// altchaMaxAge 是 payload 的最长可用时间，与下发 challenge 时的 expires 一致。
-const altchaMaxAge = 10 * time.Minute
-
-// 重放防护：signature → 首次使用时间。
+// 重放防护：challenge signature → 首次使用时间。
 var (
 	altchaReplayMu   sync.Mutex
 	altchaReplaySeen = map[string]time.Time{}
@@ -62,7 +51,6 @@ func altchaClaimSignature(sig string, now time.Time) bool {
 	altchaReplayMu.Lock()
 	defer altchaReplayMu.Unlock()
 
-	// 顺手清理过期记录，最多每分钟扫一次，避免表无限增长
 	if now.Sub(altchaLastSweep) > time.Minute {
 		for k, at := range altchaReplaySeen {
 			if now.Sub(at) > altchaMaxAge {
@@ -79,63 +67,51 @@ func altchaClaimSignature(sig string, now time.Time) bool {
 	return true
 }
 
-// altchaExpired 从 salt 里读 expires 参数判断是否过期。
-// salt 形如 "3f9a…?expires=1795992735&"。必须在验签通过后调用。
-func altchaExpired(salt string, now time.Time) bool {
-	i := strings.Index(salt, "expires=")
-	if i < 0 {
-		return false // 没带 expires 视为不过期（兼容手工构造的 challenge）
+// NormalizeALTCHACost 把配置里的 cost 夹到合理区间；非法值回默认。
+func NormalizeALTCHACost(cost int) int {
+	if cost < ALTCHAMinCost || cost > ALTCHAMaxCost {
+		return ALTCHADefaultCost
 	}
-	rest := salt[i+len("expires="):]
-	if j := strings.IndexAny(rest, "&?"); j >= 0 {
-		rest = rest[:j]
-	}
-	exp, err := strconv.ParseInt(rest, 10, 64)
-	if err != nil {
-		return false
-	}
-	return now.Unix() > exp
+	return cost
 }
 
-// altchaHasher 按算法返回 hash.Hash 构造函数。
-func altchaHasher(algorithm string) (func() hash.Hash, error) {
-	switch strings.ToUpper(strings.TrimSpace(algorithm)) {
-	case "", "SHA-256":
-		return sha256.New, nil
-	case "SHA-1":
-		return sha1.New, nil
-	case "SHA-512":
-		return sha512.New, nil
-	}
-	return nil, fmt.Errorf("altcha: 不支持的算法 %q", algorithm)
-}
-
-func altchaHash(algorithm, data string) (string, error) {
-	newHash, err := altchaHasher(algorithm)
-	if err != nil {
-		return "", err
-	}
-	h := newHash()
-	_, _ = h.Write([]byte(data))
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-func altchaHmac(algorithm, data, key string) (string, error) {
-	newHash, err := altchaHasher(algorithm)
-	if err != nil {
-		return "", err
-	}
-	mac := hmac.New(newHash, []byte(key))
-	_, _ = mac.Write([]byte(data))
-	return hex.EncodeToString(mac.Sum(nil)), nil
-}
-
-// VerifyALTCHA 校验前端提交的 payload。
+// NewALTCHAChallenge 生成一个 PBKDF2 挑战，返回可直接 JSON 输出的对象
+// （ALTCHA widget 直接吃它，不要包 {code,data}）。
 //
-// payload 是 base64 编码的 JSON（ALTCHA widget 的默认输出）。
-// hmacKey 是管理员在后台填的密钥，和前端生成 challenge 时用的必须是同一个。
+// ttl > 0 时挑战带过期时间，过期 payload 校验直接判失败。
+func NewALTCHAChallenge(hmacKey string, cost int, ttl time.Duration) (map[string]any, error) {
+	opts := altcha.CreateChallengeOptions{
+		Algorithm:           ALTCHAAlgorithm,
+		Cost:                NormalizeALTCHACost(cost),
+		DeriveKey:           altcha.DeriveKeyPBKDF2(),
+		HMACSignatureSecret: hmacKey,
+		KeyLength:           ALTCHAKeyLength,
+	}
+	if ttl > 0 {
+		exp := time.Now().Add(ttl)
+		opts.ExpiresAt = &exp
+	}
+	ch, err := altcha.CreateChallenge(opts)
+	if err != nil {
+		return nil, err
+	}
+	// 转成 map 直接输出：保留库的字段结构（parameters/signature），
+	// 避免自己拼 JSON 时漏字段或写错名字。
+	raw, err := json.Marshal(ch)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// VerifyALTCHA 校验 widget 提交的 payload（base64 JSON {challenge, solution}）。
 //
 // 返回值 verified 表示放行；reason 只用于日志。
+// hmacKey 为空视为功能未启用（与旧实现一致：调用方本不该走到这里，兜底放行）。
 func VerifyALTCHA(payload, hmacKey string) (verified bool, reason string) {
 	return verifyALTCHAAt(payload, hmacKey, time.Now())
 }
@@ -144,7 +120,6 @@ func VerifyALTCHA(payload, hmacKey string) (verified bool, reason string) {
 func verifyALTCHAAt(payload, hmacKey string, now time.Time) (verified bool, reason string) {
 	hmacKey = strings.TrimSpace(hmacKey)
 	if hmacKey == "" {
-		// 没配 key：功能未启用，调用方本不该走到这里，兜底放行
 		return true, "altcha-not-configured"
 	}
 
@@ -162,69 +137,43 @@ func verifyALTCHAAt(payload, hmacKey string, now time.Time) (verified bool, reas
 		}
 	}
 
-	var p altchaPayload
+	var p altcha.Payload
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return false, "altcha-bad-json"
 	}
-	if p.Challenge == "" || p.Salt == "" || p.Signature == "" {
+	if len(p.Challenge.Parameters.Algorithm) == 0 || p.Challenge.Signature == "" {
 		return false, "altcha-incomplete-payload"
 	}
+	// 只认 PBKDF2：payload 里带 SHA 算法说明是伪造/旧版，直接拒。
+	if !strings.EqualFold(p.Challenge.Parameters.Algorithm, ALTCHAAlgorithm) {
+		return false, "altcha-unsupported-algorithm"
+	}
 
-	// 重算 challenge = hash(salt + number)
-	expectedChallenge, err := altchaHash(p.Algorithm, p.Salt+fmt.Sprint(p.Number))
+	res, err := altcha.VerifySolution(altcha.VerifySolutionOptions{
+		Challenge:           p.Challenge,
+		Solution:            p.Solution,
+		DeriveKey:           altcha.DeriveKeyPBKDF2(),
+		HMACSignatureSecret: hmacKey,
+	})
 	if err != nil {
-		return false, "altcha-hash-error"
+		return false, "altcha-verify-error"
 	}
-	if subtle.ConstantTimeCompare([]byte(expectedChallenge), []byte(p.Challenge)) != 1 {
-		return false, "altcha-challenge-mismatch"
-	}
-
-	// 重算 signature = hmac(key, challenge)
-	expectedSignature, err := altchaHmac(p.Algorithm, expectedChallenge, hmacKey)
-	if err != nil {
-		return false, "altcha-hmac-error"
-	}
-	if subtle.ConstantTimeCompare([]byte(expectedSignature), []byte(p.Signature)) != 1 {
-		return false, "altcha-signature-mismatch"
-	}
-
-	// 验签到这一步已经证明 salt 没被改过，expires 现在可以信
-	if altchaExpired(p.Salt, now) {
+	switch {
+	case res.Expired:
 		return false, "altcha-expired"
+	case res.InvalidSignature != nil && *res.InvalidSignature:
+		return false, "altcha-bad-signature"
+	case res.InvalidSolution != nil && *res.InvalidSolution:
+		return false, "altcha-bad-solution"
+	}
+	if !res.Verified {
+		return false, "altcha-not-verified"
 	}
 
-	// 防重放：同一个 payload 只能用一次
-	if !altchaClaimSignature(p.Signature, now) {
+	// 防重放：同一个 challenge signature 只能用一次。
+	if !altchaClaimSignature(p.Challenge.Signature, now) {
 		return false, "altcha-replayed"
 	}
 
 	return true, ""
-}
-
-// NewALTCHAChallenge 给需要服务端下发 challenge 的场景用（目前前端自生成，用不到）。
-// 保留它是为了后面「服务端控制难度/过期」的扩展，不接也没关系。
-func NewALTCHAChallenge(hmacKey, salt string, number int64, algorithm string) (map[string]any, error) {
-	if algorithm == "" {
-		algorithm = "SHA-256"
-	}
-	if !strings.HasSuffix(salt, "&") {
-		salt += "&"
-	}
-	challenge, err := altchaHash(algorithm, salt+fmt.Sprint(number))
-	if err != nil {
-		return nil, err
-	}
-	signature, err := altchaHmac(algorithm, challenge, hmacKey)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{
-		"algorithm": algorithm,
-		"challenge": challenge,
-		// 官方 Go 库用 maxNumber，规范文档写 maxnumber，两个都发省得赌版本
-		"maxNumber": 1000000,
-		"maxnumber": 1000000,
-		"salt":      salt,
-		"signature": signature,
-	}, nil
 }

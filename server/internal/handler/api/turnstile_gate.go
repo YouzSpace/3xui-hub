@@ -7,8 +7,6 @@ package api
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"strconv"
 	"strings"
 	"time"
@@ -117,7 +115,7 @@ func (h *Handler) decryptCaptchaSecret(encrypted string) string {
 func (h *Handler) handleALTCHAChallenge(c *gin.Context) {
 	values, err := h.store.SiteConfigMany(c.Request.Context(),
 		[]string{"captcha_provider", "captcha_fallback", "altcha_hmac_key",
-			"altcha_max_number", "altcha_ttl_minutes"})
+			"altcha_cost", "altcha_ttl_minutes"})
 	if err != nil {
 		fail(c, "服务器错误", 500)
 		return
@@ -136,43 +134,23 @@ func (h *Handler) handleALTCHAChallenge(c *gin.Context) {
 		return
 	}
 
-	// 难度和有效期都可配（后台「设置 → 人机验证」里调），库里的值非法时回默认
-	maxNumber := int64(1000000)
-	if n, err := strconv.ParseInt(strings.TrimSpace(values["altcha_max_number"]), 10, 64); err == nil && n >= 10000 && n <= 10000000 {
-		maxNumber = n
+	// PBKDF2 cost 和有效期可配（后台「设置 → 人机验证」里调），库里的值非法时回默认。
+	cost := 0 // NewALTCHAChallenge 内部按 ALTCHADefaultCost 处理 0/越界
+	if n, err := strconv.Atoi(strings.TrimSpace(values["altcha_cost"])); err == nil {
+		cost = n
 	}
 	ttlMinutes := int64(10)
 	if n, err := strconv.ParseInt(strings.TrimSpace(values["altcha_ttl_minutes"]), 10, 64); err == nil && n >= 1 && n <= 60 {
 		ttlMinutes = n
 	}
 
-	// salt 每次随机，加 expires 参数让它有有效期（ALTCHA 会把 params 拼进 salt）
-	buf := make([]byte, 12)
-	if _, err := rand.Read(buf); err != nil {
-		fail(c, "服务器错误", 500)
-		return
-	}
-	salt := hex.EncodeToString(buf) + "?expires=" +
-		strconv.FormatInt(time.Now().Add(time.Duration(ttlMinutes)*time.Minute).Unix(), 10)
-
-	// number 决定难度：随机取一个 0..maxNumber 的值，前端从 0 开始找，平均试一半
-	numBuf := make([]byte, 8)
-	_, _ = rand.Read(numBuf)
-	number := int64(0)
-	for _, b := range numBuf {
-		number = number<<8 | int64(b)
-	}
-	number %= maxNumber
-
-	challenge, err := httpx.NewALTCHAChallenge(key, salt, number, "SHA-256")
+	challenge, err := httpx.NewALTCHAChallenge(key, cost, time.Duration(ttlMinutes)*time.Minute)
 	if err != nil {
 		fail(c, "服务器错误", 500)
 		return
 	}
-	challenge["maxNumber"] = maxNumber
-	challenge["maxnumber"] = maxNumber
 	// 这里故意不套 {code, data}：ALTCHA widget 直接吃这个 JSON，
-	// 包一层它解析不出 algorithm/challenge，界面上只会显示
+	// 包一层它解析不出 parameters/signature，界面上只会显示
 	// "Verification failed. Try again later."
 	c.PureJSON(200, challenge) // PureJSON：salt 里的 & 别转成 &
 }
