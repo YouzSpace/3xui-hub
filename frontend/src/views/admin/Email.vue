@@ -283,31 +283,12 @@
             <p class="email-rate-desc">同一 IP 每小时最多请求几次发码（找回密码 + 注册合计）</p>
           </div>
           <div class="email-rate-item">
-            <label class="email-label">验证码试错上限（次）</label>
-            <Input v-model="form.rate_verify_max_attempts" type="number" placeholder="10" />
-            <p class="email-rate-desc">同一邮箱错几次验证码后被锁定</p>
-          </div>
-          <div class="email-rate-item">
-            <label class="email-label">试错锁定时长（秒）</label>
-            <Input v-model="form.rate_verify_lock_seconds" type="number" placeholder="300" />
-            <p class="email-rate-desc">试错超限后锁多久，期间正确验证码也不放行</p>
-          </div>
-          <div class="email-rate-item">
-            <label class="email-label">登录失败上限（次）</label>
-            <Input v-model="form.rate_login_max_attempts" type="number" placeholder="5" />
-            <p class="email-rate-desc">邮箱密码登录错几次后锁定</p>
-          </div>
-          <div class="email-rate-item">
-            <label class="email-label">登录锁定时长（秒）</label>
-            <Input v-model="form.rate_login_lock_seconds" type="number" placeholder="300" />
-            <p class="email-rate-desc">登录锁定后多久可以重试</p>
-          </div>
-          <div class="email-rate-item">
-            <label class="email-label">注册 IP 上限（个/小时）</label>
-            <Input v-model="form.rate_register_ip_hourly" type="number" placeholder="10" />
-            <p class="email-rate-desc">同一 IP 每小时最多注册几个账号</p>
+            <label class="email-label">全站每小时发信上限（封）</label>
+            <Input v-model="form.rate_code_global_hourly" type="number" placeholder="200" />
+            <p class="email-rate-desc">所有 IP 合计每小时最多发几封验证码，填 0 表示不限制。挡住分布式批量刷码。</p>
           </div>
         </div>
+        <p class="email-rate-desc">登录 / 注册 / 验证码试错的限流统一在「设置 → 安全 → 限流规则」里配置。</p>
       </Card>
     </template>
 
@@ -705,15 +686,21 @@ const switchTab = (key) => {
 
 // 限流默认值：与后端 config/panel.php 的 ratelimit 段、后台校验规则保持一致。
 // 后端没配过时 show() 回的是空串，空串会被 load() 补回这里的默认值（空串提交回去也合法，但输入框会空着）。
+// 登录 / 注册 / 验证码试错已搬到「设置 → 安全 → 限流规则」，本页只留发码三件套与全站上限。
+// 这几个键虽仍在后端 getEmail 的返回里，但本页不再展示也不该回写 ——
+// 否则在安全页改过的值会被本页自动保存用旧值盖回去（两个页面各持一份快照）。
+const MOVED_RATE_KEYS = [
+  'rate_login_max_attempts',
+  'rate_login_lock_seconds',
+  'rate_register_ip_hourly',
+  'rate_verify_max_attempts',
+  'rate_verify_lock_seconds',
+]
 const RATE_DEFAULTS = {
   rate_code_interval: 60,
   rate_code_per_day: 10,
   rate_code_ip_hourly: 20,
-  rate_verify_max_attempts: 10,
-  rate_verify_lock_seconds: 300,
-  rate_login_max_attempts: 5,
-  rate_login_lock_seconds: 300,
-  rate_register_ip_hourly: 10,
+  rate_code_global_hourly: 200,
 }
 
 const form = ref({
@@ -797,7 +784,7 @@ const load = async () => {
       if (form.value.mail_send_interval_ms === '' || form.value.mail_send_interval_ms === null || form.value.mail_send_interval_ms === undefined) {
         form.value.mail_send_interval_ms = 0
       }
-      savedFormSnap = JSON.stringify(form.value)   // 自动保存基线：加载出来的值不算「修改」
+      savedFormSnap = JSON.stringify(buildEmailPayload())   // 自动保存基线：加载出来的值不算「修改」
     }
   } catch (e) {
     // 读取失败保持静默：后端 save() 已挡空值覆盖（见 EmailController::save 保护逻辑），
@@ -845,16 +832,25 @@ const autoSaveToast = () => {
   }
 }
 
+// 本页已搬走的限流键不再随邮件配置提交（见 MOVED_RATE_KEYS）；
+// 提交副本，便于用副本做快照比对而不改本地 form。
+const buildEmailPayload = () => {
+  const payload = { ...form.value }
+  for (const k of MOVED_RATE_KEYS) delete payload[k]
+  return payload
+}
+
 const saveForm = async () => {
-  const snap = JSON.stringify(form.value)
+  const payload = buildEmailPayload()
+  const snap = JSON.stringify(payload)
   if (snap === savedFormSnap) return
   try {
     // 序号先自增：这个请求一旦发出，任何更早发出的加载响应都作废，不许再覆盖本地
     formSaveSeq++
-    await adminApi.saveEmail(form.value)
+    await adminApi.saveEmail(payload)
     savedFormSnap = snap
     // 保存成功且本地仍是提交时那份 → 无未保存修改；提交后又被改过则保持脏标记
-    formDirty = JSON.stringify(form.value) !== snap
+    formDirty = JSON.stringify(buildEmailPayload()) !== snap
     autoSaveToast()
   } catch (e) {
     toast.error(e?.message || '保存失败')
@@ -866,8 +862,8 @@ const onTest = async () => {
   loading.value = true
   try {
     // 先保存当前配置（同步基线，避免自动保存重复提交），再用保存的值测试
-    await adminApi.saveEmail(form.value)
-    savedFormSnap = JSON.stringify(form.value)
+    await adminApi.saveEmail(buildEmailPayload())
+    savedFormSnap = JSON.stringify(buildEmailPayload())
     // 选了池号就用池号发（不选 = 站点默认账号）；空串按「不选」处理
     await adminApi.testEmail(testTo.value, testAccount.value || undefined)
     toast.success('已发送，请检查邮箱（含垃圾箱）')
@@ -1512,7 +1508,7 @@ const logSceneText = {
 // ===== 自动保存监听：值没变（加载/回读）不触发；真实修改停手 800ms 后提交 =====
 // 偏离已存基线 = 有未保存修改 → 置脏标记；加载回来的数据若赶上脏标记会被丢弃（见 load）。
 watch(form, () => {
-  if (JSON.stringify(form.value) === savedFormSnap) return
+  if (JSON.stringify(buildEmailPayload()) === savedFormSnap) return
   formDirty = true
   clearTimeout(formTimer)
   formTimer = setTimeout(saveForm, 800)

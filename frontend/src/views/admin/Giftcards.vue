@@ -302,6 +302,65 @@ const folderDeleteTarget = ref(null)
 const folderDeleteWithCodes = ref(false)
 const folderDeleting = ref(false)
 
+/* ── 兑换限流：复用站点的 rate-limits 配置（只读写这两个键）──
+   兑换接口按 IP 计失败次数，连错超过上限后锁一段时间，挡住撞码。
+   本页没有独立的配置保存接口，所以保存时只 PUT 这两个键（后端忽略未提及的键）。 */
+const redeem = ref({ max_attempts: '5', lock_seconds: '300' })
+const redeemSaving = ref(false)
+
+const loadRedeem = async () => {
+  if (typeof adminApi.getRateLimits !== 'function') return
+  try {
+    const data = await adminApi.getRateLimits()
+    if (!data || typeof data !== 'object') return
+    if (data.rate_redeem_max_attempts !== undefined && data.rate_redeem_max_attempts !== '') {
+      redeem.value.max_attempts = String(data.rate_redeem_max_attempts)
+    }
+    if (data.rate_redeem_lock_seconds !== undefined && data.rate_redeem_lock_seconds !== '') {
+      redeem.value.lock_seconds = String(data.rate_redeem_lock_seconds)
+    }
+  } catch (e) {
+    // 后端未合入 / 读取失败：保持默认值，保存时再报错
+  }
+}
+
+const onRedeemNumber = (field, raw) => {
+  redeem.value[field] = String(raw ?? '').replace(/[^\d]/g, '').slice(0, 7)
+}
+
+const saveRedeem = async () => {
+  const max = String(redeem.value.max_attempts ?? '')
+  const lock = String(redeem.value.lock_seconds ?? '')
+  if (!/^\d+$/.test(max) || Number(max) > 1000000) {
+    toast.error('失败上限请填 0 ~ 1000000 的整数')
+    return
+  }
+  if (!/^\d+$/.test(lock) || Number(lock) > 1000000) {
+    toast.error('锁定秒请填 0 ~ 1000000 的整数')
+    return
+  }
+  if (typeof adminApi.saveRateLimits !== 'function') {
+    toast.error('当前版本暂不支持保存兑换限流')
+    return
+  }
+  redeemSaving.value = true
+  try {
+    const data = await adminApi.saveRateLimits({
+      rate_redeem_max_attempts: max,
+      rate_redeem_lock_seconds: lock,
+    })
+    if (data && typeof data === 'object') {
+      if (data.rate_redeem_max_attempts !== undefined) redeem.value.max_attempts = String(data.rate_redeem_max_attempts)
+      if (data.rate_redeem_lock_seconds !== undefined) redeem.value.lock_seconds = String(data.rate_redeem_lock_seconds)
+    }
+    toast.success('已保存，立即生效')
+  } catch (e) {
+    toast.error(e.message || '保存失败')
+  } finally {
+    redeemSaving.value = false
+  }
+}
+
 const openFolderDelete = (f) => {
   folderDeleteTarget.value = f
   folderDeleteWithCodes.value = false
@@ -337,7 +396,7 @@ const submitFolderDelete = async () => {
   }
 }
 
-onMounted(load)
+onMounted(() => { load(); loadRedeem() })
 </script>
 
 <template>
@@ -502,6 +561,39 @@ onMounted(load)
         </Button>
       </div>
     </div>
+
+    <!-- 兑换限流：按 IP 统计输错次数，连错太多后锁一段时间，挡住撞码 -->
+    <Card class="gc-redeem">
+      <template #header>
+        <h2 class="gc-redeem-title">兑换限流</h2>
+      </template>
+      <p class="gc-redeem-sub">同一 IP 连续输错这么多次后锁定，锁定期内即使输对也不放行。填 0 表示不限制。</p>
+      <div class="gc-redeem-grid">
+        <label class="ch-field-6">
+          <span class="gc-label">失败上限（次）</span>
+          <Input
+            :model-value="redeem.max_attempts"
+            inputmode="numeric"
+            placeholder="5"
+            data-test="redeem-max-attempts"
+            @update:model-value="(v) => onRedeemNumber('max_attempts', v)"
+          />
+        </label>
+        <label class="ch-field-6">
+          <span class="gc-label">锁定时长（秒）</span>
+          <Input
+            :model-value="redeem.lock_seconds"
+            inputmode="numeric"
+            placeholder="300"
+            data-test="redeem-lock-seconds"
+            @update:model-value="(v) => onRedeemNumber('lock_seconds', v)"
+          />
+        </label>
+        <div class="gc-redeem-actions">
+          <Button variant="primary" size="sm" :loading="redeemSaving" @click="saveRedeem">保存</Button>
+        </div>
+      </div>
+    </Card>
 
     <Modal v-model="createOpen" title="生成余额兑换码" width="480px">
       <div class="gc-form">
