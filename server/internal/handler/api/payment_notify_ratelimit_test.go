@@ -14,7 +14,7 @@ import (
 )
 
 func TestPaymentNotifyOverLimitReturnsPlainFAIL(t *testing.T) {
-	h := newNotifyFixture(t, map[string]string{"rate_payment_notify_per_minute": "2"})
+	h, store := newNotifyFixture(t, map[string]string{"rate_payment_notify_per_minute": "2"})
 	const ip = "198.51.100.44"
 
 	// 前两次在额度内：照常走 HandleNotify（订单不存在 → FAIL，但这是业务应答）。
@@ -41,10 +41,16 @@ func TestPaymentNotifyOverLimitReturnsPlainFAIL(t *testing.T) {
 	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
 		t.Fatalf("Content-Type 应为 text/html，得到 %q", ct)
 	}
+	// 关键区分点：限流命中时**不查订单**，所以 OrderByNo 只被前两次调用。
+	// 没有这条断言，「限流 FAIL」和「订单不存在 FAIL」在响应上无法区分，
+	// 变异验证（删掉限流调用）测不出来。
+	if store.lookups != 2 {
+		t.Fatalf("限流命中后不应再查订单：期望 OrderByNo 调用 2 次，实际 %d 次", store.lookups)
+	}
 }
 
 func TestPaymentNotifyToggleOffNeverLimits(t *testing.T) {
-	h := newNotifyFixture(t, map[string]string{
+	h, _ := newNotifyFixture(t, map[string]string{
 		"rate_payment_notify_enabled":    "0",
 		"rate_payment_notify_per_minute": "1",
 	})
