@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"controlhub-server/internal/httpx"
@@ -44,6 +45,16 @@ type AdminAuthRoutes struct {
 	// lookupSiteTitle 取站点标题作为 2FA 二维码的 issuer。
 	// 白标铁律：这里绝不能硬编码品牌名，必须读站点配置；nil 时回落查 site_configs。
 	lookupSiteTitle func(ctx context.Context) (string, error)
+
+	// rateConfigLoader 从 site_configs 读登录限流的 8 项 + 开关（安全改造 2026-12）。
+	// 默认实现查库；nil 表示未接线（单测/精简部署，保持 env/默认值不刷新）。
+	rateConfigLoader func(ctx context.Context) (map[string]string, error)
+
+	// 配置缓存状态（refreshFromConfig 读写）。cfgMu 保护这三个字段。
+	cfgMu      sync.Mutex
+	cfgFetched bool
+	cfgAt      time.Time
+	cfgVersion uint64
 }
 
 // adminCredentials 是登录校验要用到的管理员凭据快照。
@@ -60,11 +71,18 @@ func NewAdminAuthRoutes(app *httpx.App, db *sql.DB) *AdminAuthRoutes {
 	h := &AdminAuthRoutes{app: app, db: db, now: time.Now, auth: newLoginGuardFromEnv()}
 	h.lookupAdmin = h.queryAdminByUsername
 	h.auditLogin = h.insertLoginFailureAudit
+	h.rateConfigLoader = h.loadLoginRateConfig
 	return h
 }
 
 // SetAppKey 注入 Crypt 密钥（人机验证 secret 解密用）。不注入时人机验证自动降级为未启用。
 func (h *AdminAuthRoutes) SetAppKey(key []byte) { h.appKey = key }
+
+// SetRateConfigLoader 注入登录限流参数的 DB 来源（cmd/server 用 adminSQLStore 的
+// SiteConfigMany 包装）。不注入时保持 env/默认值，不做 60 秒刷新。
+func (h *AdminAuthRoutes) SetRateConfigLoader(loader func(ctx context.Context) (map[string]string, error)) {
+	h.rateConfigLoader = loader
+}
 
 // queryAdminByUsername 是 lookupAdmin 的生产实现。
 func (h *AdminAuthRoutes) queryAdminByUsername(ctx context.Context, username string) (*adminCredentials, error) {
@@ -113,10 +131,14 @@ func (h *AdminAuthRoutes) Login(c *gin.Context) {
 		return
 	}
 
+	// 先把阈值从 site_configs 刷新一次（60 秒缓存，契约 1.4），让后台改的参数立即生效。
+	h.refreshFromConfig(c.Request.Context())
+
 	ip := c.ClientIP()
 	// 判锁排在查库之前：限流/锁定期内连正确密码也拒，也不做任何凭据比对
 	// （爆破方拿不到「密码对了」这个信号，账号是否存在同样不泄露）。
 	// 先判后记：第 N+1 次请求被判限，本次不再计入 IP 窗口（否则窗口会被自己越推越满）。
+	// 开关关闭时 blocked 恒放行（仍会 recordAttempt / recordFailure 记账与审计）。
 	if locked, retryAfter := h.auth.blocked(ip, body.Username); locked {
 		h.failLocked(c, retryAfter)
 		return

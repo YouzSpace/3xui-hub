@@ -33,8 +33,9 @@ import (
 )
 
 const (
-	// subResetInterval 是同一用户两次重置之间的最小间隔。
+	// subResetInterval 是同一用户两次重置之间的最小间隔（site_configs 缺省值）。
 	// 24 小时：正常用户一辈子点不了几次；泄漏事故里也来得及处理。
+	// 运行时以 rate_sub_reset_interval_hours 为准（见 subResetIntervalOf），本常量只作回退。
 	subResetInterval = 24 * time.Hour
 	// subResetCachePrefix 是限频键前缀（与 rate:* 那批共用 cache 表）。
 	subResetCachePrefix = "user:reset-sub:"
@@ -55,14 +56,19 @@ func (e *UserExtras) handleResetSubscription(c *gin.Context) {
 	ctx := c.Request.Context()
 	now := e.handler.now()
 
-	// ── 限频：24 小时内只能一次 ──
+	// ── 限频：默认 24 小时内只能一次，间隔取 rate_sub_reset_interval_hours ──
+	// 开关 rate_sub_reset_enabled 关闭 = 完全不限制间隔（契约 1.1）。
+	limits := e.handler.loadRateLimits(ctx)
+	interval := e.subResetIntervalOf(limits)
 	key := subResetCachePrefix + itoa64(u.ID)
-	if raw, ok, err := e.handler.cache.Get(ctx, key); err == nil && ok {
-		if at, perr := parseCacheTime(raw); perr == nil {
-			if remain := subResetInterval - now.Sub(at); remain > 0 {
-				fail(c, "重置太频繁：24 小时内只能重置一次，请约 "+humanSpan(remain)+"后再试",
-					subResetRateCode)
-				return
+	if limits.Toggles.SubReset && interval > 0 {
+		if raw, ok, err := e.handler.cache.Get(ctx, key); err == nil && ok {
+			if at, perr := parseCacheTime(raw); perr == nil {
+				if remain := interval - now.Sub(at); remain > 0 {
+					fail(c, "重置太频繁："+humanSpan(interval)+"内只能重置一次，请约 "+humanSpan(remain)+"后再试",
+						subResetRateCode)
+					return
+				}
 			}
 		}
 	}
@@ -80,8 +86,11 @@ func (e *UserExtras) handleResetSubscription(c *gin.Context) {
 	}
 
 	// 记限频（失败不影响本次重置结果，只记一条日志）。
-	if err := e.handler.cache.Put(ctx, key, now.Format(time.RFC3339), subResetInterval); err != nil {
-		e.handler.logger.Printf("重置订阅：写限频键失败（忽略）user=%d: %v", u.ID, err)
+	// 开关关闭时不记：保持「完全放行」的语义，避免恢复开关后误锁正常用户。
+	if limits.Toggles.SubReset && interval > 0 {
+		if err := e.handler.cache.Put(ctx, key, now.Format(time.RFC3339), interval); err != nil {
+			e.handler.logger.Printf("重置订阅：写限频键失败（忽略）user=%d: %v", u.ID, err)
+		}
 	}
 
 	// 节点侧按新凭据重建。失败只记日志：本地已经换完了，回滚反而更糟，
@@ -104,12 +113,23 @@ func (e *UserExtras) handleResetSubscription(c *gin.Context) {
 	), "订阅已重置，旧链接立即失效；当前登录不受影响")
 }
 
+// subResetIntervalOf 把 rate_sub_reset_interval_hours 换算成时间间隔。
+// 配 0 / 负数 / 解析失败按「不限制」处理（返回 0）；缺省值由 loadRateLimits 补 24。
+// 开关关闭时调用方不会查这段，返回值无意义。
+func (e *UserExtras) subResetIntervalOf(l rateLimits) time.Duration {
+	hours := l.SubResetIntervalHours
+	if hours <= 0 {
+		return 0
+	}
+	return time.Duration(hours) * time.Hour
+}
+
 // rebuildNodeCredentials 在凭据换新后，把该用户在各节点上的 client 删掉并用新 uuid 重建。
 //
 // 为什么不再自己拼 node_api_commands：这里原先直接 INSERT `rmu`/`adu` 两行（api 包不能
 // 反向依赖 admin 包，所以手写了一遍）。那条路径有两个硬伤，2026-11-04 线上真实踩到：
 //
-//  1. 只选了 `driver_type IN (NULL,'','xray')` 的节点，**3x-ui 节点被整台漏掉** ——
+//  1. 只选了 `driver_type IN (NULL,”,'xray')` 的节点，**3x-ui 节点被整台漏掉** ——
 //     换完 uuid 后那几台上的旧凭据还在，订阅里它们的链接照旧用旧 uuid，表现为
 //     「一更新订阅，除 3x-ui 那两台外全断」；
 //  2. 手拼的载荷与 agent 契约不符：`rmu` 要 `{"tag","emails":[]}`、`adu` 要
