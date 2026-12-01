@@ -42,3 +42,6 @@ task_plan.md
 findings.md
 progress.md
 .planning/
+
+# 给 AI 的项目规矩，本地文件不入库
+AGENTS.md
