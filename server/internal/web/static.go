@@ -15,6 +15,8 @@ import (
 	"path"
 	"strings"
 	"time"
+
+	"controlhub-server/internal/httpx"
 )
 
 // apiPrefixes 是后端专属路径前缀：这些路径不参与 SPA fallback，由调用方按 API 口径回 404。
@@ -92,8 +94,36 @@ func isFile(fsys fs.FS, name string) bool {
 
 // serveIndex 输出 index.html。ServeContent 顺带处理 HEAD / Range / 条件请求；
 // 零值 modtime 表示不生成 Last-Modified，配合 Cache-Control: no-cache 每次都会重新校验。
+//
+// 管理端路径注入（安全改造 · 任务 C）：在 </head> 前插入
+// <script>window.__ADMIN_PATH__="<当前路径>";</script>，前端据此拼后台页面与接口前缀。
+// 每次请求现算（不缓存 HTML）：保存新路径后刷新页面就拿到新值。
+// CSP 目前是 Report-Only，内联脚本不会被拦；将来若收紧为强制 CSP，需给这段脚本发 nonce。
 func serveIndex(w http.ResponseWriter, r *http.Request, index []byte) {
+	body := injectAdminPath(index, httpx.GetAdminPath())
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
-	http.ServeContent(w, r, "index.html", time.Time{}, bytes.NewReader(index))
+	http.ServeContent(w, r, "index.html", time.Time{}, bytes.NewReader(body))
+}
+
+// injectAdminPath 把当前管理端路径作为 window.__ADMIN_PATH__ 注入 index.html。
+//
+// 插在 </head> 之前；找不到 </head>（自定义构建/异常 dist）时原样返回，
+// 不能让「注入失败」把整站搞成白屏 —— 前端 adminPath.js 有默认值 admin 兜底。
+// 路径本身已过 ValidateAdminPath（小写字母/数字/连字符），不含引号，直接拼进字符串安全。
+func injectAdminPath(index []byte, adminPath string) []byte {
+	const marker = "</head>"
+	pos := bytes.Index(index, []byte(marker))
+	if pos < 0 {
+		return index
+	}
+	if adminPath == "" {
+		return index
+	}
+	snippet := `<script>window.__ADMIN_PATH__="` + adminPath + `";</script>`
+	out := make([]byte, 0, len(index)+len(snippet))
+	out = append(out, index[:pos]...)
+	out = append(out, []byte(snippet)...)
+	out = append(out, index[pos:]...)
+	return out
 }

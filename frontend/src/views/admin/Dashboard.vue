@@ -32,6 +32,7 @@ import TrafficPanel from '@/components/admin/TrafficPanel.vue'
 import { useToast } from '@/components/ui/Toast.vue'
 import { adminApi } from '@/api/admin'
 import { chartGeometry } from '@/utils/chart'
+import { adminUrl } from '@/utils/adminPath'
 import { finite, formatBytes, formatPercent, formatSpeed, peakTime, sumOrNull } from '@/utils/format'
 
 /* ── 业务概览 ──────────────────────────────────────────────── */
@@ -457,7 +458,7 @@ onActivated(load)
         <Card class="dsh-recent-card">
           <div class="dsh-section-head">
             <h2 class="dsh-section-title">最近用户 <span class="dsh-count">{{ userTotal }}</span></h2>
-            <RouterLink to="/admin/users" class="dsh-link">查看全部</RouterLink>
+            <RouterLink :to="adminUrl('/users')" class="dsh-link">查看全部</RouterLink>
           </div>
           <ul v-if="users.length" class="dsh-recent">
             <li v-for="u in users" :key="u.id" class="dsh-recent-item">
