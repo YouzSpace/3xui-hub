@@ -7,6 +7,7 @@ package api
 
 import (
 	"context"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -112,8 +113,23 @@ func (h *Handler) decryptCaptchaSecret(encrypted string) string {
 // GET /api/captcha/altcha-challenge
 // 返回 {algorithm, challenge, maxNumber, salt, signature}，前端塞进 <altcha-widget>。
 // provider 不是 altcha 时返回 404：前端据此判断要不要渲染这个 widget。
+//
+// 限流（安全改造 2026-12，契约 1.1/1.2）：按来源 IP 每分 rate_captcha_challenge_per_minute。
+// 取挑战要跑一次 PBKDF2 签名，不限流等于把 CPU 交给扫描器。开关关闭时完全放行。
 func (h *Handler) handleALTCHAChallenge(c *gin.Context) {
-	values, err := h.store.SiteConfigMany(c.Request.Context(),
+	ctx := c.Request.Context()
+	limits := h.loadRateLimits(ctx)
+	if blocked, err := h.captchaChallengeBlocked(ctx, clientIP(c), limits); err != nil {
+		h.logger.Printf("altcha-challenge 限流查询失败: %v", err)
+	} else if blocked {
+		failStatus(c, rateTooOftenMsg, 429, http.StatusTooManyRequests)
+		return
+	}
+	if err := h.recordCaptchaChallenge(ctx, clientIP(c), limits); err != nil {
+		h.logger.Printf("altcha-challenge 记数失败: %v", err)
+	}
+
+	values, err := h.store.SiteConfigMany(ctx,
 		[]string{"captcha_provider", "captcha_fallback", "altcha_hmac_key",
 			"altcha_cost", "altcha_ttl_minutes"})
 	if err != nil {
