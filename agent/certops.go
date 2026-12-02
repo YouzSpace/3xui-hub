@@ -248,14 +248,17 @@ func loadOrCreateAccountKey() (crypto.PrivateKey, error) {
 }
 
 // legoIssue 用 lego 签发（http-01 / dns-01），返回证书链与私钥 PEM。
-func legoIssue(domain, method, dnsToken, email string) (certPEM, keyPEM []byte, err error) {
+//
+// acmeDir 只认 "staging"（其余一律正式环境）：测试签发时切到 LE staging，
+// 签出来的证书浏览器不信任，但不会消耗正式环境的每周签发限额。
+func legoIssue(domain, method, dnsToken, email, acmeDir string) (certPEM, keyPEM []byte, err error) {
 	accountKey, err := loadOrCreateAccountKey()
 	if err != nil {
 		return nil, nil, err
 	}
 	user := &legoUser{Email: email, key: accountKey}
 	config := lego.NewConfig(user)
-	config.CADirURL = lego.LEDirectoryProduction
+	config.CADirURL = acmeDirectory(acmeDir)
 	config.Certificate.KeyType = certcrypto.EC256
 
 	client, err := lego.NewClient(config)
@@ -302,6 +305,16 @@ func legoIssue(domain, method, dnsToken, email string) (certPEM, keyPEM []byte, 
 	return certs.Certificate, certs.PrivateKey, nil
 }
 
+// acmeDirectory 把面板下发的 acme_dir 折成 LE 目录 URL。
+// 只认 "staging"（大小写与空白不敏感），其余一律正式环境 —— 不认识的取值
+// 宁可签正式证书，也不要静默切到一个会签出无效证书的环境。
+func acmeDirectory(acmeDir string) string {
+	if strings.EqualFold(strings.TrimSpace(acmeDir), "staging") {
+		return lego.LEDirectoryStaging
+	}
+	return lego.LEDirectoryProduction
+}
+
 // atomicWrite 原子写（tmp + rename）：并发读方（nginx / xray）不会读到半截文件。
 func atomicWrite(path string, data []byte, perm os.FileMode) error {
 	tmp := path + ".tmp"
@@ -323,6 +336,9 @@ func runCertIssue(_ Paths, cmd Command) AckResult {
 		// DNSToken Cloudflare API Token（method=dns-01 时必填）。
 		// 由面板从 site_configs 解密后随命令下发，agent 不在本地落盘。
 		DNSToken string `json:"dns_token"`
+		// AcmeDir 为空 = Let's Encrypt 正式环境；"staging" = 测试环境。
+		// 由面板的 PANEL_ACME_STAGING 开关决定，用于验证签发链路而不消耗正式限额。
+		AcmeDir string `json:"acme_dir"`
 		// Force = 面板要求「立即重签」。lego 的 Obtain 每次都走完整签发流程，
 		// 这个字段目前只用于面板语义（是否来自手工触发），agent 侧不需要分支。
 		Force bool `json:"force"`
@@ -354,7 +370,7 @@ func runCertIssue(_ Paths, cmd Command) AckResult {
 		return marshalCertAck(cmd.ID, false, certIssueResult{Reason: "创建证书目录失败: " + err.Error()})
 	}
 
-	certPEM, keyPEM, err := legoIssue(domain, method, payload.DNSToken, email)
+	certPEM, keyPEM, err := legoIssue(domain, method, payload.DNSToken, email, payload.AcmeDir)
 	if err != nil {
 		return marshalCertAck(cmd.ID, false, certIssueResult{Reason: "lego 签发失败: " + err.Error()})
 	}

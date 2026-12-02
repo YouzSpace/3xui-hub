@@ -93,7 +93,33 @@ func wsServerName(ib Inbound) string {
 		return ""
 	}
 	sn, _ := tls["serverName"].(string)
-	return strings.TrimSpace(sn)
+	sn = strings.TrimSpace(sn)
+	if !plainHostName(sn) {
+		// 填的不是能直接拼地址的纯域名（带协议/端口/伪装假域名等）：回落节点 host。
+		// 订阅地址是把 host 直接拼成 host:port 的，坏值会生成连不上的链接。
+		return ""
+	}
+	return sn
+}
+
+// plainHostName 判定 serverName 能否直接当连接地址用：只接受纯域名/IPv4
+// （字母数字与 . - _），且必须含点。
+//
+// 拒绝的典型值：https://a.example.com（带协议）、a.example.com:443（带端口）、
+// localhost（拼不出合法连接地址）、伪装假域名里的中文/空格。
+func plainHostName(s string) bool {
+	if s == "" || len(s) > 253 || !strings.Contains(s, ".") {
+		return false
+	}
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '.' || r == '-' || r == '_':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // HostOf 复刻 hostOf()：dest 串 → 主机名。

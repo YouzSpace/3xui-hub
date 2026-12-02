@@ -345,14 +345,18 @@ func (d *NodeDomain) renewCertificateOnNode(ctx context.Context, node *NodeRecor
 	if force {
 		payload.put("force", true)
 	}
-	out := d.runNodeCommandWait(ctx, node, "cert_issue", payload, d.cfg.CertIssueWait)
+	// 注意：自动续签永远走 Let's Encrypt 正式环境，不跟随 PANEL_ACME_STAGING。
+	// staging 只用于手工验证签发链路；如果续签也跟过去，一张线上正在用的证书
+	// 会被悄悄换成浏览器不信任的 staging 证书，所有客户端立刻连不上。
+	wait := certIssueWaitFor(method, d.cfg.CertIssueWait)
+	out := d.runNodeCommandWait(ctx, node, "cert_issue", payload, wait)
 	switch {
 	case out.FailErr != nil:
 		return "", "", fmt.Errorf("%s: %w", out.FailOp, out.FailErr)
 	case out.Pending:
-		return "", "", fmt.Errorf("节点 %d 秒内未回执（签发还在跑或节点离线）", d.cfg.CertIssueWait)
+		return "", "", fmt.Errorf("节点 %d 秒内未回执（签发还在跑或节点离线）", wait)
 	case out.ErrMsg != "":
-		return "", "", fmt.Errorf("%s", out.ErrMsg)
+		return "", "", fmt.Errorf("%s", translateCertErr(out.ErrMsg))
 	}
 
 	certPEM := strings.TrimSpace(jsonGetString(out.Result, "cert_pem"))
