@@ -18,6 +18,7 @@ package admin
 // 翻成「请先升级 agent」的可读文案，所以这里不做版本门槛（版本号未知，硬卡会误伤）。
 
 import (
+	"os"
 	"strings"
 
 	"controlhub-server/internal/nodeapi"
@@ -33,6 +34,15 @@ const (
 	// dnsCFTokenKey site_configs 里存 Cloudflare API Token 的键。
 	// 首次签发弹窗填写后落库，之后留空自动复用（面板不下发到前端）。
 	dnsCFTokenKey = "dns_cf_token"
+	// certIssueWaitDNS01 是 DNS-01 的最短等待上限（秒）。
+	//
+	// 比 HTTP-01 的 120 秒长得多：DNS-01 要等 Cloudflare 的 TXT 记录传播到公共 DNS，
+	// 实测常见 1-2 分钟，lego 自己还会轮询确认。只看 120 秒会频繁出现
+	// 「面板报失败、节点随后签成功」—— 管理员重复点，直接撞 LE 的重复签发限流。
+	certIssueWaitDNS01 = 300
+	// acmeStagingEnv 设为 1/true 时所有签发走 Let's Encrypt staging（测试用）。
+	// staging 签出来的证书浏览器不信任，只用来验证签发链路，验完必须关掉。
+	acmeStagingEnv = "PANEL_ACME_STAGING"
 )
 
 // certIssueMethods 是允许下发的 ACME 验证方式（白名单：面板只转发它认识的方式）。
@@ -94,7 +104,7 @@ func (d *NodeDomain) certIssue(c *gin.Context) {
 		method = certIssueMethodDefault
 	}
 	if !certIssueMethods[method] {
-		d.abort422(c, "不支持的验证方式："+method+"（只接受 http-01 / dns-01 / tls-alpn-01）")
+		d.abort422(c, "不支持的验证方式："+method+"（只接受 http-01 / dns-01）")
 		return
 	}
 
@@ -137,23 +147,27 @@ func (d *NodeDomain) certIssue(c *gin.Context) {
 	if dnsToken != "" {
 		payload.put("dns_token", dnsToken)
 	}
+	if acmeDir := acmeDirForIssue(); acmeDir != "" {
+		payload.put("acme_dir", acmeDir)
+	}
 	if inputBool(input["force"]) {
-		// 立即重签：让 agent 给 acme.sh 带 --force（否则 acme 认为没到期会直接跳过）。
+		// 立即重签：lego 每次 Obtain 都走完整签发流程，这个标记只用于面板语义与日志。
 		payload.put("force", true)
 	}
 	if email := strings.TrimSpace(nodeStringField(input, "email")); email != "" {
 		payload.put("email", email)
 	}
-	out := d.runNodeCommandSync(c, node, nodeapi.ActionCertIssue, payload, d.cfg.CertIssueWait)
+	wait := certIssueWaitFor(method, d.cfg.CertIssueWait)
+	out := d.runNodeCommandSync(c, node, nodeapi.ActionCertIssue, payload, wait)
 	switch {
 	case out.FailErr != nil:
 		d.failServer(c, out.FailOp, out.FailErr)
 		return
 	case out.Pending:
-		d.fail(c, "节点未在 "+itoaInt(d.cfg.CertIssueWait)+" 秒内回执（签发还在跑或节点离线）：稍后刷新证书库确认，别连续重点（会撞重复签发限流）", 500)
+		d.fail(c, "节点未在 "+itoaInt(wait)+" 秒内回执（签发还在跑或节点离线）：稍后刷新证书库确认，别连续重点（会撞重复签发限流）", 500)
 		return
 	case out.ErrMsg != "":
-		d.fail(c, "证书签发失败："+out.ErrMsg, 500)
+		d.fail(c, "证书签发失败："+translateCertErr(out.ErrMsg), 500)
 		return
 	}
 
@@ -212,7 +226,7 @@ func (d *NodeDomain) certIssue(c *gin.Context) {
 	}
 
 	// certificate 是给前端直接用的（id → 填进入站的 tls_cert_id；not_after → 提示文案）。
-	d.success(c, jo(
+	resp := jo(
 		"certificate", jo(
 			"id", saved.ID,
 			"name", saved.Name,
@@ -222,7 +236,15 @@ func (d *NodeDomain) certIssue(c *gin.Context) {
 		"mode", mode,
 		"cert_path", certPath,
 		"key_path", keyPath,
-	))
+	)
+	if env := acmeDirForIssue(); env != "" {
+		// PANEL_ACME_STAGING 开着：明确标记这是一张测试证书，别被误用到线上。
+		resp.put("acme_env", env)
+		if d.logger != nil {
+			d.logger.Printf("⚠ 证书签发走了 %s 环境（PANEL_ACME_STAGING 开着）：%s 签出的是测试证书，浏览器不信任，切勿用于线上", env, domain)
+		}
+	}
+	d.success(c, resp)
 }
 
 // normalizeCertDomain 去掉管理员常粘进来的协议前缀与末尾斜杠（https://a.example.com/ → a.example.com）。
@@ -271,4 +293,44 @@ func orDash(s string) string {
 		return "-"
 	}
 	return s
+}
+
+// certIssueWaitFor 按验证方式决定等待上限（秒）。
+//
+// DNS-01 要等 TXT 记录传播到公共 DNS（Cloudflare 实测常见 1-2 分钟），固定 120 秒
+// 会频繁出现「面板报失败、节点随后签成功」—— 管理员重试就撞 LE 的重复签发限流。
+// 配置值比下限大时以配置为准（PANEL_CERT_ISSUE_WAIT 可以显式调更大）。
+func certIssueWaitFor(method string, cfgWait int) int {
+	if cfgWait <= 0 {
+		cfgWait = defaultCertIssueWait
+	}
+	if method == "dns-01" && cfgWait < certIssueWaitDNS01 {
+		return certIssueWaitDNS01
+	}
+	return cfgWait
+}
+
+// translateCertErr 把老 agent 的能力不足报错翻成可操作提示。
+//
+// 老 agent（acme.sh 版）只认 http-01，收到 dns-01 会回「method 只支持 http-01」；
+// 直接透传会让管理员以为面板出 bug，实际是节点 agent 太旧。
+func translateCertErr(msg string) string {
+	switch {
+	case strings.Contains(msg, "只支持 http-01"):
+		return msg + "（该节点的 agent 版本过旧，不支持 DNS-01：请先在「节点」页升级 agent 后重试）"
+	case strings.Contains(msg, "unknown action"):
+		return "该节点的 agent 版本过旧，请先在「节点」页升级 agent 后重试"
+	}
+	return msg
+}
+
+// acmeDirForIssue 读 PANEL_ACME_STAGING，为 1/true 时让 agent 走 Let's Encrypt staging。
+//
+// 只用于验证签发链路（staging 证书不被浏览器信任），验完必须把开关关掉重启面板。
+func acmeDirForIssue() string {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(acmeStagingEnv))) {
+	case "1", "true", "yes", "on":
+		return "staging"
+	}
+	return ""
 }
