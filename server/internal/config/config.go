@@ -6,6 +6,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -45,11 +46,17 @@ type DBConfig struct {
 
 // DSN 返回 go-sql-driver/mysql 连接串。
 //
-// 契约（contracts/data-contract.md §4）：Laravel timezone = UTC，所有 datetime 按 UTC 存；
+// 契约：Laravel timezone = UTC，所有 datetime / timestamp 按 UTC 存；
 // 因此必须 parseTime=true&loc=UTC，禁止混用本地时区。
+//
+// ⚠️ 除了 loc=UTC（只影响驱动对 time.Time 的解析标签），还必须把 **MySQL 会话时区**钉死为 UTC
+// （time_zone='+00:00'）：库里的时间列大量是 TIMESTAMP，而 TIMESTAMP 的读写受「会话时区」影响 ——
+// 若 MySQL 会话跟随主机系统时区（如 CST+08），同一行数据会被读成相差 8 小时的字面量，
+// 今日成交额、订单/到期/重置时间全部偏移（2026-12-02 迁机到非 UTC 主机时实测踩过）。
+// 通过 DSN 参数让驱动每次建连执行 `SET time_zone='+00:00'`，不依赖宿主机 / my.cnf 是否配置正确。
 func (d DBConfig) DSN() string {
-	return fmt.Sprintf("%s:%s@tcp(%s:%s)/%s?charset=utf8mb4&collation=utf8mb4_unicode_ci&parseTime=true&loc=UTC&clientFoundRows=true",
-		d.Username, d.Password, d.Host, d.Port, d.Database)
+	return fmt.Sprintf("%s:%s@tcp(%s:%s)/%s?charset=utf8mb4&collation=utf8mb4_unicode_ci&parseTime=true&loc=UTC&clientFoundRows=true&time_zone=%s",
+		d.Username, d.Password, d.Host, d.Port, d.Database, url.QueryEscape("'+00:00'"))
 }
 
 // SessionConfig 管理端 session 配置。
