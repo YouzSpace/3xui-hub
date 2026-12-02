@@ -691,3 +691,174 @@ describe('Nodes.vue — 详情弹窗 概览 / 监控 / 安装命令 三个 tab',
     expect(box.textContent).toContain('未配置')
   })
 })
+
+/**
+ * 服务器页卡片视图（默认视图）。
+ *
+ * 守三件事：
+ *  1. 默认是卡片、切换写 localStorage、重挂载后恢复；
+ *  2. 卡片只展示接口真给的字段 —— 没有磁盘 / 配额 / 延迟数据就不渲染，缺指标写「—」；
+ *  3. 卡片上的操作按钮仍走原有方法（测试 / 详情 / 编辑 / 删除），不会被整卡点击吞掉。
+ */
+describe('Nodes.vue — 卡片视图', () => {
+  const CARDS = [
+    {
+      ...nodeBase, id: 71, name: '港卡一', driver_type: 'xray', host: '10.0.0.1', host_v6: '2602::1',
+      status: 'online', xray_version: '25.1.1', agent_version: '1.0.9', agent_latest: '1.1.0',
+      lag_seconds: 120, region_id: 7,
+      agent: { cpu: 30, mem: 72, conns: 8 },
+    },
+    // 3x-ui 面板节点：没有 agent 指标，也没有任何版本字段
+    { ...nodeBase, id: 72, name: '面板卡二', driver_type: '3x-ui', host: 'p.example.com', status: 'offline' },
+    // 高占用节点：CPU ≥85 走危险色
+    { ...nodeBase, id: 73, name: '满载卡三', driver_type: 'xray', host: '10.0.0.3', status: 'online', agent: { cpu: 91, mem: 50, conns: 0 } },
+  ]
+
+  const cards = () => [...document.body.querySelectorAll('[data-test="server-card"]')]
+  const cardOf = (name) => cards().find((c) => c.textContent.includes(name))
+
+  beforeEach(() => {
+    adminApi.listRegions = vi.fn(() => Promise.resolve([{ id: 7, name: '香港' }]))
+    adminApi.listNodes = vi.fn(() => Promise.resolve(CARDS))
+    adminApi.monitorSummary = vi.fn(() => Promise.resolve({ nodes: [{ id: 71, up: 1024, down: 3072, total: 4096 }] }))
+    adminApi.testNode = vi.fn(() => Promise.resolve({ latency_ms: 12 }))
+  })
+
+  it('默认卡片视图；表格行不渲染；切换按钮写 localStorage 并切回表格', async () => {
+    const wrapper = await mountPage('cards')
+
+    expect(wrapper.find('[data-test="server-cards"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-test="server-row"]').length).toBe(0)
+
+    // 没写过 key 时默认卡片（readViewMode 的兜底）
+    localStorage.clear()
+    const fresh = await mountPage('cards')
+    expect(fresh.vm.viewMode).toBe('cards')
+
+    await wrapper.find('[data-test="view-table"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('[data-test="server-row"]').length).toBe(3)
+    expect(localStorage.getItem('admin_servers_view')).toBe('table')
+
+    await wrapper.find('[data-test="view-cards"]').trigger('click')
+    await flushPromises()
+    expect(localStorage.getItem('admin_servers_view')).toBe('cards')
+  })
+
+  it('localStorage 里的视图选择在重新挂载后恢复', async () => {
+    localStorage.setItem('admin_servers_view', 'table')
+    const wrapper = await mountPage('table')
+    expect(wrapper.vm.viewMode).toBe('table')
+    expect(wrapper.findAll('[data-test="server-row"]').length).toBe(3)
+  })
+
+  it('卡片头部：状态点 / 名称 / xray 标签 / 地区；第二行地址 · 内核 · agent 版本', async () => {
+    await mountPage('cards')
+
+    const c = cardOf('港卡一')
+    expect(c.querySelector('.an-dot').classList.contains('is-online')).toBe(true)
+    expect(c.querySelector('.an-card-title').textContent).toBe('港卡一')
+    expect(c.querySelector('.an-card-region').textContent).toBe('香港')
+    // xray 标签只在 xray 节点出现
+    expect(c.querySelector('.ch-badge').textContent).toContain('xray')
+    expect(cardOf('面板卡二').querySelector('.ch-badge')).toBeNull()
+
+    const meta = c.querySelector('.an-card-meta').textContent
+    expect(meta).toContain('10.0.0.1 / 2602::1')
+    expect(meta).toContain('25.1.1')
+    expect(meta).toContain('agent 1.0.9')
+    // 版本落后 → 标黄；面板节点不渲染 agent 角标
+    expect(c.querySelector('.an-agent-ver').classList.contains('is-outdated')).toBe(true)
+    expect(cardOf('面板卡二').querySelector('.an-agent-ver')).toBeNull()
+
+    // 离线节点状态点变灰
+    expect(cardOf('面板卡二').querySelector('.an-dot').classList.contains('is-offline')).toBe(true)
+  })
+
+  it('指标：CPU / 内存两列 + 阈值配色；没上报显示「—」且进度条为空', async () => {
+    await mountPage('cards')
+
+    const c = cardOf('港卡一')
+    const metrics = [...c.querySelectorAll('.an-metric')]
+    expect(metrics.length).toBe(2) // 没有磁盘数据，不做第三列
+    expect(metrics[0].querySelector('.an-metric-value').textContent).toBe('30%')
+    expect(metrics[1].querySelector('.an-metric-value').textContent).toBe('72%')
+    // 72% → 警告；30% → 正常
+    expect(metrics[0].querySelector('.an-bar-fill').classList.contains('is-normal')).toBe(true)
+    expect(metrics[1].querySelector('.an-bar-fill').classList.contains('is-warning')).toBe(true)
+    expect(metrics[1].querySelector('.an-bar-fill').style.width).toBe('72%')
+
+    // 高占用：危险色
+    const hot = cardOf('满载卡三').querySelector('.an-bar-fill')
+    expect(hot.classList.contains('is-danger')).toBe(true)
+
+    // 没指标：两个「—」，进度条为空
+    const none = [...cardOf('面板卡二').querySelectorAll('.an-metric')]
+    expect(none.map((m) => m.querySelector('.an-metric-value').textContent)).toEqual(['—', '—'])
+    expect(none.every((m) => m.querySelector('.an-bar-fill').classList.contains('is-empty'))).toBe(true)
+    // 没有 agent 时连接数也是「—」，不写成 0
+    expect(cardOf('面板卡二').querySelector('.an-card-sub').textContent).toContain('连接 —')
+  })
+
+  it('流量行：本月流量 + 连接数；滞后超过 60s 才提示', async () => {
+    await mountPage('cards')
+
+    const c = cardOf('港卡一')
+    expect(c.querySelector('.an-card-traffic').textContent).toContain('4.0 KB')
+    expect(c.querySelector('.an-card-sub').textContent).toContain('连接 8')
+    expect(c.querySelector('.an-card-sub').textContent).toContain('滞后 120s')
+
+    // 没有汇总数据：显示「—」，不编 0
+    expect(cardOf('满载卡三').querySelector('.an-card-traffic').textContent).toContain('—')
+    expect(cardOf('满载卡三').querySelector('.an-card-sub').textContent).not.toContain('滞后')
+  })
+
+  it('卡片操作按钮沿用原有方法，且不会触发整卡跳详情', async () => {
+    const wrapper = await mountPage('cards')
+    const c = cardOf('港卡一')
+
+    const btn = (title) => [...c.querySelectorAll('button')].find((b) => b.getAttribute('title') === title)
+
+    btn('测试连接').click()
+    await flushPromises()
+    expect(adminApi.testNode).toHaveBeenCalledWith(71)
+
+    // 编辑 / 详情 / 删除按钮都在（删除这里不点，避免 confirm）
+    expect(btn('编辑')).toBeTruthy()
+    expect(btn('详情')).toBeTruthy()
+    expect(btn('删除')).toBeTruthy()
+
+    // 操作按钮上的 click 已 stop：点完不会把页面带到详情弹窗
+    expect(wrapper.vm.detailOpen).toBe(false)
+  })
+
+  it('整卡可点进详情', async () => {
+    const wrapper = await mountPage('cards')
+    const c = cardOf('港卡一')
+    c.click()
+    await flushPromises()
+    expect(wrapper.vm.detailOpen).toBe(true)
+    expect(wrapper.vm.detailNode.name).toBe('港卡一')
+  })
+
+  it('搜索 / 筛选在卡片视图下同样生效', async () => {
+    await mountPage('cards')
+    expect(cards().length).toBe(3)
+
+    const input = document.body.querySelector('input[data-test="server-search"], [data-test="server-search"] input')
+    input.value = '面板'
+    input.dispatchEvent(new Event('input'))
+    await flushPromises()
+    await new Promise((r) => setTimeout(r, 350))
+    await flushPromises()
+
+    expect(cards().length).toBe(1)
+    expect(cards()[0].textContent).toContain('面板卡二')
+  })
+
+  it('加载失败时给出重试入口', async () => {
+    adminApi.listNodes = vi.fn(() => Promise.reject({ message: '网络错误' }))
+    await mountPage('cards')
+    expect(document.body.querySelector('[data-test="server-error"]').textContent).toContain('网络错误')
+  })
+})
