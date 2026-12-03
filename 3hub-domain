@@ -539,7 +539,10 @@ server {
     ssl_certificate     ${fullchain};
     ssl_certificate_key ${key};
     ssl_protocols TLSv1.2 TLSv1.3;
-    ssl_prefer_server_ciphers off;
+    # 不要加 ssl_prefer_server_ciphers off：源站是 ECDSA 证书（acme.sh ec-256），
+    # 关掉后由客户端决定 cipher 顺序，Cloudflare 回源会优先 RSA 套件 → 无共同套件
+    # → nginx 在 TLS 层回 alert 40，请求不进 HTTP，error.log 无记录，CF 报 525。
+    # 见 https://github.com/YouzSpace/3xui-hub/issues/171
     ssl_session_timeout 1d;
     ssl_session_cache shared:SSL:10m;
 
