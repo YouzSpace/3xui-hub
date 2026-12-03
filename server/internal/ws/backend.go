@@ -22,6 +22,8 @@ type Backend interface {
 	MergeDriverConfigAndMarkOnline(ctx context.Context, nodeID int64, patch nodeapi.Object) error
 	// ClaimPending 原子认领 pending 指令（behavior-contract.md §6）。
 	ClaimPending(ctx context.Context, nodeID int64, limit int) ([]nodeapi.Command, error)
+	// ReclaimStale 把「认领后超时未回执」的指令退回 pending，避免永久卡死。
+	ReclaimStale(ctx context.Context, nodeID int64) (int64, error)
 	// ApplyAcks 落指令回执（与 HTTP /ack 共用）。
 	ApplyAcks(ctx context.Context, nodeID int64, results []nodeapi.AckResult) (int, error)
 	// SyncNodeFromPush 流量落账（与 HTTP /push 共用 TrafficSyncService 口径）。
