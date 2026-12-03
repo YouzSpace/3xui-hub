@@ -1021,6 +1021,36 @@ NGINX
     # 删除默认站点（避免冲突）
     rm -f /etc/nginx/sites-enabled/default 2>/dev/null || true
 
+    # 旧 worker 退出兜底（写系统 nginx.conf 的 main 上下文）。
+    # nginx reload 是优雅换代：旧 worker 要等手头连接结束才退，而 WebSocket
+    # （/node-ws、Komari /api/rpc2）永不结束；worker_shutdown_timeout 默认 0
+    # 表示无限等待，于是每 reload 一次就攒一个僵尸 worker（实测挂过一天多）。
+    # 必须写在 main 上下文，放 http/server 段会报 directive is not allowed here。
+    local MAIN_CONF="/etc/nginx/nginx.conf"
+    [ -d /www/server/nginx ] && MAIN_CONF="/www/server/nginx/conf/nginx.conf"
+    if [ -f "$MAIN_CONF" ] && ! grep -qE '^[[:space:]]*worker_shutdown_timeout[[:space:]]' "$MAIN_CONF"; then
+        cp -f "$MAIN_CONF" "${MAIN_CONF}.bak-shutdown"
+        awk '
+            inserted == 0 && /^[[:space:]]*pid[[:space:]]/ {
+                print
+                print ""
+                print "# 旧 worker 优雅退出兜底：reload 后最多等 30s 就强制退出。"
+                print "# 不设（默认 0）时持有 WebSocket / 长轮询的旧 worker 会永久滞留。"
+                print "worker_shutdown_timeout 30s;"
+                inserted = 1; next
+            }
+            inserted == 0 && /^events[[:space:]]*\{/ {
+                print "# 旧 worker 优雅退出兜底：reload 后最多等 30s 就强制退出。"
+                print "# 不设（默认 0）时持有 WebSocket / 长轮询的旧 worker 会永久滞留。"
+                print "worker_shutdown_timeout 30s;"
+                print ""
+                inserted = 1
+            }
+            { print }
+        ' "$MAIN_CONF" > "${MAIN_CONF}.new" && mv -f "${MAIN_CONF}.new" "$MAIN_CONF" \
+            && info "已为 nginx 补 worker_shutdown_timeout 30s（旧 worker 不再无限滞留）"
+    fi
+
     # 测试并重载 Nginx（管道里 tee 的退出码会吞掉 nginx 的真实失败，必须用 PIPESTATUS 判）
     nginx -t 2>&1 | tee -a "$LOG_FILE"
     [ "${PIPESTATUS[0]}" -eq 0 ] || error_exit "Nginx 配置错误"
