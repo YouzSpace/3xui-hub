@@ -481,6 +481,13 @@ func (s *Server) pollAndPush(ctx context.Context) {
 			continue
 		}
 
+		// 0) 先回收「认领后超时未回执」的孤儿指令：它们停在 acknowledged，
+		// 既不会被 ClaimPending 捞到、也不会被清理，会让该节点的指令通道
+		// （尤其 upgrade）永久堵死。失败不影响本轮推送。
+		if n, err := s.backend.ReclaimStale(ctx, nodeID); err == nil && n > 0 {
+			s.logf("[node-ws] 回收 node#%d 超时未回执指令 %d 条", nodeID, n)
+		}
+
 		// 1) 指令推送（先原子认领，防止与 HTTP 长轮询重复下发）
 		claimed, err := s.backend.ClaimPending(ctx, nodeID, MAX_COMMANDS_PER_PUSH)
 		if err != nil {
