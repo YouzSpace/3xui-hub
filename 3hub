@@ -223,6 +223,22 @@ nginx_conf_path() {
 # nginx conf.d 目录（real_ip / 限流 zone 这类整机生效的指令放这里）
 nginx_confd_dir() { dirname "$(nginx_conf_path)"; }
 
+# 系统 nginx 主配置路径（main 上下文所在文件）。
+#
+# 为什么单独一个函数：有些指令（worker_shutdown_timeout）只能写在 main 上下文，
+# 放 conf.d 的 server/http 段会报 "directive is not allowed here"。宝塔把主配置放在
+# /www/server/nginx/conf/nginx.conf，原生 Debian/Ubuntu 是 /etc/nginx/nginx.conf。
+# HUB_NGINX_MAIN_CONF 仅供离线验证覆盖。
+nginx_main_conf_path() {
+    if [ -n "${HUB_NGINX_MAIN_CONF:-}" ]; then
+        echo "${HUB_NGINX_MAIN_CONF}"
+    elif [ -d /www/server/nginx ]; then
+        echo "/www/server/nginx/conf/nginx.conf"
+    else
+        echo "/etc/nginx/nginx.conf"
+    fi
+}
+
 # Cloudflare 官方网段（https://www.cloudflare.com/ips-v4|v6，2026-11 快照）。
 # 内置静态清单而非安装时联网：安装不该依赖外网可达（国内机房连 CF 常超时）。
 # 过时后果只是「新段按 CF 边缘 IP 计数」，不放大伪造面（set_real_ip_from 只对列出的段生效）。
@@ -290,6 +306,73 @@ nginx_guard_selfcheck() {
     [ -f "$guard" ] && return 0
     echo -e "${YELLOW}⚠ 登录限流 zone 文件缺失（会导致 nginx 起不来），正在补回…${NC}"
     _ensure_aux_nginx_files && echo -e "  ${GREEN}已补回${NC}"
+}
+
+# 给系统 nginx.conf 补 worker_shutdown_timeout（幂等自愈）。
+#
+# 为什么需要：nginx reload 是「优雅换代」—— master 起新 worker，旧 worker 进
+# "is shutting down"，要等**手头连接全部结束**才退出。而 WebSocket（/node-ws、
+# Komari 的 /api/rpc2）与长轮询连接永远不会「结束」，于是旧 worker 无限滞留。
+# nginx 默认 worker_shutdown_timeout=0 表示**无限等待**，所以每 reload 一次就
+# 攒一个僵尸；实测有 worker 挂了一天多不退（`worker process is shutting down`）。
+#
+# 僵尸本身不影响站点（新 worker 正常服务），但会白占内存、并让「旧配置/旧连接」
+# 长期存在。这里补 30s 兜底：旧 worker 最多等 30s 就强制退出，连接被断开后
+# agent / 前端都会自动重连（两边都有重连逻辑）。
+#
+# 为什么 30s：正常请求毫秒级结束；大文件下载（9MB agent 二进制）慢速网络下
+# 通常也在 30s 内。取 30s 既能把僵尸收掉，又几乎不截断正常传输。
+#
+# ⚠️ 必须写在 main 上下文（http 块外）。放 http 块内会报
+# "worker_shutdown_timeout directive is not allowed here"。
+#
+# 幂等：已有该指令则跳过；改前备份、nginx -t 不过自动回滚，不破坏用户配置。
+ensure_nginx_worker_shutdown_timeout() {
+    local main_conf
+    main_conf="$(nginx_main_conf_path)"
+    [ -f "$main_conf" ] || return 0
+    grep -qE '^[[:space:]]*worker_shutdown_timeout[[:space:]]' "$main_conf" 2>/dev/null && return 0
+
+    # 用 awk 在 main 上下文插入：优先插在 pid 行之后，没有 pid 行就插在 events 之前。
+    local tmp; tmp="$(mktemp)"
+    cp -f "$main_conf" "${main_conf}.bak-shutdown"
+    awk '
+        inserted == 0 && /^[[:space:]]*pid[[:space:]]/ {
+            print
+            print ""
+            print "# 旧 worker 优雅退出兜底：reload 后最多等 30s 就强制退出（3hub 自愈写入）。"
+            print "# 不设（默认 0）时持有 WebSocket / 长轮询的旧 worker 会永久滞留。"
+            print "worker_shutdown_timeout 30s;"
+            inserted = 1
+            next
+        }
+        inserted == 0 && /^events[[:space:]]*\{/ {
+            print "# 旧 worker 优雅退出兜底：reload 后最多等 30s 就强制退出（3hub 自愈写入）。"
+            print "# 不设（默认 0）时持有 WebSocket / 长轮询的旧 worker 会永久滞留。"
+            print "worker_shutdown_timeout 30s;"
+            print ""
+            inserted = 1
+        }
+        { print }
+        END { if (inserted == 0) exit 2 }
+    ' "$main_conf" > "$tmp"
+    local rc=$?
+    if [ "$rc" -ne 0 ]; then
+        rm -f "$tmp"
+        echo -e "${YELLOW}Nginx: 未找到插入点（无 pid / events 行），跳过 worker_shutdown_timeout${NC}"
+        return 0
+    fi
+
+    mv -f "$tmp" "$main_conf"
+    if nginx -t >/dev/null 2>&1; then
+        systemctl reload nginx >/dev/null 2>&1 || true
+        echo "Nginx: 已补 worker_shutdown_timeout 30s（旧 worker 不再无限滞留）"
+        rm -f "${main_conf}.bak-shutdown"
+    else
+        mv -f "${main_conf}.bak-shutdown" "$main_conf"
+        echo -e "${YELLOW}Nginx: worker_shutdown_timeout 补丁未通过 nginx -t，已回滚${NC}"
+    fi
+    return 0
 }
 
 # unit 里现有的监听端口（没有 unit / 没有 LISTEN_ADDR 时输出空）。
@@ -1259,6 +1342,9 @@ EOF
     ensure_nginx_go_proxy
     # gzip 自愈（缓存头由 Go 输出：assets 长缓存、index.html no-cache）
     ensure_nginx_gzip
+    # 旧 worker 退出兜底（写系统 nginx.conf 的 main 上下文）：不补的话，每次
+    # reload 都会留下一个持有 WebSocket 的僵尸 worker，永久不退。
+    ensure_nginx_worker_shutdown_timeout
     # 存量部署安全写法迁移：XFF 覆盖语义 + 后端只听 127.0.0.1。
     # 上面重写主 conf 用的是新模板，但 3xui-hub-domains.conf 由 3hub-domain 维护
     # （老版本助手仍写追加语义），且域名取不到时主 conf 会跳过重写 —— 所以必须再扫一遍兜底。
@@ -1357,6 +1443,9 @@ cmd_fix_nginx() {
 
     # gzip：模板里已含；老文件（非受管）仍走自愈
     ensure_nginx_gzip
+
+    # 旧 worker 退出兜底（写系统 nginx.conf 的 main 上下文，幂等）
+    ensure_nginx_worker_shutdown_timeout
 
     if nginx -t >/dev/null 2>&1; then
         echo -e "${GREEN}nginx -t 通过${NC}"
