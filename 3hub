@@ -92,112 +92,12 @@ ensure_redis() {
 # 返回 0=已配置（含本次补写），1=需要人工处理（无权限 / 写入失败）
 
 
-# 配置 xray 节点 WS 长连接服务（3xui-hub-node-ws.service）
-#
-# 为什么每次 update 都重写单元文件 + 自愈安装：老版本（没有这个服务）升级上来时，
-# 不装就会出现「agent 连不上 WS → 降级 HTTP 通道」，功能可用但实时性打折；
-# 而且单元文件由脚本统一维护，避免线上手改漂移。restart 失败降级为告警不中断更新
-# （WS 挂掉时 agent 会自动降级 HTTP，面板功能不受影响，不应该阻断整个升级流程）。
-
-# nginx /node-ws 反代自愈（幂等）
-#
-# 本功能发布前安装的老面板，3xui-hub.conf 里没有 /node-ws location —— agent 连 WS 会
-# 404，自动降级 HTTP（功能可用但实时性打折）。这里在「location ~ ^/(api|admin-api)」
-# 锚点前插入反代块，把 WS 通道补齐。
-# 保护：改前备份、nginx -t 校验失败自动回滚，绝不破坏用户的 SSL / 自定义配置。
-ensure_nginx_node_ws() {
-    local CONF=""
-    if [ -d /www/server/panel ] || [ -d /www/server/nginx ]; then
-        CONF="/www/server/panel/vhost/nginx/3xui-hub.conf"
-    else
-        CONF="/etc/nginx/conf.d/3xui-hub.conf"
-    fi
-    [ -f "$CONF" ] || return 0
-    # 只看 WS 通道：node-install / node-bin 已被 location / 全反代覆盖，不需要单独 location
-    grep -q '/node-ws' "$CONF" 2>/dev/null && return 0
-
-    cp -f "$CONF" "${CONF}.bak-nodews"
-    # 端口由调用方传入（跟着后端实际监听端口走；用户改过端口的机器补 WS 时不能写死 8080）
-    local PORT
-    PORT=$(hub_listen_port)
-    python3 - "$CONF" "$PORT" <<'PY'
-import sys
-path = sys.argv[1]
-port = sys.argv[2]
-with open(path, encoding="utf-8") as f:
-    s = f.read()
-blocks = ''
-if '/node-ws' not in s:
-    blocks += f'''    # xray 节点 WS 长连接（agent 主通道；连不上时 agent 自动降级 HTTP）
-    location /node-ws {{
-        proxy_pass http://127.0.0.1:{port};
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_read_timeout 300s;
-        proxy_send_timeout 300s;
-    }}
-
-'''
-if 'node-install' not in s:
-    blocks += f'''    # xray 节点资产与安装脚本（Go 后端动态提供）
-    location ~ ^/(node-install\\.sh|node-agent\\.sh|node-bin/) {{
-        proxy_pass http://127.0.0.1:{port};
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        # XFF 覆盖语义：整条由 nginx 重写，丢弃客户端自带值（追加语义会把伪造地址留在首位）
-        proxy_set_header X-Forwarded-For $remote_addr;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }}
-
-'''
-if not blocks:
-    sys.exit(0)  # 已有，无需处理
-anchor = 'location ~ ^/(api|admin-api)'
-idx = s.find(anchor)
-if idx < 0:
-    # 新模板是「location / 全反代」，没有 api 专用 location —— 退到它前面插
-    anchor = 'location / {'
-    idx = s.find(anchor)
-if idx < 0:
-    sys.exit(2)  # 找不到锚点，无法安全插入
-line_start = s.rfind('\n', 0, idx) + 1
-with open(path, "w", encoding="utf-8") as f:
-    f.write(s[:line_start] + blocks + s[line_start:])
-PY
-    local rc=$?
-    if [ "$rc" -eq 0 ]; then
-        if nginx -t >/dev/null 2>&1; then
-            systemctl reload nginx >/dev/null 2>&1 || true
-            echo "Nginx 反代: 已补 /node-ws"
-            rm -f "${CONF}.bak-nodews"
-        else
-            mv -f "${CONF}.bak-nodews" "$CONF"
-            echo "Nginx 反代: 补丁未通过 nginx -t，已回滚（可手工添加 /node-ws）"
-        fi
-    else
-        rm -f "${CONF}.bak-nodews"
-        [ "$rc" -eq 2 ] && echo "Nginx 反代: 未找到 api|admin-api 锚点，跳过（请手工确认 /node-ws）"
-    fi
-}
-
-# 把 nginx 站点收敛成「纯反代」模式（前端已 go:embed 进 Go 二进制）。
-#
-# 三种历史形态都在这里统一：
-#   - 老 PHP 版：root backend/public、api 段 try_files /index.php、php-fpm location、node-ws 8091
-#   - Go 早期版：root frontend/dist、location / { try_files ... /index.html }
-#   - 已收敛版：顶部带标记注释，直接跳过
-# 统一形态：nginx 只做 80/443 → 127.0.0.1:8080 反代，静态文件与缓存头全由 Go 输出
-#（assets 长缓存、index.html no-cache，见 server/internal/web/static.go）。
-#
-# 两个必须保留的细节：
-#   1. /node-ws 的 WebSocket 升级头 —— agent 主通道；
-#   2. /.well-known/acme-challenge/ 落盘目录 —— acme.sh --webroot 续期靠它落盘校验，
-#      前端虽然不落盘了，这段也得留着，否则证书到期会静默续不上。
-# 保护：改前备份、nginx -t 校验失败自动回滚，绝不破坏用户的 SSL / 自定义配置。
 # ── nginx 配置：单一模板，整份渲染 ──────────────────────────────────────────
+#
+# 历史遗留（已随 Go 化移除，仅留档）：早期版本用「正则补丁」方式往用户现存 conf 里插
+# /node-ws location（ensure_nginx_node_ws）、把 PHP 时代的 root/try_files/php-fpm 段逐个
+# 改掉。v2.12.0 起前端 go:embed 进二进制，改为一律整份重写受管文件，那些补丁函数已删除。
+# 三种历史形态（老 PHP 版 / Go 早期版 / 已收敛版）现在都由下面的整份渲染统一覆盖。
 #
 # 为什么不再「正则补丁」：v2.12.0 起前端已 go:embed 进 Go 二进制，nginx 只需把一切
 # 反代到 8080。老做法按正则去改用户现存 conf（删 root / 删 try_files / 插 proxy_pass），
@@ -824,49 +724,13 @@ PY
 # 安静且幂等：先扫一遍有没有非目标属主的文件，没有就一声不响地返回，不做多余动作。
 # bootstrap/cache 不能漏 —— composer 的 root 属主文件正写在那里。
 
-# 保障备份目录存在且属主正确（幂等）。
-# 为什么需要在更新/安装路径保障：调度器每天 03:30 以网站运行用户跑 backup:run，
-# 目录不存在或属主是 root 时每次备份都会失败 —— 而且是在凌晨静默失败，没人会发现。
-ensure_backup_dir() {
-    local NGINX_USER BAD_SCAN_RC=0
-
-    # 与 run_artisan / fix_storage_ownership 同一套用户判定
-    NGINX_USER=$(ps -eo user,comm 2>/dev/null | grep nginx | awk '{print $1}' | grep -v root | head -1)
-    NGINX_USER=${NGINX_USER:-www-data}
-
-    if [ -d "$BACKUP_DIR" ]; then
-        # 已存在：只在属主不对时修（扫不出结果按「脏」处理，与 fix_storage_ownership 同口径）
-        BAD=$(find "$BACKUP_DIR" ! -user "$NGINX_USER" -print -quit 2>/dev/null) || BAD_SCAN_RC=$?
-        if [ "$BAD_SCAN_RC" -eq 0 ] && [ -z "$BAD" ]; then
-            return 0
-        fi
-    else
-        mkdir -p "$BACKUP_DIR" 2>/dev/null || true
-    fi
-
-    if [ ! -d "$BACKUP_DIR" ]; then
-        echo -e "备份目录: ${YELLOW}创建失败${NC}（请手工执行: mkdir -p ${BACKUP_DIR}）"
-        return 0
-    fi
-
-    # 非 root 改不了属主；mkdir 出来的目录通常已经是当前用户，无需再 chown
-    if [ "$(id -u)" -ne 0 ]; then
-        chown "$NGINX_USER":"$NGINX_USER" "$BACKUP_DIR" 2>/dev/null || true
-        return 0
-    fi
-
-    if chown "$NGINX_USER":"$NGINX_USER" "$BACKUP_DIR" 2>/dev/null; then
-        echo -e "备份目录: ${GREEN}已就绪${NC}（${BACKUP_DIR} → ${NGINX_USER}）"
-    else
-        echo -e "备份目录: ${YELLOW}属主未修正${NC}，请手工执行: chown ${NGINX_USER}:${NGINX_USER} ${BACKUP_DIR}"
-    fi
-    return 0
-}
-
-# 遗留超大 laravel.log 归档（幂等）。日志改为按天轮转后，新日志写 laravel-YYYY-MM-DD.log，
-# 旧的 laravel.log 不再增长；但升级上来的机器它可能已经是几十 MB，白占空间。
-# 超过 5MB 就整体改名 laravel-legacy-<时间戳>.log：保留（不丢历史）但不再增长，
-# 轮转后的新日志由 Laravel daily 驱动接管，14 天自动清理。
+# 历史遗留（已随 Go 化移除，仅留档）：
+#   - storage / bootstrap/cache 属主修复（fix_storage_ownership）：PHP 时代 root 跑
+#     artisan/composer 会留 root 属主文件，导致调度器写缓存 Permission denied。
+#     Go 后端不写这两个目录，该函数已删除。
+#   - 遗留超大 laravel.log 归档（laravel-legacy-*.log）：PHP 日志驱动专用，已删除。
+#   备份目录的创建/属主保障仍在 install.sh 的 ensure_backup_dir() 里（安装时跑一次）；
+#   3hub 侧不再重复实现（此前这里是无人调用的副本，已删）。
 
 # 命令列表（编号对应）
 CMDS=(
@@ -1064,25 +928,11 @@ cmd_check_update() {
     echo ""
     echo -e "运行 ${BLUE}3hub update${NC} 更新（将下载 v${NEW_TAG} 的预编译二进制）"
 }
-# php-fpm 并发调优（pm.max_children）
-#
-# 发行版默认 www.conf 是 5（Debian/Ubuntu），面板一有并发就排队，是用户量上来后第一个卡的环节。
-# 必须 root：要改 /etc/php/*/fpm/pool.d/www.conf 并 reload 系统服务，不能走 run_artisan 的降权
-#（那个是给「会写 storage/ 属主」的 artisan 命令用的）。
-# 幂等：当前值已等于推荐值时不改配置、不 reload。
-
-# 清理历史 CLI opcache 配置（v1.25.1 曾默认开启，v1.25.3 回退为默认关）
-#
-# 为什么回退：面板常驻进程（队列 worker / WS）由 systemd 各自 fork+exec 拉起，而 OPcache
-# 的共享段只能被 fork 的子进程共享，独立进程之间零共享 —— 开启后每个进程反而净增
-# 约 7MB（实测；2 核机型 6 个常驻进程合计约 34MB），纯开销。
-#
-# 老版本升级上来的机器可能残留 v1.25.1 写入的 99-3xui-hub-opcache.ini，所以 update 时
-# 以子进程方式调「刚更新到盘上」的这份脚本里的本函数（bash 启动时已把旧函数读进内存，
-# 直接调函数在老版本升级那一次跑不到，同 __fpm-tune / ensure_nginx_node_ws 的坑）。
-# 必须在 configure_queue_worker 之前跑：worker restart 前删掉 ini，重启后才落到关态。
-# php 不可用 / 找不到扫描目录时只提示跳过，不中断更新。
-# 注意：本函数名与 __cli-opcache 子命令名不能改 —— 老版本 update 的子进程调用依赖它们。
+# 历史遗留（已随 Go 化移除，仅留档）：
+#   - php-fpm 并发调优（pm.max_children）、__fpm-tune 子命令
+#   - CLI opcache 配置清理（99-3xui-hub-opcache.ini）、__cli-opcache 子命令
+#   以上都随 PHP 后端一起下线；Go 单进程不需要这些。老机器上残留的 opcache ini
+#   由 install.sh 的 remove_cli_opcache() 负责清，3hub 侧不再处理。
 
 # 升级前快照：记下当前 commit（供失败回滚），并尽力做一次数据库备份。
 # 快照路径由 cmd_update 第一段算好，经环境变量 HUB_UPDATE_SNAPSHOT 传给 exec 后的 phase2。
@@ -1417,16 +1267,6 @@ check_agents_after_update() {
         echo -e "${YELLOW}  面板本身已升级成功，不受影响；节点会在下次 update 或手动重试时再检查。${NC}"
     fi
     return 0
-}
-
-# nginx 反代是否已就位（只读判断，供提示与 fix-nginx 复用）
-# 路径解析统一走 nginx_conf_path()（定义在 nginx 模板段，单一来源）
-
-nginx_node_ws_applied() {
-    local CONF
-    CONF="$(nginx_conf_path)"
-    [ -f "$CONF" ] || return 0   # 没这份 conf 就不是本脚本该管的场景，视为无需处理
-    grep -q '/node-ws' "$CONF" 2>/dev/null
 }
 
 # 补 nginx 反代（给老版本升级上来的机器用；幂等，可反复执行）
