@@ -336,6 +336,14 @@ render_nginx_conf() {
     server 127.0.0.1:$(hub_listen_port);
     keepalive 32;
 }"
+    # IPv6 双栈 listen：机器有公网 v6 时必须写，否则 CF 回源优先走 v6 → 连不上 → 525。
+    # 无 v6 的机器不能写（nginx -t 会因 bind 失败报错），所以按实际地址探测。
+    # 与 3hub-domain 的多域名模板保持一致（那边一直是双栈）。
+    local LISTEN6_80="" LISTEN6_443=""
+    if ip -6 addr show scope global 2>/dev/null | grep -q 'inet6'; then
+        LISTEN6_80="    listen [::]:80;"
+        LISTEN6_443="    listen [::]:443 ssl http2;"
+    fi
     local GZ='    # 文本资源 gzip：Go 不压缩，由 nginx 压代理回来的响应
     gzip on;
     gzip_types text/plain text/css application/json application/javascript application/xml text/xml application/xml+rss text/javascript image/svg+xml font/ttf font/otf font/woff2;
@@ -414,6 +422,7 @@ render_nginx_conf() {
             echo
             echo "server {"
             echo "    listen 80;"
+            echo "$LISTEN6_80"
             echo "    server_name ${DOMAIN};"
             echo
             echo "$ACME"
@@ -425,6 +434,7 @@ render_nginx_conf() {
             echo
             echo "server {"
             echo "    listen 443 ssl http2;"
+            echo "$LISTEN6_443"
             echo "    server_name ${DOMAIN};"
             echo
             echo "$GZ"
@@ -432,7 +442,10 @@ render_nginx_conf() {
             echo "    ssl_certificate     ${CERT}.pem;"
             echo "    ssl_certificate_key ${CERT}.key;"
             echo '    ssl_protocols TLSv1.2 TLSv1.3;'
-            echo '    ssl_prefer_server_ciphers off;'
+            echo '    # 不要加 ssl_prefer_server_ciphers off：源站是 ECDSA 证书（acme.sh ec-256），'
+            echo '    # 关掉后由客户端决定 cipher 顺序，Cloudflare 回源会优先 RSA 套件 → 无共同套件'
+            echo '    # → nginx 在 TLS 层回 alert 40，请求不进 HTTP，error.log 无记录，CF 报 525。'
+            echo '    # 见 https://github.com/YouzSpace/3xui-hub/issues/171'
             echo
             echo "$ACME"
             echo
@@ -450,6 +463,7 @@ render_nginx_conf() {
             echo
             echo "server {"
             echo "    listen 80;"
+            echo "$LISTEN6_80"
             echo "    server_name ${DOMAIN};"
             echo
             echo "$GZ"
