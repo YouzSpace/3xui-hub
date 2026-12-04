@@ -14,6 +14,21 @@ const { form, isReality, nodeId, generating, generateReality, openScan, advOpen,
 
 const advOpenModel = writable(advOpen)
 
+// 备用目标上限与后端一致（realitySpareMax）。
+const maxSpares = 3
+
+/** 新增一条空备用目标（上限内）。 */
+function addSpare() {
+  if (!Array.isArray(form.value.target_spares)) form.value.target_spares = []
+  if (form.value.target_spares.length >= maxSpares) return
+  form.value.target_spares.push({ dest: '', server_name: '' })
+}
+
+/** 删除指定备用目标。 */
+function removeSpare(idx) {
+  form.value.target_spares.splice(idx, 1)
+}
+
 // minClientVer 默认 1.0.0：留空会让内核按 26.3.27 卡客户端，mihomo / sing-box 握手失败。
 // 表单模型（inboundFormModel）是公用的、不在这里改，所以在弹窗打开时补齐空值；
 // 后端保存时同样会把空值落成 1.0.0，两边口径一致。
@@ -71,6 +86,39 @@ const fingerprintOptions = [
   <p class="an-hint">
     必须是 <code>dest</code> 证书覆盖的域名，否则分到它的用户全部连不上；点「检测目标」自动填。
   </p>
+
+  <div class="an-spares">
+    <div class="an-spares-head">
+      <span>备用目标（最多 {{ maxSpares }} 条）</span>
+      <Button
+        v-if="form.target_spares.length < maxSpares"
+        size="sm"
+        variant="secondary"
+        type="button"
+        @click="addSpare"
+      >
+        <Icon name="plus" :size="14" /> 添加备用
+      </Button>
+    </div>
+    <p class="an-hint">
+      主目标连续探测失败时，面板会按顺序切到第一个能连通的备用目标。保存时会逐个拨测，
+      连不通的会被丢弃并告诉你原因。
+    </p>
+    <div v-for="(spare, idx) in form.target_spares" :key="idx" class="an-grid an-spare-row">
+      <label class="an-field">
+        <span>备用 {{ idx + 1 }}（域名:端口）</span>
+        <Input v-model="spare.dest" placeholder="备用.target.com:443" />
+      </label>
+      <label class="an-field">
+        <span>serverName（可选）</span>
+        <Input v-model="spare.server_name" placeholder="备用.target.com" />
+      </label>
+      <Button size="sm" variant="ghost" type="button" @click="removeSpare(idx)">
+        <Icon name="trash" :size="14" /> 删除
+      </Button>
+    </div>
+  </div>
+
   <div class="an-grid">
     <label class="an-field">
       <span>shortIds（逗号分隔，十六进制 0-9a-f，留空自动生成）</span>

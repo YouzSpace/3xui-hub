@@ -181,6 +181,10 @@ func (d *NodeDomain) xrayInboundStore(c *gin.Context) {
 	if hop := d.applyHysteriaHopAfterSave(c, node, created, hopAuto, hopReason); hop != nil {
 		resp.put("hop", hop)
 	}
+	// REALITY 备用目标拨测未通过的条目：保存照常成功，但要让管理员看见被丢弃的原因。
+	if rejected := spareRejectedFromContext(c); len(rejected) > 0 {
+		resp.put("reality_spares_rejected", rejected)
+	}
 	d.success(c, resp)
 }
 
@@ -234,6 +238,10 @@ func (d *NodeDomain) xrayInboundUpdate(c *gin.Context) {
 	// 入站已落库，防火墙这一步只报状态：下发失败不能让保存算失败。
 	if hop := d.applyHysteriaHopAfterSave(c, node, updated, hopAuto, hopReason); hop != nil {
 		resp.put("hop", hop)
+	}
+	// REALITY 备用目标拨测未通过的条目：保存照常成功，但要让管理员看见被丢弃的原因。
+	if rejected := spareRejectedFromContext(c); len(rejected) > 0 {
+		resp.put("reality_spares_rejected", rejected)
 	}
 	d.success(c, resp)
 }
