@@ -1,0 +1,30 @@
+.udp-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.udp-fixed {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.udp-na {
+  color: var(--text-muted);
+}
+
+.udp-at {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.udp-hint {
+  margin: 0;
+  font-size: var(--text-xs);
+}
+
+.udp-hint--stale {
+  color: var(--warning);
+}
