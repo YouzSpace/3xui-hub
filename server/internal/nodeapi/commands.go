@@ -101,6 +101,22 @@ const (
 	// commandRetainDays 是终态回执保留天数（config/xray.php command_retain_days）。
 	commandRetainDays = 30
 
+	// staleClaimAfter 是「认领后多久没回执就允许重新投递」的阈值。
+	//
+	// 为什么必须有：ClaimPending 先把指令改成 acknowledged 再推送，如果推送那一步
+	// 失败（WS 连接恰好断开、写 socket 出错），指令就永久停在 acknowledged ——
+	// 既不会被再次 ClaimPending（只捞 pending），也不会被 pruneExpired 删掉
+	// （只删 success/failed），成为谁都不管的孤儿。表现出来就是：
+	//   - 该节点永远命中「已有升级指令在途」，升级再也不下发；
+	//   - 节点页永远显示「指令执行中」；
+	//   - 只能人工改库才能恢复。
+	// 实测线上就发生过：一条 upgrade 指令停在 acknowledged 一个多小时，
+	// 期间手动重跑 --upgrade-agents 一直被「在途」挡住。
+	//
+	// 阈值取 5 分钟：正常指令（含下载 9MB agent 二进制）都在秒级到几十秒内回执，
+	// 5 分钟足够覆盖慢网络；又不会长到让用户等太久。
+	staleClaimAfter = 5 * time.Minute
+
 	// outputLimitDefault / outputLimitRealityScan 是回执落库截断长度（按 action 放宽）。
 	outputLimitDefault     = 2000
 	outputLimitRealityScan = 30000
@@ -134,6 +150,29 @@ type Command struct {
 	ID      int64
 	Action  string
 	Payload json.RawMessage
+}
+
+// ReclaimStale 把「认领了但长时间没回执」的指令退回 pending，让它们能被重新投递。
+//
+// 只处理 acknowledged 且 acknowledged_at 早于 staleClaimAfter 的行。退回时把
+// acknowledged_at 清空 —— 下一次 ClaimPending 会重新写时间，避免「刚退回又被判超时」
+// 的死循环。
+//
+// 安全性：退回 pending 意味着同一指令可能被执行两次。这在本系统的指令语义下是
+// 可接受的（都是幂等操作：adu/rmu 是声明式、upgrade 有 sha256 幂等判断、
+// 证书/端口探测都是只读），且远好于「永久卡死、只能人工改库」。
+//
+// 返回退回的条数（供日志观察）。
+func (r *Repo) ReclaimStale(ctx context.Context, nodeID int64) (int64, error) {
+	cutoff := dbDateTime(r.now().Add(-staleClaimAfter))
+	res, err := r.DB.ExecContext(ctx,
+		"UPDATE node_api_commands SET status = 'pending', acknowledged_at = NULL, updated_at = ? "+
+			"WHERE node_id = ? AND status = 'acknowledged' AND (acknowledged_at IS NULL OR acknowledged_at < ?)",
+		dbDateTime(r.now()), nodeID, cutoff)
+	if err != nil {
+		return 0, fmt.Errorf("回收超时未回执指令失败: %w", err)
+	}
+	return res.RowsAffected()
 }
 
 // ClaimPending 复刻 NodeApiCommandService::claimPending()：
@@ -292,11 +331,15 @@ func (r *Repo) pruneExpired(ctx context.Context) error {
 }
 
 // InFlightCount 是某节点未终态的指令数（0 = agent 可安全全量兜底同步）。
+//
+// 与 ReclaimStale 同一口径：超过 staleClaimAfter 还没回执的 acknowledged 不算在途。
+// 否则一条孤儿指令会让该节点永远「有在途」—— 全量兜底同步被永久挡住。
 func (r *Repo) InFlightCount(ctx context.Context, nodeID int64) (int, error) {
 	var n int
 	err := r.DB.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM node_api_commands WHERE node_id = ? AND status IN ('pending','acknowledged')",
-		nodeID).Scan(&n)
+		"SELECT COUNT(*) FROM node_api_commands WHERE node_id = ? AND "+
+			"(status = 'pending' OR (status = 'acknowledged' AND acknowledged_at >= ?))",
+		nodeID, dbDateTime(r.now().Add(-staleClaimAfter))).Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("统计在途指令失败: %w", err)
 	}

@@ -617,6 +617,12 @@ func (h *Handler) Execute(c *gin.Context) {
 	deadline := time.Now().Add(wait)
 
 	for {
+		// 先回收「认领后超时未回执」的孤儿指令，否则它们会永久占着 acknowledged
+		// 状态，让同节点的后续指令（尤其 upgrade）再也投不出去。失败不影响本次投递。
+		if n, err := h.Repo.ReclaimStale(ctx, node.ID); err == nil && n > 0 {
+			logf("回收 node#%d 超时未回执指令 %d 条", node.ID, n)
+		}
+
 		commands, err := h.Repo.ClaimPending(ctx, node.ID, maxCommandsPerClaim)
 		if err != nil {
 			apiError(c, 500, "internal error")
