@@ -108,6 +108,10 @@ type Outbound struct {
 	Settings       json.RawMessage
 	StreamSettings json.RawMessage
 	SecretKey      *string // Laravel 密文（wireguard 私钥）
+	// UDPCapability 是该 socks 出站已确认的 UDP 能力（nil = 未探测或探测指纹已失配）。
+	//
+	// 只影响路由护栏是否把 UDP 流量拉回 direct；其它协议恒为 true，用不到该字段。
+	UDPCapability *bool
 }
 
 // Balancer 是启用负载均衡器。

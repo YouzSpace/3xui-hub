@@ -709,6 +709,14 @@ func nullStrPtr(v sql.NullString) *string {
 	return &s
 }
 
+func nullBoolPtr(v sql.NullBool) *bool {
+	if !v.Valid {
+		return nil
+	}
+	b := v.Bool
+	return &b
+}
+
 func nullStrValue(v *string) any {
 	if v == nil {
 		return nil

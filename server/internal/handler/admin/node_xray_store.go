@@ -13,17 +13,28 @@ import (
 
 // ---- xray 出站 ----
 
+// udpProbeSupportValue 把探测结论转成落库值：nil → NULL（未探测/失效），否则 0/1。
+func udpProbeSupportValue(in XrayOutboundInput) any {
+	if !in.UDPProbeSet || in.UDPSupport == nil {
+		return nil
+	}
+	return boolToInt(*in.UDPSupport)
+}
+
 const xrayOutboundColumns = `id, node_id, tag, protocol, settings, stream_settings, secret_key,
-	enabled, sort, remark, relay_target_node_id, relay_target_inbound_id, created_at, updated_at`
+	enabled, sort, remark, relay_target_node_id, relay_target_inbound_id, udp_support, udp_probe_target,
+	udp_probe_at, created_at, updated_at`
 
 func (s *nodeSQLStore) scanXrayOutbound(row interface{ Scan(...any) error }) (*XrayOutboundRecord, error) {
 	var ob XrayOutboundRecord
-	var settings, stream, secretKey, remark sql.NullString
+	var settings, stream, secretKey, remark, probeTarget sql.NullString
 	var relayNode, relayInbound sql.NullInt64
+	var udpSupport sql.NullBool
+	var probeAt, createdAt, updatedAt sql.NullTime
 	var enabled int
-	var createdAt, updatedAt sql.NullTime
 	if err := row.Scan(&ob.ID, &ob.NodeID, &ob.Tag, &ob.Protocol, &settings, &stream, &secretKey,
-		&enabled, &ob.Sort, &remark, &relayNode, &relayInbound, &createdAt, &updatedAt); err != nil {
+		&enabled, &ob.Sort, &remark, &relayNode, &relayInbound, &udpSupport, &probeTarget,
+		&probeAt, &createdAt, &updatedAt); err != nil {
 		return nil, err
 	}
 	ob.Settings = rawBytesOf(settings)
@@ -33,6 +44,9 @@ func (s *nodeSQLStore) scanXrayOutbound(row interface{ Scan(...any) error }) (*X
 	ob.Remark = nullStrPtr(remark)
 	ob.RelayTargetNodeID = nullUintPtr(relayNode)
 	ob.RelayTargetInboundID = nullUintPtr(relayInbound)
+	ob.UDPSupport = nullBoolPtr(udpSupport)
+	ob.UDPProbeTarget = nullStrPtr(probeTarget)
+	ob.UDPProbeAt = nullTimePtr(probeAt)
 	ob.CreatedAt = nullTimePtr(createdAt)
 	ob.UpdatedAt = nullTimePtr(updatedAt)
 	return &ob, nil
@@ -130,11 +144,13 @@ func (s *nodeSQLStore) CreateXrayOutbound(ctx context.Context, in XrayOutboundIn
 
 	res, err := s.db.ExecContext(ctx,
 		"INSERT INTO xray_outbounds (node_id, tag, protocol, settings, stream_settings, secret_key, "+
-			"enabled, sort, remark, relay_target_node_id, relay_target_inbound_id, created_at, updated_at) "+
-			"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			"enabled, sort, remark, relay_target_node_id, relay_target_inbound_id, udp_support, "+
+			"udp_probe_target, udp_probe_at, created_at, updated_at) "+
+			"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		in.NodeID, in.Tag, in.Protocol, jsonTextValue(in.Settings), jsonTextValue(in.StreamSettings),
 		nullStrValue(encryptedKey), enabled, sortVal, nullStrValue(in.Remark),
-		nullUintValue(in.RelayTargetNodeID), nullUintValue(in.RelayTargetInboundID), now, now)
+		nullUintValue(in.RelayTargetNodeID), nullUintValue(in.RelayTargetInboundID),
+		udpProbeSupportValue(in), nullStrValue(in.UDPProbeTarget), nullTimeValue(in.UDPProbeAt), now, now)
 	if err != nil {
 		return nil, err
 	}
@@ -165,6 +181,10 @@ func (s *nodeSQLStore) UpdateXrayOutbound(ctx context.Context, id uint64, in Xra
 	if in.Sort != nil {
 		sets = append(sets, "sort = ?")
 		args = append(args, *in.Sort)
+	}
+	if in.UDPProbeSet {
+		sets = append(sets, "udp_support = ?", "udp_probe_target = ?", "udp_probe_at = ?")
+		args = append(args, udpProbeSupportValue(in), nullStrValue(in.UDPProbeTarget), nullTimeValue(in.UDPProbeAt))
 	}
 	sets = append(sets, "updated_at = ?")
 	args = append(args, s.now().UTC().Truncate(time.Second), id)

@@ -291,6 +291,10 @@ type XrayOutboundRecord struct {
 	Remark              *string
 	RelayTargetNodeID   *uint64
 	RelayTargetInboundID *uint64
+	// UDP 探测结果（仅 socks 出站有意义）：nil 表示未探测或探测指纹已失配。
+	UDPSupport     *bool
+	UDPProbeTarget *string
+	UDPProbeAt     *time.Time
 	CreatedAt           *time.Time
 	UpdatedAt           *time.Time
 }
@@ -309,6 +313,12 @@ type XrayOutboundInput struct {
 	Remark               *string
 	RelayTargetNodeID    *uint64
 	RelayTargetInboundID *uint64
+	// UDP 探测三列只在探测结果回写时使用。UDPProbeSet=false 表示本次不动这三列
+	// （普通编辑出站不会把已有探测结论清空）。
+	UDPSupport     *bool
+	UDPProbeTarget *string
+	UDPProbeAt     *time.Time
+	UDPProbeSet    bool
 }
 
 // OutboundTraffic 是 xray_outbound_traffic 一行的累计值。
