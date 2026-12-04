@@ -546,12 +546,15 @@ install_mysql() {
             ;;
     esac
 
-    # 安全初始化（设置 root 空密码，允许 TCP 连接）
-    info "配置数据库认证..."
-    # 兼容 MySQL 和 MariaDB 的认证方式
-    mysql -u root -e "ALTER USER 'root'@'localhost' IDENTIFIED WITH mysql_native_password BY ''; FLUSH PRIVILEGES;" 2>/dev/null || \
-        mysql -u root -e "ALTER USER 'root'@'localhost' IDENTIFIED VIA mysql_native_password USING ''; FLUSH PRIVILEGES;" 2>/dev/null || \
-        mysql -u root -e "SET PASSWORD FOR 'root'@'localhost' = PASSWORD(''); FLUSH PRIVILEGES;" 2>/dev/null || true
+    # 数据库认证：**不动 root**。
+    #
+    # 历史行为是「把 root 改成 mysql_native_password + 空密码」让 Go 走 TCP 直连。
+    # 在 Debian/Ubuntu 的 MariaDB 上这一步必失败且有毒：MariaDB 不接受空密码，
+    # `ALTER USER ... IDENTIFIED ... BY ''` 会把 authentication_string 落成字面量
+    # "invalid"，root 从此既不能密码登录（报 1698）也不能 socket 登录，数据库被锁死。
+    # 正确做法是给面板建专用账号（见 ensure_db_account），root 保持发行版默认的
+    # unix_socket 认证，本脚本后续所有 mysql -u root 调用也都走 socket。
+    info "数据库认证：保留 root 的发行版默认认证；面板使用专用账号（建库时创建）"
 
     if ! command -v mysql &>/dev/null; then
         error_exit "MySQL 安装失败"
@@ -673,6 +676,42 @@ deploy_project() {
 }
 
 # 配置环境
+# ensure_db_account：给面板建专用数据库账号，并把 .env 的 DB 账号切过去。
+#
+# 为什么不用 root：Debian/Ubuntu 的 MariaDB root 走 unix_socket 认证（只有 root 系统用户
+# 经 socket 能连），Go 走 TCP 必然 1698；而 MariaDB 不允许空密码，没法像 MySQL 那样给
+# root 设空密码直连（`IDENTIFIED BY ''` 会落成 authentication_string="invalid"）。
+#
+# 幂等：
+#   - .env 已是非 root 账号 → 只补授权，不重置密码（避免与既有部署/其它节点脱节）
+#   - .env 是 root 或空密码（新装、老版本升级）→ 生成随机密码、建账号、回写 .env
+ensure_db_account() {
+    command -v mysql &>/dev/null || { warn "mysql 命令不可用，跳过专用账号创建"; return 0; }
+    [ -f .env ] || return 0
+
+    local db_user db_pass
+    db_user=$(grep -E '^DB_USERNAME=' .env 2>/dev/null | head -1 | cut -d= -f2-)
+    db_pass=$(grep -E '^DB_PASSWORD=' .env 2>/dev/null | head -1 | cut -d= -f2-)
+
+    if [ -n "${db_user}" ] && [ "${db_user}" != "root" ]; then
+        if mysql -u root -e "CREATE USER IF NOT EXISTS '${db_user}'@'127.0.0.1' IDENTIFIED BY '${db_pass}'; GRANT ALL PRIVILEGES ON controlhub.* TO '${db_user}'@'127.0.0.1'; FLUSH PRIVILEGES;" 2>>"$LOG_FILE"; then
+            info "数据库专用账号 ${db_user} 已就绪（沿用 .env 中的密码）"
+        else
+            warn "数据库账号 ${db_user} 授权失败，请检查 MySQL root 权限；日志见 $LOG_FILE"
+        fi
+        return 0
+    fi
+
+    db_user="controlhub"
+    db_pass="$(openssl rand -hex 16)"
+    if mysql -u root -e "CREATE USER IF NOT EXISTS '${db_user}'@'127.0.0.1' IDENTIFIED BY '${db_pass}'; ALTER USER '${db_user}'@'127.0.0.1' IDENTIFIED BY '${db_pass}'; GRANT ALL PRIVILEGES ON controlhub.* TO '${db_user}'@'127.0.0.1'; FLUSH PRIVILEGES;" 2>>"$LOG_FILE"; then
+        sed -i "s|^DB_USERNAME=.*|DB_USERNAME=${db_user}|; s|^DB_PASSWORD=.*|DB_PASSWORD=${db_pass}|" .env
+        info "已创建专用数据库账号 ${db_user}（root 为发行版默认 socket 认证，Go 无法走 TCP 直连）"
+    else
+        warn "创建专用数据库账号失败，请检查 MySQL root 权限；日志见 $LOG_FILE"
+    fi
+}
+
 setup_env() {
     info "配置环境..."
 
@@ -734,6 +773,9 @@ EOF
             info ".env 已写入 LISTEN_ADDR=127.0.0.1:${PANEL_PORT}"
         fi
     fi
+
+    # 建库前先确保面板专用账号存在并写进 .env（root 在 Debian/Ubuntu MariaDB 上是 socket 认证）
+    ensure_db_account
 
     # 创建 MySQL 数据库
     if command -v mysql &>/dev/null; then
