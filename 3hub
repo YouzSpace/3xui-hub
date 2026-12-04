@@ -336,6 +336,14 @@ render_nginx_conf() {
     server 127.0.0.1:$(hub_listen_port);
     keepalive 32;
 }"
+    # IPv6 双栈 listen：机器有公网 v6 时必须写，否则 CF 回源优先走 v6 → 连不上 → 525。
+    # 无 v6 的机器不能写（nginx -t 会因 bind 失败报错），所以按实际地址探测。
+    # 与 3hub-domain 的多域名模板保持一致（那边一直是双栈）。
+    local LISTEN6_80="" LISTEN6_443=""
+    if ip -6 addr show scope global 2>/dev/null | grep -q 'inet6'; then
+        LISTEN6_80="    listen [::]:80;"
+        LISTEN6_443="    listen [::]:443 ssl http2;"
+    fi
     local GZ='    # 文本资源 gzip：Go 不压缩，由 nginx 压代理回来的响应
     gzip on;
     gzip_types text/plain text/css application/json application/javascript application/xml text/xml application/xml+rss text/javascript image/svg+xml font/ttf font/otf font/woff2;
@@ -414,6 +422,7 @@ render_nginx_conf() {
             echo
             echo "server {"
             echo "    listen 80;"
+            echo "$LISTEN6_80"
             echo "    server_name ${DOMAIN};"
             echo
             echo "$ACME"
@@ -425,6 +434,7 @@ render_nginx_conf() {
             echo
             echo "server {"
             echo "    listen 443 ssl http2;"
+            echo "$LISTEN6_443"
             echo "    server_name ${DOMAIN};"
             echo
             echo "$GZ"
@@ -432,7 +442,10 @@ render_nginx_conf() {
             echo "    ssl_certificate     ${CERT}.pem;"
             echo "    ssl_certificate_key ${CERT}.key;"
             echo '    ssl_protocols TLSv1.2 TLSv1.3;'
-            echo '    ssl_prefer_server_ciphers off;'
+            echo '    # 不要加 ssl_prefer_server_ciphers off：源站是 ECDSA 证书（acme.sh ec-256），'
+            echo '    # 关掉后由客户端决定 cipher 顺序，Cloudflare 回源会优先 RSA 套件 → 无共同套件'
+            echo '    # → nginx 在 TLS 层回 alert 40，请求不进 HTTP，error.log 无记录，CF 报 525。'
+            echo '    # 见 https://github.com/YouzSpace/3xui-hub/issues/171'
             echo
             echo "$ACME"
             echo
@@ -450,6 +463,7 @@ render_nginx_conf() {
             echo
             echo "server {"
             echo "    listen 80;"
+            echo "$LISTEN6_80"
             echo "    server_name ${DOMAIN};"
             echo
             echo "$GZ"
@@ -899,19 +913,27 @@ cmd_status() {
 }
 
 # 取当前代码所在的发布 tag（去掉 v 前缀）。
-# 顺序：describe → 补拉 tags 后再 describe → 最后回退 package.json（并告警）。
+# describe → 读不到就用 frontend/package.json 的 version 兜底。
+#
+# 为什么拿不到 tag 时不去补拉：
+#   install.sh 用 --depth 1 浅克隆（体积最小化）。实测在浅克隆上
+#   `git fetch --tags` 会把 .git 从 3.2MB 撑到 66MB、耗时 27 秒，
+#   而且**依然救不回 describe** —— tag 对象拿到了，但 tag 指向的 commit
+#   不在本地历史里，照样报 "No tags can describe"。代价极高、收益为零。
+#
+#   版本本就不依赖 git 历史：
+#   - 「当前跑的哪一版」= 二进制 `--version` 自报（见 cmd_status，最准）
+#   - 「该下载哪一版」= 发布 tag，而 frontend/package.json 的 version
+#     与 tag 严格对齐（release 三处对齐：package.json / README / tag，
+#     见 CLAUDE.md「版本号」）
+#   所以拿不到 tag 就直接读 package.json，不联网、不下载、不拉历史。
 current_tag() {
     local t
     t=$(git -C "$INSTALL_DIR" describe --tags --abbrev=0 2>/dev/null | sed 's/^v//')
     if [ -z "$t" ]; then
-        # 常见原因：克隆时没拉 tag（浅克隆 / fetch 只取 main）
-        git -C "$INSTALL_DIR" fetch --tags --quiet origin 2>/dev/null || true
-        t=$(git -C "$INSTALL_DIR" describe --tags --abbrev=0 2>/dev/null | sed 's/^v//')
-    fi
-    if [ -z "$t" ]; then
+        # 兜底：读发布版本（浅克隆没有 tag 是常态，不打告警）
         t=$(grep -oE '"version"[[:space:]]*:[[:space:]]*"[^"]+"' "$INSTALL_DIR/frontend/package.json" 2>/dev/null \
             | head -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
-        [ -n "$t" ] && echo -e "${YELLOW}提示：本地无 git tag，暂用 package.json 版本 ${t} 代替${NC}" >&2
     fi
     printf '%s' "$t"
 }
@@ -944,8 +966,10 @@ cmd_check_update() {
     cd "$INSTALL_DIR"
 
     echo -e "${CYAN}检查更新...${NC}"
-    git fetch origin --tags 2>/dev/null
 
+    # 不在这里 `git fetch origin --tags`：浅克隆上它会把 .git 从 3.2MB 撑到 66MB、
+    # 耗时 27 秒，且 describe 依然失败（见 current_tag 注释）。版本判断只依赖
+    # 「本地 tag / package.json」+「远程 ls-remote」，两者都不需要下载对象。
     local CUR_TAG NEW_TAG CUR_SHA NEW_SHA COUNT FROM
     CUR_TAG=$(current_tag)
     NEW_TAG=$(remote_latest_tag)
@@ -966,18 +990,25 @@ cmd_check_update() {
         return 0
     fi
 
-    # 只列「当前所在 tag → 最新 tag」之间的提交 = 这一版包含的改动
+    # 只列「当前所在 tag → 最新 tag」之间的提交 = 这一版包含的改动。
+    # 浅克隆里 tag 指向的 commit 不在本地历史中，区间算不出来（rev-list 报
+    # ambiguous argument）。这时不假装算得出，直接说明原因 —— 升级本身不依赖这段列表。
     FROM="${CUR_TAG:+v${CUR_TAG}}"
     [ -n "$FROM" ] || FROM=$(git rev-parse HEAD 2>/dev/null)
-    COUNT=$(git rev-list --count "$FROM..v${NEW_TAG}" 2>/dev/null || echo 0)
+    COUNT=$(git rev-list --count "$FROM..v${NEW_TAG}" 2>/dev/null)
 
     echo ""
-    echo -e "${YELLOW}有新版本可用！${NC}（v${CUR_TAG:-未知} → v${NEW_TAG}，共 ${COUNT} 个提交）"
+    echo -e "${YELLOW}有新版本可用！${NC}（v${CUR_TAG:-未知} → v${NEW_TAG}${COUNT:+，共 ${COUNT} 个提交}）"
     echo ""
     echo -e "${CYAN}更新内容:${NC}"
-    git log --oneline --no-decorate "$FROM..v${NEW_TAG}" 2>/dev/null \
-        | head -10 | sed 's/^[0-9a-f]\{7,9\} /  · /'
-    [ "${COUNT:-0}" -gt 10 ] 2>/dev/null && echo "  ...（共 ${COUNT} 条）"
+    if [ -n "$COUNT" ]; then
+        git log --oneline --no-decorate "$FROM..v${NEW_TAG}" 2>/dev/null \
+            | head -10 | sed 's/^[0-9a-f]\{7,9\} /  · /'
+        [ "${COUNT:-0}" -gt 10 ] 2>/dev/null && echo "  ...（共 ${COUNT} 条）"
+    else
+        echo "  本地无完整 git 历史（浅克隆），无法列出提交明细"
+        echo "  完整改动见: https://github.com/YouzSpace/3xui-hub/releases/tag/v${NEW_TAG}"
+    fi
     echo ""
     echo -e "运行 ${BLUE}3hub update${NC} 更新（将下载 v${NEW_TAG} 的预编译二进制）"
 }
