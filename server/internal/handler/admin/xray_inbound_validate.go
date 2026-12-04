@@ -38,6 +38,10 @@ func (d *NodeDomain) validateInboundPayload(c *gin.Context, input map[string]any
 	v.field("sniffing.destOverride.*", "string", "in:http,tls,quic,fakedns")
 	v.field("sniffing.routeOnly", "nullable", "boolean")
 	v.field("dest", "nullable", "string", "max:255")
+	// REALITY 备用目标：最多 3 条，每条 {dest, server_name}；dest 必填在
+	// resolveRealitySpares 里判（空 dest 直接丢弃），拨测也在那里做。
+	v.field("target_spares", "nullable", "array", "max:3")
+	v.field("target_spares.*", "required", "array")
 	v.field("server_names", "nullable", "array", "max:64")
 	v.field("server_names.*", "string", "max:255")
 	v.field("short_ids", "nullable", "array", "max:8")
