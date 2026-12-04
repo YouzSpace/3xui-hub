@@ -20,18 +20,14 @@ BACKUP_DIR="/var/backups/3xui-hub"
 LOG_FILE="/tmp/3xui-hub-install.log"
 REPO_URL="https://github.com/YouzSpace/3xui-hub.git"
 VERSION="1.0.0"
-# ACME 管理员邮箱（可选）：留空则装完后只钉默认 CA、不注册账户。
-# 由环境变量 ACME_EMAIL 覆盖；install.sh 本身不签发证书（证书由 `3hub ssl` 申请），
-# 这里备好 acme.sh 账户与默认 CA，避免首次签发落到 ZeroSSL 报 EAB 错误。
-ACME_EMAIL="${ACME_EMAIL:-}"
 # nginx 环境（detect_nginx_env 填充）：bt | standard
 NGINX_ENV_TYPE=""
 NGINX_CONF_DIR=""
 # 面板监听端口（resolve_listen_port 填充）：.env / systemd unit / nginx upstream 三处都按它生成
 PANEL_PORT=""
 # ACME HTTP-01 挑战目录：全机统一标准 = /var/www/acme。
-# 与 3hub 的 ACME_WEBROOT、3hub-domain 的 WEBROOT 一致；签发（--issue -w）与续期
-# （acme.sh 读 conf 里的 Le_Webroot）必须同一目录，否则挑战文件落错地方 → 续期静默失败。
+# 与 3hub 的 ACME_WEBROOT、面板内 domainops 的 webroot 一致；签发（lego --webroot）
+# 与续期（面板启动的 lego 续期任务）必须同一目录，否则挑战文件落错地方 → 续期静默失败。
 # 不用 frontend/dist：那是前端产物目录，会被构建/更新清空。
 ACME_WEBROOT="/var/www/acme"
 
@@ -777,38 +773,6 @@ EOF
     success "环境配置完成"
 }
 
-# 备好 acme.sh：装（若缺）+ 默认 CA 固定 Let's Encrypt（幂等）+ 有邮箱时注册账户。
-#
-# 背景：acme.sh 装完默认 CA 是 ZeroSSL，第一次签发报「No EAB credentials found」
-# 并要求先注册 ZeroSSL 账号，线上出现过因此把私钥落成 0 字节。
-# 证书实际由 `3hub ssl` 申请（那里同样会钉默认 CA），这里提前对齐，避免首次签发踩坑。
-# 失败只告警、不中断安装：证书是后置步骤，面板本身不依赖它。
-setup_acme() {
-    local acme_bin="$HOME/.acme.sh/acme.sh"
-
-    if [ ! -f "$acme_bin" ]; then
-        info "安装 acme.sh（默认 CA 将固定为 Let's Encrypt）..."
-        curl -s https://get.acme.sh | sh 2>&1 | tail -1 || true
-    fi
-    if [ ! -f "$acme_bin" ]; then
-        warn "acme.sh 未安装成功；后续可执行 3hub ssl 时自动补装"
-        return 0
-    fi
-
-    # 默认 CA 固定 Let's Encrypt（幂等）
-    "$acme_bin" --set-default-ca --server letsencrypt >/dev/null 2>&1 \
-        || warn "acme.sh 默认 CA 设置失败（签发时仍会显式 --server letsencrypt）"
-
-    if [ -n "$ACME_EMAIL" ]; then
-        # 已注册时 acme.sh 返回非 0（already registered），属正常
-        "$acme_bin" --register-account -m "$ACME_EMAIL" --server letsencrypt >/dev/null 2>&1 \
-            || warn "acme.sh 账户已存在或注册跳过（${ACME_EMAIL}），继续"
-        success "acme.sh 账户就绪（Let's Encrypt，${ACME_EMAIL}）"
-    else
-        info "未提供 ACME_EMAIL，跳过账户注册（首次 3hub ssl 会自动处理）"
-    fi
-    return 0
-}
 
 # 检测 PHP-FPM socket 路径
 
@@ -834,7 +798,7 @@ setup_nginx() {
 
     # IPv6 双栈 listen：机器有公网 v6 时必须写，否则 Cloudflare 回源优先走 v6 →
     # 连不上 → 525。无 v6 的机器不能写（nginx -t 会因 bind 失败报错），所以按实际地址探测。
-    # 与 3hub-domain 的多域名模板保持一致（那边一直是双栈）。
+    # 与内部 domainops 的多域名模板保持一致（那边一直是双栈）。
     LISTEN6_80=""
     LISTEN6_443=""
     if ip -6 addr show scope global 2>/dev/null | grep -q 'inet6'; then
@@ -872,7 +836,7 @@ setup_nginx() {
     # 生成 Nginx 配置
     NGINX_CONF="${NGINX_CONF_DIR}3xui-hub.conf"
     mkdir -p "$NGINX_CONF_DIR"
-    # ACME 挑战目录（3hub ssl / acme.sh --webroot 落盘处，必须真实存在）
+    # ACME 挑战目录（面板 lego --webroot 落盘处，必须真实存在）
     # 全机统一 /var/www/acme：与 3hub 的 ACME_WEBROOT、以及 nginx 各站点的
     # location 保持一致（用 frontend/dist 会在前端产物被清空后续期失败）。
     mkdir -p "${ACME_WEBROOT}/.well-known/acme-challenge"
@@ -942,7 +906,7 @@ server {
 ${LISTEN6_80}
     server_name ${DOMAIN};
 
-    # ACME HTTP-01 挑战（acme.sh --webroot 落盘目录；3hub ssl 续期靠它，别删）
+    # ACME HTTP-01 挑战（lego --webroot 落盘目录；证书续期靠它，别删）
     location /.well-known/acme-challenge/ {
         root ${ACME_WEBROOT};
     }
@@ -1055,7 +1019,7 @@ ${LISTEN6_80}
     gzip_vary on;
     gzip_proxied any;
 
-    # ACME HTTP-01 挑战（acme.sh --webroot 落盘目录；3hub ssl 续期靠它，别删）
+    # ACME HTTP-01 挑战（lego --webroot 落盘目录；证书续期靠它，别删）
     location /.well-known/acme-challenge/ {
         root ${ACME_WEBROOT};
     }
@@ -1301,33 +1265,6 @@ backfill_domains_from_nginx() {
     success "domains 表回填完成"
 }
 
-# 安装多域名助手（3hub-domain + 受限 sudoers）
-# 幂等：已存在则覆盖更新。装 sudoers 前必须 visudo 校验，失败则不装（防止锁死服务器）
-install_domain_support() {
-    info "安装多域名助手 (3hub-domain)..."
-
-    if [ ! -f "$INSTALL_DIR/3hub-domain" ] || [ ! -f "$INSTALL_DIR/sudoers-3xui-hub" ]; then
-        warn "未找到 3hub-domain / sudoers-3xui-hub，跳过多域名助手安装"
-        return 0
-    fi
-
-    cp "$INSTALL_DIR/3hub-domain" /usr/local/bin/3hub-domain
-    chmod +x /usr/local/bin/3hub-domain
-    chown root:root /usr/local/bin/3hub-domain
-
-    # 装 sudoers 前先校验语法，失败则不装并报错
-    if ! visudo -cf "$INSTALL_DIR/sudoers-3xui-hub" >/dev/null 2>&1; then
-        error "sudoers-3xui-hub 校验失败，已跳过安装 /etc/sudoers.d/3xui-hub（防止写坏 sudoers 锁死服务器）"
-        error "请人工检查: $INSTALL_DIR/sudoers-3xui-hub"
-        return 0
-    fi
-
-    cp "$INSTALL_DIR/sudoers-3xui-hub" /etc/sudoers.d/3xui-hub
-    chmod 0440 /etc/sudoers.d/3xui-hub
-    chown root:root /etc/sudoers.d/3xui-hub
-
-    success "多域名助手安装完成 (3hub-domain + sudoers)"
-}
 
 # 输出安装结果
 show_result() {
@@ -1438,17 +1375,12 @@ main() {
     # 启动 Go 后端服务（systemd 单进程：HTTP + scheduler + WS 内置）
     setup_go_service
 
-    # 备好 acme.sh（默认 CA 固定 Let's Encrypt + 可选账户注册）
-    setup_acme
-
     # 配置 Nginx（纯反代到 127.0.0.1:${PANEL_PORT}）
     setup_nginx
 
     # 安装 3hub 命令
     install_3hub
 
-    # 安装多域名助手（3hub-domain + sudoers）
-    install_domain_support
 
     # 备份目录（数据库每日 03:30 定时备份的落盘位置）
     ensure_backup_dir

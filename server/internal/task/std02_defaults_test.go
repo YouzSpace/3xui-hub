@@ -156,6 +156,7 @@ func TestStd02DefaultJobsRegistry(t *testing.T) {
 		NameRealityAudit:         SpecDaily0410,
 		NameXrayCertificateSync:  SpecEverySixHours,
 		NameXrayCertificateRenew: SpecDaily0520,
+		NameDomainCertRenew:      SpecDaily0520,
 	}
 	for name, spec := range want {
 		j := jobByName(t, jobs, name)

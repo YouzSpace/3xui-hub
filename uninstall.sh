@@ -166,7 +166,7 @@ remove_hub_bin() {
 
 # ------------------------------------------------------------
 # 删除多域名助手（3hub-domain + sudoers）
-# install.sh 的 install_domain_support 会装两个文件：
+# 老版本 install.sh 的 install_domain_support 装过两个文件（新版已不再安装，仅为卸载老机器保留）：
 #   /usr/local/bin/3hub-domain   （root 助手脚本，面板借此管理子域名）
 #   /etc/sudoers.d/3xui-hub      （受限 sudoers：只放行 3hub-domain 的几个子命令）
 # 卸载时一并清掉；没装过则静默跳过（幂等）。
@@ -193,10 +193,11 @@ remove_domain_support() {
 # ------------------------------------------------------------
 remove_cron() {
     info "清理定时任务..."
-    if crontab -l 2>/dev/null | grep -q "3xui-hub"; then
-        # 原理：crontab -l 输出当前任务 → grep -v 过滤掉 3xui-hub 行 → 重新写入 crontab
-        crontab -l 2>/dev/null | grep -v "3xui-hub" | crontab - 2>/dev/null
-        success "已移除 3xui-hub 相关的 cron 任务"
+    # 同时清掉旧 acme.sh 续期行（证书已改由面板 lego 续期；老机器升级/卸载后会残留）。
+    if crontab -l 2>/dev/null | grep -qE "3xui-hub|acme\.sh"; then
+        # 原理：crontab -l 输出当前任务 → grep -v 过滤掉相关行 → 重新写入 crontab
+        crontab -l 2>/dev/null | grep -vE "3xui-hub|acme\.sh" | crontab - 2>/dev/null
+        success "已移除 3xui-hub / acme.sh 相关的 cron 任务"
         log "已清理 cron"
     else
         info "未找到相关 cron 任务，跳过"
