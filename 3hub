@@ -321,7 +321,7 @@ render_nginx_conf() {
 }"
     # IPv6 双栈 listen：机器有公网 v6 时必须写，否则 CF 回源优先走 v6 → 连不上 → 525。
     # 无 v6 的机器不能写（nginx -t 会因 bind 失败报错），所以按实际地址探测。
-    # 与 3hub-domain 的多域名模板保持一致（那边一直是双栈）。
+    # 与内部 domainops 的多域名模板保持一致（那边一直是双栈）。
     local LISTEN6_80="" LISTEN6_443=""
     if ip -6 addr show scope global 2>/dev/null | grep -q 'inet6'; then
         LISTEN6_80="    listen [::]:80;"
@@ -400,7 +400,7 @@ render_nginx_conf() {
     if [ -n "$CERT" ]; then
         {
             echo '# controlhub: nginx 仅反代（前端已 go:embed 进二进制，接口/资产全部由 Go 提供）'
-            echo '# 本文件由 3hub 受管，请勿手工编辑；自定义域名用 `3hub domain add`'
+            echo '# 本文件由 3hub 受管，请勿手工编辑；自定义域名请在面板「域名管理」页添加'
             echo "$UP"
             echo
             echo "server {"
@@ -441,7 +441,7 @@ render_nginx_conf() {
     else
         {
             echo '# controlhub: nginx 仅反代（前端已 go:embed 进二进制，接口/资产全部由 Go 提供）'
-            echo '# 本文件由 3hub 受管，请勿手工编辑；自定义域名用 `3hub domain add`'
+            echo '# 本文件由 3hub 受管，请勿手工编辑；自定义域名请在面板「域名管理」页添加'
             echo "$UP"
             echo
             echo "server {"
@@ -760,6 +760,7 @@ CMDS=(
     "restart"
     "port"
     "ssl"
+    "ssl-status"
     "domain"
     "fix-nginx"
     "cf-realip"
@@ -778,8 +779,9 @@ CMD_LABELS=(
     "查看最近错误日志"
     "重启 controlhub 后端服务"
     "查看当前监听端口 / 修改端口 (3hub port [新端口])"
-    "配置域名和 SSL 证书"
-    "多域名管理 (add/renew/remove/status)"
+    "证书签发已迁到面板（本命令只提示）"
+    "查看证书状态（只读，可带域名）"
+    "多域名管理已迁到面板（本命令只提示）"
     "补全 nginx 节点资产 location（老版本升级后用）"
     "刷新 Cloudflare 真实 IP 网段（--refresh 联网拉最新）"
     "卸载面板 (--panel / --app / --all，不带参数进交互菜单)"
@@ -801,7 +803,7 @@ show_help() {
     echo "  3hub 1          # 等同于 3hub status"
     echo "  3hub port       # 查看面板监听端口（诊断: 占用 + nginx upstream）"
     echo "  3hub port 18080 # 修改面板监听端口（systemd + nginx 一起改）"
-    echo "  3hub domain add example.com"
+    echo "  3hub ssl-status example.com # 查看证书状态（签发/续期请在面板操作）"
 }
 
 # 查看状态
@@ -1207,8 +1209,8 @@ EOF
     # reload 都会留下一个持有 WebSocket 的僵尸 worker，永久不退。
     ensure_nginx_worker_shutdown_timeout
     # 存量部署安全写法迁移：XFF 覆盖语义 + 后端只听 127.0.0.1。
-    # 上面重写主 conf 用的是新模板，但 3xui-hub-domains.conf 由 3hub-domain 维护
-    # （老版本助手仍写追加语义），且域名取不到时主 conf 会跳过重写 —— 所以必须再扫一遍兜底。
+    # 上面重写主 conf 用的是新模板，但 3xui-hub-domains.conf 由面板（domainops）维护
+    # （老版本可能仍写追加语义），且域名取不到时主 conf 会跳过重写 —— 所以必须再扫一遍兜底。
     # 幂等：已迁过的文件不备份、不 reload/restart；失败只告警不中断 update。
     migrate_security_hardening
     # 收尾自检：配置若仍是老形态（root 到 dist / try_files），明确提示而不是静默
@@ -1220,17 +1222,9 @@ EOF
     cp "$INSTALL_DIR/3hub" /usr/local/bin/3hub
     chmod +x /usr/local/bin/3hub
 
-    # 同步多域名助手
-    if [ -f "$INSTALL_DIR/3hub-domain" ]; then
-        cp "$INSTALL_DIR/3hub-domain" /usr/local/bin/3hub-domain
-        chmod +x /usr/local/bin/3hub-domain
-        chown root:root /usr/local/bin/3hub-domain 2>/dev/null || true
-    fi
-    if [ -f "$INSTALL_DIR/sudoers-3xui-hub" ] && visudo -cf "$INSTALL_DIR/sudoers-3xui-hub" >/dev/null 2>&1; then
-        cp "$INSTALL_DIR/sudoers-3xui-hub" /etc/sudoers.d/3xui-hub
-        chmod 0440 /etc/sudoers.d/3xui-hub
-        chown root:root /etc/sudoers.d/3xui-hub 2>/dev/null || true
-    fi
+    # 一次性迁移：删掉旧 root 助手 3hub-domain 与受限 sudoers、root crontab 里的 acme.sh 续期
+    # （证书签发已改由面板 lego 完成，见 internal/domainops）。幂等。
+    cleanup_legacy_domain_helper
 
     # 面板自己升完了，再看节点上的 agent 有没有跟上。
     # 以前这一步完全缺失：update 只换面板二进制与前端，节点 agent 一直是旧版，
@@ -1513,146 +1507,104 @@ cmd_log() {
 
 # 重启服务
 
-# acme.sh 账户就绪：默认 CA 固定 Let's Encrypt（幂等），有管理员邮箱时再注册账户。
+# 证书签发与续期已改由面板（Go + lego）完成，CLI 不再直接签证书。
 #
-# 为什么必须显式指定 CA：acme.sh 默认 CA 是 ZeroSSL，首次签发会报
-# 「No EAB credentials found」并要求先注册 ZeroSSL 账号；线上出现过因此把私钥落成
-# 0 字节的故障。证书本身也一直用 --server letsencrypt 申请（见 cmd_ssl / 3hub-domain），
-# 这里把默认 CA 与账户对齐，避免后续裸 acme.sh 调用又走回 ZeroSSL。
-#
-# 管理员邮箱优先级：ACME_EMAIL 环境变量 > .env 的 ACME_EMAIL > .env 的 MAIL_FROM_ADDRESS。
-# 都为空就只设默认 CA、不注册账户（Let's Encrypt 注册不强制邮箱，首次签发会自动建）。
-ensure_acme_ready() {
-    local acme_bin="${ACME_BIN:-$HOME/.acme.sh/acme.sh}" email
-    email="${ACME_EMAIL:-}"
-    [ -z "$email" ] && email=$(grep -E '^ACME_EMAIL=' "${ENV_FILE}" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '"'\'' \r')
-    [ -z "$email" ] && email=$(grep -E '^MAIL_FROM_ADDRESS=' "${ENV_FILE}" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '"'\'' \r')
-
-    if [ ! -f "$acme_bin" ]; then
-        echo -e "${BLUE}安装 acme.sh...${NC}"
-        curl -s https://get.acme.sh | sh 2>&1 | tail -1
-    fi
-    if [ ! -f "$acme_bin" ]; then
-        echo -e "${RED}acme.sh 安装失败${NC}"
-        return 1
-    fi
-
-    # 默认 CA 固定 Let's Encrypt（幂等，重复执行无副作用）
-    "$acme_bin" --set-default-ca --server letsencrypt >/dev/null 2>&1 \
-        || echo -e "${YELLOW}acme.sh 默认 CA 设置失败，签发时仍会显式 --server letsencrypt${NC}"
-
-    if [ -n "$email" ]; then
-        # 已注册过时 acme.sh 返回非 0（already registered），属正常，忽略
-        "$acme_bin" --register-account -m "$email" --server letsencrypt >/dev/null 2>&1 \
-            || echo -e "${YELLOW}acme.sh 账户已存在或注册跳过（${email}），继续${NC}"
-    fi
+# 旧实现：3hub ssl 交互式签发 + 3hub domain add/renew 调 root 助手 3hub-domain 跑 acme.sh。
+# 现由面板「多域名」页统一管理（签发 / 续期 / 删除），后端每日 05:20 自动续期。
+# 这里只保留只读的证书状态查询，便于运维排查。
+cmd_ssl() {
+    echo -e "${CYAN}证书签发已迁移到面板${NC}"
+    echo ""
+    echo -e "  请在面板「域名管理」页添加域名并申请证书（自动续期）。"
+    echo -e "  命令行查看证书状态：${GREEN}3hub ssl-status [域名]${NC}"
     return 0
 }
 
-# 配置域名和 SSL
-cmd_ssl() {
-    check_install
-    echo -e "${CYAN}配置域名和 SSL${NC}"
-    echo ""
-    echo -e "当前配置:"
-    CURRENT_URL=$(grep APP_URL "${ENV_FILE}" 2>/dev/null | cut -d= -f2)
-    echo -e "  APP_URL: ${GREEN}${CURRENT_URL}${NC}"
-    echo ""
+# 证书状态（只读）：标准环境读 /etc/nginx/ssl/<域名>.pem，宝塔环境读 vhost/cert/<域名>/fullchain.pem。
+# 不签发、不改任何文件。
+cmd_ssl_status() {
+    local domain="${1-}"
+    local dir fmt
+    if [ -d /www/server/panel/vhost/cert ] || [ -d /www/server/nginx ]; then
+        dir="/www/server/panel/vhost/cert"; fmt="bt"
+    else
+        dir="/etc/nginx/ssl"; fmt="standard"
+    fi
 
-    read -rp "请输入域名或 IP（直接回车取消）: " DOMAIN
-    if [ -z "$DOMAIN" ]; then
-        echo -e "${YELLOW}已取消${NC}"
+    _ssl_status_one() {
+        local d="$1" pem
+        if [ "$fmt" = "bt" ]; then
+            pem="${dir}/${d}/fullchain.pem"
+        else
+            pem="${dir}/${d}.pem"
+        fi
+        if [ ! -f "$pem" ]; then
+            echo -e "  ${d}: ${YELLOW}无证书${NC}（$pem）"
+            return 0
+        fi
+        local end
+        end=$(openssl x509 -enddate -noout -in "$pem" 2>/dev/null | cut -d= -f2-)
+        echo -e "  ${d}: ${GREEN}已安装${NC}  到期 ${end:-未知}  (${pem})"
+    }
+
+    if [ -n "$domain" ]; then
+        _ssl_status_one "$domain"
         return 0
     fi
 
-    # 判别输入类型：IPv6 / IPv4 / 域名。
-    # IP 走 Let's Encrypt IP 证书（shortlived profile，约 6 天、acme.sh 自动续期）。
-    # 域名分支 ACME_PROFILE_ARGS 保持为空 —— 与旧行为一致。
-    ACME_PROFILE_ARGS=()
-    if echo "$DOMAIN" | grep -q ':'; then
-        echo -e "${YELLOW}暂不支持 IPv6 证书申请，请改用 IPv4 或域名${NC}"
-        return 0
-    elif echo "$DOMAIN" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'; then
-        echo -e "${CYAN}检测到 IPv4，将申请 Let's Encrypt IP 证书${NC}"
-        echo -e "  有效期约 6 天 · acme.sh 自动续期"
-        echo -e "  ${YELLOW}需 80 端口对公网开放（安全组）${NC}"
-        ACME_PROFILE_ARGS=(--certificate-profile shortlived --days 3)
+    # 无参数：列出该目录下所有证书
+    local found=0 f d
+    if [ "$fmt" = "bt" ]; then
+        for f in "${dir}"/*/fullchain.pem; do
+            [ -f "$f" ] || continue
+            d=$(basename "$(dirname "$f")"); _ssl_status_one "$d"; found=1
+        done
+    else
+        for f in "${dir}"/*.pem; do
+            [ -f "$f" ] || continue
+            d=$(basename "$f" .pem); _ssl_status_one "$d"; found=1
+        done
     fi
+    [ "$found" -eq 0 ] && echo -e "  ${YELLOW}${dir} 下暂无证书${NC}"
+    return 0
+}
 
-    echo ""
-    echo -e "是否开启 SSL？"
-    read -rp "(y/N): " SSL_CHOICE
 
-    local CERT_PREFIX=""
-    if [ "$SSL_CHOICE" = "y" ] || [ "$SSL_CHOICE" = "Y" ]; then
-        # 账户就绪：默认 CA 固定 Let's Encrypt（不设默认 CA 时会落到 ZeroSSL，
-        # 首次签发报「No EAB credentials found」，线上出现过私钥落成 0 字节）。
-        ensure_acme_ready || return 1
+# 清理旧版多域名助手与 acme.sh 续期（升级一次性迁移，幂等）。
+#
+# 证书签发/续期已改由面板（Go + lego）完成。这里清掉老部署残留：
+#   - /usr/local/bin/3hub-domain   （旧 root 助手 bash 脚本）
+#   - /etc/sudoers.d/3xui-hub      （给 www-data 放行该助手的受限 sudoers）
+#   - root crontab 里 acme.sh 的续期行（每天 4/10/16/22 点的 --cron）
+# 已存在的证书文件（/etc/nginx/ssl/*.pem 等）不动 —— 那是面板继续读取的真源。
+# 全程失败只告警，不阻断 update。
+cleanup_legacy_domain_helper() {
+    [ "$(id -u)" -eq 0 ] || return 0
 
-        # ACME 挑战目录必须真实存在（统一 /var/www/acme，nginx 各站点都从这里读）。
-        # 签发（--issue -w）与续期（acme.sh --cron 读 conf 里的 Le_Webroot）必须同一目录，
-        # 否则挑战文件落一处、nginx 从另一处找 → 404 → 续期静默失败。
-        mkdir -p "${ACME_WEBROOT}/.well-known/acme-challenge"
-        chmod 755 /var/www "${ACME_WEBROOT}" 2>/dev/null || true
-        # 先写好 80 段（含 ACME location），否则 --issue 的 webroot 校验拿不到文件
-        render_nginx_conf "$DOMAIN" "" "$(nginx_conf_path)"
-        nginx -t >/dev/null 2>&1 && systemctl reload nginx >/dev/null 2>&1 || true
+    if [ -f /usr/local/bin/3hub-domain ]; then
+        rm -f /usr/local/bin/3hub-domain 2>/dev/null && echo "已删除 /usr/local/bin/3hub-domain"
+    fi
+    if [ -f /etc/sudoers.d/3xui-hub ]; then
+        rm -f /etc/sudoers.d/3xui-hub 2>/dev/null && echo "已删除 /etc/sudoers.d/3xui-hub"
+    fi
+    # 本地仓库里的两份源文件一并清（install.sh 更新后不会再装）。
+    rm -f "${INSTALL_DIR}/3hub-domain" "${INSTALL_DIR}/sudoers-3xui-hub" 2>/dev/null || true
 
-        echo -e "${BLUE}申请 SSL 证书...${NC}"
-        set -o pipefail
-        ACME_OUTPUT=$($HOME/.acme.sh/acme.sh --issue -d "$DOMAIN" --webroot "${ACME_WEBROOT}" "${ACME_PROFILE_ARGS[@]}" --server letsencrypt --reloadcmd "systemctl reload nginx" 2>&1)
-        ACME_EXIT=$?
-        set +o pipefail
-        echo "$ACME_OUTPUT" | tail -5
-
-        if [ $ACME_EXIT -ne 0 ]; then
-            if echo "$ACME_OUTPUT" | grep -qi "Domains not changed\|already exists\|Skipping"; then
-                echo -e "${YELLOW}证书已存在且有效，跳过申请${NC}"
+    # root crontab 里的 acme.sh 续期行：先备份再过滤，避免误删用户其它 cron。
+    if command -v crontab >/dev/null 2>&1; then
+        local cur filtered
+        cur="$(crontab -l 2>/dev/null || true)"
+        if printf '%s\n' "$cur" | grep -q 'acme\.sh'; then
+            printf '%s\n' "$cur" >"/root/crontab.bak.$(date +%Y%m%d%H%M%S)" 2>/dev/null || true
+            filtered="$(printf '%s\n' "$cur" | grep -v 'acme\.sh')"
+            if printf '%s\n' "$filtered" | crontab - 2>/dev/null; then
+                echo "已从 root crontab 移除 acme.sh 续期行（原 crontab 已备份到 /root）"
             else
-                echo -e "${RED}SSL 申请失败，请确保域名已解析到本机 IP${NC}"
-                return 1
+                echo -e "${YELLOW}⚠ 移除 acme.sh cron 行失败，可手工执行: crontab -l | grep -v acme.sh | crontab -${NC}"
             fi
         fi
-
-        mkdir -p /etc/nginx/ssl
-        $HOME/.acme.sh/acme.sh --install-cert -d "$DOMAIN" \
-            --key-file "/etc/nginx/ssl/${DOMAIN}.key" \
-            --cert-file "/etc/nginx/ssl/${DOMAIN}.crt" \
-            --fullchain-file "/etc/nginx/ssl/${DOMAIN}.pem" \
-            --reloadcmd "systemctl reload nginx" 2>&1 | tail -1
-
-        if [ ! -f "/etc/nginx/ssl/${DOMAIN}.pem" ] || [ ! -f "/etc/nginx/ssl/${DOMAIN}.key" ]; then
-            echo -e "${RED}证书文件生成失败${NC}"
-            return 1
-        fi
-        CERT_PREFIX="/etc/nginx/ssl/${DOMAIN}"
-        PROTO="https"
-    else
-        PROTO="http"
     fi
-
-    # ── 统一渲染（与 install.sh 同一形态：纯反代，前端由 Go 内置提供）──
-    render_nginx_conf "$DOMAIN" "$CERT_PREFIX" "$(nginx_conf_path)"
-
-    if ! nginx -t >/dev/null 2>&1; then
-        echo -e "${RED}nginx 配置校验失败，请检查 $(nginx_conf_path)${NC}"
-        nginx -t 2>&1 | tail -3
-        return 1
-    fi
-    systemctl reload nginx >/dev/null 2>&1 || true
-
-    # APP_URL 同步（Go 与订阅链接都读它）
-    sed -i "s|APP_URL=.*|APP_URL=${PROTO}://${DOMAIN}|" "${ENV_FILE}"
-    if [ -f "$INSTALL_DIR/backend/.env" ]; then
-        sed -i "s|APP_URL=.*|APP_URL=${PROTO}://${DOMAIN}|" "$INSTALL_DIR/backend/.env" 2>/dev/null || true
-    fi
-
-    echo ""
-    echo -e "${GREEN}完成${NC}"
-    echo -e "  站点:   ${PROTO}://${DOMAIN}"
-    echo -e "  配置:   $(nginx_conf_path)（纯反代模板，前端由二进制提供）"
-    echo -e "  证书:   ${CERT_PREFIX:-未启用}"
-    echo -e "  续期:   acme.sh 已装 cron，自动续期后 reload nginx"
+    return 0
 }
 
 # 面板端口：查看 / 修改
@@ -1813,107 +1765,17 @@ cmd_restart() {
     echo -e "${GREEN}服务重启完成${NC}"
 }
 
-# 多域名管理用法
-cmd_domain_usage() {
-    echo -e "${CYAN}用法:${NC} 3hub domain {add|renew|remove|status} <域名>"
-    echo ""
-    echo -e "  ${GREEN}add${NC}    <域名>  登记域名并申请证书（等效面板「添加域名」）"
-    echo -e "  ${GREEN}renew${NC}  <域名>  强制续签证书"
-    echo -e "  ${GREEN}remove${NC} <域名>  按 domains 表重建 Nginx 配置（需先在面板删除）"
-    echo -e "  ${GREEN}status${NC} <域名>  查看该域名证书状态"
-    echo ""
-    echo "示例:"
-    echo "  3hub domain add example.com"
-}
-
-# 多域名管理（手动兜底，调用 /usr/local/bin/3hub-domain）
+# 多域名管理已迁移到面板，CLI 不再直接改库/签证书（避免与面板状态打架）。
 cmd_domain() {
     local SUB="${1-}"
-    local DOMAIN="${2-}"
-    local DOMAIN_HELPER="/usr/local/bin/3hub-domain"
-    local NGINX_USER
-
-    if [ -z "$SUB" ]; then
-        cmd_domain_usage
-        return 1
-    fi
-
-    case "$SUB" in
-        add|renew|remove|status)
-            ;;
-        *)
-            echo -e "${RED}未知子命令: $SUB${NC}"
-            echo ""
-            cmd_domain_usage
-            return 1
-            ;;
-    esac
-
-    if [ -z "$DOMAIN" ]; then
-        echo -e "${RED}缺少域名参数${NC}"
-        echo ""
-        cmd_domain_usage
-        return 1
-    fi
-
-    if [ ! -x "$DOMAIN_HELPER" ]; then
-        echo -e "${RED}错误: 未找到 ${DOMAIN_HELPER}${NC}"
-        echo -e "请重新运行安装脚本，或执行 ${BLUE}3hub update${NC}"
-        return 1
-    fi
-
-    # add = 面板「添加域名」的命令行等价：面板走 Controller 写库，命令行没有应用层，
-    # 这里按同一语义先落 domains 表（幂等；表内无 enabled 行时设为主域），再透传助手 apply。
-    # 其余子命令语义不变；remove 沿用「需先在面板删除」的现有口径。
-    if [ "$SUB" = "add" ]; then
-        if [[ "$DOMAIN" =~ ^[A-Za-z0-9.-]+$ ]] && command -v mysql >/dev/null 2>&1; then
-            local DB_NAME ENABLED_CNT IS_PRIMARY
-            DB_NAME=$(grep -oP '^DB_DATABASE=\K.*' "$ENV_FILE" 2>/dev/null || echo "controlhub")
-            ENABLED_CNT=$(mysql -u root -N -B "$DB_NAME" -e "SELECT COUNT(*) FROM domains WHERE enabled=1;" 2>/dev/null || echo 0)
-            IS_PRIMARY=0
-            [ "${ENABLED_CNT:-0}" = "0" ] && IS_PRIMARY=1
-            mysql -u root "$DB_NAME" -e \
-                "INSERT INTO domains (domain, is_primary, enabled, ssl_status, created_at, updated_at) VALUES ('${DOMAIN}', ${IS_PRIMARY}, 1, 'pending', NOW(), NOW()) ON DUPLICATE KEY UPDATE enabled=1;" 2>/dev/null \
-                && echo -e "${GREEN}domains 表已登记: ${DOMAIN}${NC}" \
-                || echo -e "${YELLOW}domains 表登记失败（已存在或 DB 不可达），继续助手流程${NC}"
-        fi
-        SUB="apply"
-    fi
-
-    # 3hub-domain 以 root 执行；非 root 时走 sudo（面板 www-data 走受限 sudoers）
-    if [ "$(id -u)" -eq 0 ]; then
-        if [ "$SUB" = "apply" ]; then
-            # 命令行 apply 后与面板 apply 路径保持数据一致：按助手 JSON 回写域名页状态
-            local OUT EXP
-            OUT=$("$DOMAIN_HELPER" "$SUB" "$DOMAIN")
-            echo "$OUT"
-            if echo "$OUT" | grep -q '"ssl_status":"ok"'; then
-                EXP=$(echo "$OUT" | grep -oP '"cert_expires_at":"\K[^"]*' | head -1)
-                if [ -n "$EXP" ]; then
-                    EXP="${EXP%Z}"; EXP="${EXP/T/ }"
-                    mysql -u root "${DB_NAME:-controlhub}" -e \
-                        "UPDATE domains SET ssl_status='ok', cert_expires_at='${EXP}' WHERE domain='${DOMAIN}';" 2>/dev/null || true
-                fi
-            fi
-        else
-            "$DOMAIN_HELPER" "$SUB" "$DOMAIN"
-        fi
+    if [ -n "$SUB" ]; then
+        echo -e "${YELLOW}3hub domain ${SUB} 已停用${NC}：多域名的添加 / 续期 / 删除请在面板「域名管理」页操作。"
     else
-        NGINX_USER=$(ps -eo user,comm | grep nginx | awk '{print $1}' | grep -v root | head -1)
-        NGINX_USER=${NGINX_USER:-www-data}
-        if [ "$(id -un)" = "$NGINX_USER" ]; then
-            # 网站运行用户：受限 sudoers 免密
-            sudo -n "$DOMAIN_HELPER" "$SUB" "$DOMAIN"
-        else
-            sudo "$DOMAIN_HELPER" "$SUB" "$DOMAIN"
-        fi
+        echo -e "${YELLOW}3hub domain 已停用${NC}：请在面板「域名管理」页管理多域名（添加 / 续期 / 删除）。"
     fi
-
-    # 助手会把 3xui-hub-domains.conf 整份重写：面板里加域名走的是同一条路，
-    # 这里补一次幂等收敛，保证重写出来的 conf 也是纯反代（老版本助手还是静态 root 模板）。
-    ensure_nginx_go_proxy
+    echo -e "  查看证书状态：${GREEN}3hub ssl-status [域名]${NC}"
+    return 0
 }
-
 # 执行命令
 run_cmd() {
     local CMD="$1"
@@ -1942,6 +1804,7 @@ run_cmd() {
         fix-nginx)    cmd_fix_nginx ;;
         cf-realip)    shift; cmd_cf_realip "$@" ;;
         ssl)          cmd_ssl ;;
+        ssl-status)   shift; cmd_ssl_status "$@" ;;
         domain)       shift; cmd_domain "$@" ;;
         uninstall)    shift; cmd_uninstall "$@" ;;
         # 内部命令：只给 install.sh 安装期调用，让安装脚本和 3hub 复用同一份 cron 保障

@@ -4,29 +4,26 @@ package main
 //
 //   - domainTaskSubmitter 实现 admin.DomainTaskSubmitter：建 async_tasks（domain_action）
 //     并 dispatchAfterCommit，worker 异步执行（前端据 ssl_status=pending 显示「配置中」）。
-//   - handleApplyDomain 是 JobApplyDomain 的执行体：exec 调 /usr/local/bin/3hub-domain
-//     助手（sudoers 受限），解析 stdout JSON，回写 domains 表。
+//   - handleApplyDomain 是 JobApplyDomain 的执行体：直接调 internal/domainops 包
+//     （lego 签发 + 重建 nginx conf），回写 domains 表。
 //
-// 3hub-domain 助手未安装 / 签发失败时只回写 ssl_status=failed，不抛异常（对齐 PHP
-// DomainService「不抛异常，标 failed」的语义，队列不重试、item 标 succeeded）。
+// 取代旧版「sudo 调 /usr/local/bin/3hub-domain bash 助手」：助手已删除，面板进程本身即 root，
+// 无需 sudoers。签发失败只回写 ssl_status=failed，不抛异常（对齐 PHP DomainService
+// 「不抛异常，标 failed」的语义，队列不重试、item 标 succeeded）。
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
-	"os/exec"
 	"strconv"
-	"strings"
 	"time"
 
+	"controlhub-server/internal/domainops"
 	"controlhub-server/internal/handler/admin"
 	"controlhub-server/internal/task"
 )
-
-const domainHelperPath = "/usr/local/bin/3hub-domain"
 
 // domainTaskSubmitter 实现 admin.DomainTaskSubmitter。
 type domainTaskSubmitter struct {
@@ -75,7 +72,7 @@ func registerDomainHandler(q *task.Queue, svc *task.Service, db *sql.DB, logger 
 //
 // 认领 → 执行 → 完成/失败，三步与 PHP 的 claimItem/completeItem/failItem 一致。
 // 漏掉认领会让子项永远 pending，10 分钟后被 async-task-timeout 扫成「任务超时未完成」，
-// 即使助手已经成功执行完（历史上就是这样误报的）。
+// 即使已经成功执行完（历史上就是这样误报的）。
 func handleApplyDomain(ctx context.Context, svc *task.Service, db *sql.DB, logger *log.Logger, job task.JobPayload) error {
 	if job.TaskID != 0 && job.ItemKey != "" {
 		ok, err := svc.ClaimItem(ctx, job.TaskID, job.ItemKey)
@@ -97,7 +94,7 @@ func handleApplyDomain(ctx context.Context, svc *task.Service, db *sql.DB, logge
 	var name string
 	err := db.QueryRowContext(ctx, "SELECT domain FROM domains WHERE id = ?", domainID).Scan(&name)
 	if err == sql.ErrNoRows {
-		// 行已删（remove 场景）：用派发时携带的域名跑助手（按剩余 enabled 域名重建 conf）
+		// 行已删（remove 场景）：用派发时携带的域名跑重建（按剩余 enabled 域名重建 conf）
 		if job.Domain == nil || *job.Domain == "" {
 			completeDomainItem(ctx, svc, job, logger)
 			return nil
@@ -109,7 +106,7 @@ func handleApplyDomain(ctx context.Context, svc *task.Service, db *sql.DB, logge
 		name = *job.Domain
 	}
 
-	res := runDomainHelper(ctx, action, name)
+	res := runDomainOp(ctx, db, action, name, logger)
 	if err := writeDomainResult(ctx, db, domainID, res); err != nil {
 		// 回写失败（如 datetime 格式）不吞掉：子项标失败并留错误，否则页面永远停在 pending。
 		msg := fmt.Sprintf("回写域名 #%d 结果失败: %v", domainID, err)
@@ -120,7 +117,7 @@ func handleApplyDomain(ctx context.Context, svc *task.Service, db *sql.DB, logge
 	if res.Error != "" {
 		logger.Printf("[domain] 域名操作失败 domain=%s action=%s: %s", name, action, res.Error)
 	}
-	// 助手执行完毕即算 item 成功（对齐 PHP：签发失败只标 ssl_status=failed，不重试队列）。
+	// 执行完毕即算 item 成功（对齐 PHP：签发失败只标 ssl_status=failed，不重试队列）。
 	completeDomainItem(ctx, svc, job, logger)
 	return nil
 }
@@ -145,7 +142,7 @@ func failDomainItem(ctx context.Context, svc *task.Service, job task.JobPayload,
 	}
 }
 
-// domainResult 是 3hub-domain 的输出解析结果。
+// domainResult 是一次域名操作的结果（复用旧助手 stdout JSON 的同字段口径）。
 type domainResult struct {
 	OK            bool
 	SSLStatus     string
@@ -153,103 +150,112 @@ type domainResult struct {
 	Error         string
 }
 
-// runDomainHelper exec 调 3hub-domain 助手并解析 stdout JSON。
-func runDomainHelper(ctx context.Context, action, domain string) domainResult {
+// runDomainOp 是 handleApplyDomain 的执行体：取代旧版 exec 3hub-domain。
+//
+// action 语义沿用旧助手：
+//   - apply/renew：签发/续期证书 → 按 domains 表重建 conf → nginx -t → reload
+//   - remove：按剩余 enabled 域名重建 conf（该域 80/443 块消失）
+//   - status：只读证书状态，不改任何文件
+func runDomainOp(ctx context.Context, db *sql.DB, action, domain string, logger *log.Logger) domainResult {
+	cfg := domainops.LoadConfig()
+	env := cfg.Env
+
 	var out domainResult
-	if _, err := exec.LookPath(domainHelperPath); err != nil {
-		out.SSLStatus = "failed"
-		out.Error = "3hub-domain 助手未安装（本地开发环境）"
+	switch action {
+	case "remove":
+		if err := rebuildDomainConf(ctx, db, cfg); err != nil {
+			out.SSLStatus = domainops.SSLFailed
+			out.Error = err.Error()
+			return out
+		}
+		out.OK = true
+		out.SSLStatus = domainops.SSLNone
 		return out
-	}
-
-	cmd := exec.CommandContext(ctx, "sudo", "-n", domainHelperPath, action, domain)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	runErr := cmd.Run()
-
-	stderrTail := stderr.String()
-	if len(stderrTail) > 800 {
-		stderrTail = stderrTail[len(stderrTail)-800:]
-	}
-
-	var parsed map[string]any
-	if err := json.Unmarshal(stdout.Bytes(), &parsed); err != nil {
-		out.SSLStatus = "failed"
-		out.Error = fmt.Sprintf("3hub-domain 输出无法解析（exit=%v）", runErr)
-		if stderrTail != "" {
-			out.Error += "\n" + stderrTail
-		}
-		return out
-	}
-
-	ok, _ := parsed["ok"].(bool)
-	ssl, _ := parsed["ssl_status"].(string)
-	if ssl == "" {
-		if ok {
-			ssl = "ok"
-		} else {
-			ssl = "failed"
-		}
-	}
-	switch ssl {
-	case "none", "pending", "ok", "expiring", "failed":
-	default:
-		if ok {
-			ssl = "ok"
-		} else {
-			ssl = "failed"
-		}
-	}
-	out.OK = ok
-	out.SSLStatus = ssl
-	if v, isStr := parsed["cert_expires_at"].(string); isStr && v != "" {
-		// 助手输出 RFC3339（如 2027-01-11T04:51:49Z）。必须转成 time.Time 再落库：
-		// 原样把字符串当参数写 datetime 列会被 MariaDB 严格模式拒收（Error 1292），
-		// 整条 UPDATE 回滚 → ssl_status/last_error 一起写不进去，页面永远停在「待配置」。
-		// PHP 版用 Carbon::parse() 做同样的转换。
-		if t, perr := parseCertExpiry(v); perr == nil {
+	case "status":
+		st := env.CertStatusFor(domain, time.Now())
+		out.OK = true
+		out.SSLStatus = st.Status
+		if !st.ExpiresAt.IsZero() {
+			t := st.ExpiresAt
 			out.CertExpiresAt = &t
-		} else {
-			log.Printf("[domain] 无法解析证书到期时间 %q: %v（本次不回写该字段）", v, perr)
 		}
+		if st.Err != nil {
+			out.Error = st.Err.Error()
+		}
+		return out
+	case "apply", "renew":
+		// 继续往下走签发流程
+	default:
+		out.SSLStatus = domainops.SSLFailed
+		out.Error = "未知域名操作: " + action
+		return out
 	}
-	if v, isStr := parsed["error"].(string); isStr && v != "" {
-		out.Error = v
+
+	issuer := domainops.NewIssuer(cfg)
+	if _, err := issuer.Issue(domain); err != nil {
+		// 签发失败：仍尝试把当前证书状态回写，conf 不重建（旧证据保持）。
+		out.SSLStatus = domainops.SSLFailed
+		out.Error = err.Error()
+		st := env.CertStatusFor(domain, time.Now())
+		if !st.ExpiresAt.IsZero() {
+			t := st.ExpiresAt
+			out.CertExpiresAt = &t
+		}
+		return out
 	}
-	if !ok {
-		if out.Error == "" {
-			out.Error = "3hub-domain 执行失败"
+
+	if err := rebuildDomainConf(ctx, db, cfg); err != nil {
+		// 证书签到了但 conf 重建失败：如实标 failed + 记原因（证书文件已落盘，下次重建即可用）。
+		out.SSLStatus = domainops.SSLFailed
+		out.Error = "证书已签发，但重建 nginx 配置失败: " + err.Error()
+		st := env.CertStatusFor(domain, time.Now())
+		if !st.ExpiresAt.IsZero() {
+			t := st.ExpiresAt
+			out.CertExpiresAt = &t
 		}
-		if stderrTail != "" {
-			out.Error += "\n" + stderrTail
-		}
+		return out
+	}
+
+	st := env.CertStatusFor(domain, time.Now())
+	out.OK = true
+	out.SSLStatus = st.Status
+	if !st.ExpiresAt.IsZero() {
+		t := st.ExpiresAt
+		out.CertExpiresAt = &t
 	}
 	return out
 }
 
-// parseCertExpiry 把助手输出的到期时间转成 time.Time。
-//
-// 3hub-domain 的 cert_expiry() 固定输出 `date -u -d "${end}" +%Y-%m-%dT%H:%M:%SZ`，
-// 即 RFC3339（UTC）。openssl 解析失败时会退回 openssl 原生格式
-// `Jan 11 05:03:27 2027 GMT`，这里一并兜住，避免整条回写因为格式没认出来而失败。
-func parseCertExpiry(raw string) (time.Time, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return time.Time{}, fmt.Errorf("空字符串")
+// rebuildDomainConf 读 domains 表（enabled，主域优先）→ 重建 conf（带 nginx -t 保护）→ reload。
+func rebuildDomainConf(ctx context.Context, db *sql.DB, cfg domainops.Config) error {
+	domains, err := enabledDomains(ctx, db)
+	if err != nil {
+		return fmt.Errorf("读取域名列表: %w", err)
 	}
-	for _, layout := range []string{
-		time.RFC3339,                // 2027-01-11T04:51:49Z
-		"2006-01-02T15:04:05Z07:00", // 同上（显式）
-		"2006-01-02 15:04:05",       // 兜底：无时区（按 UTC，与 DSN loc=UTC 一致）
-		"Jan _2 15:04:05 2006 MST",  // openssl -enddate 原生格式
-		"Jan 2 15:04:05 2006 MST",
-	} {
-		if t, err := time.Parse(layout, raw); err == nil {
-			return t.UTC(), nil
+	r := domainops.Renderer{Config: cfg}
+	if _, err := r.Apply(domains, time.Now(), domainops.DefaultTester()); err != nil {
+		return err
+	}
+	return domainops.ReloadNginx()
+}
+
+// enabledDomains 对齐旧助手 SQL：主域优先、再按字典序，只取 enabled 行。
+func enabledDomains(ctx context.Context, db *sql.DB) ([]string, error) {
+	rows, err := db.QueryContext(ctx,
+		"SELECT domain FROM domains WHERE enabled = 1 ORDER BY is_primary DESC, domain ASC")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var d string
+		if err := rows.Scan(&d); err != nil {
+			return nil, err
 		}
+		out = append(out, d)
 	}
-	return time.Time{}, fmt.Errorf("未知的时间格式")
+	return out, rows.Err()
 }
 
 // writeDomainResult 回写 domains 表（对齐 DomainService::finish）。

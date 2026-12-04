@@ -34,6 +34,9 @@ type Deps struct {
 	// RenewNodeCerts 是远程证书自动续签（xray-certificates-renew 用）：把快到期的证书
 	// 交给对应节点重签并覆盖入库。nil → 该条跳过（单测/无库场景）。
 	RenewNodeCerts func(ctx context.Context) (CertRenewSummary, error)
+	// RenewPanelCerts 是面板多域名证书的自动续签（domain-certs-renew 用）：读 enabled 域名，
+	// 续掉 21 天内到期的证书并重建 nginx conf。nil → 该条跳过（单测/无库场景）。
+	RenewPanelCerts func(ctx context.Context) (PanelCertRenewSummary, error)
 	// Logf 是日志出口。
 	Logf func(format string, args ...any)
 }
@@ -57,6 +60,17 @@ type CertRenewSummary struct {
 	Failed  int
 	Skipped int
 	Bumped  int
+	Reasons []string
+}
+
+// PanelCertRenewSummary 是「面板多域名证书自动续签」的结果口径（由 domainops 适配过来）。
+type PanelCertRenewSummary struct {
+	Checked int
+	Due     int
+	Renewed int
+	Failed  int
+	Skipped int
+	ConfOK  bool
 	Reasons []string
 }
 
@@ -138,6 +152,9 @@ const (
 	// NameXrayCertificateRenew 是远程证书自动续签（Go 侧新增，PHP 没有）：
 	// 到期前 N 天把证书交给该域名落地的节点重签，回执 PEM 覆盖证书库同一行并 bump 配置版本。
 	NameXrayCertificateRenew = "xray-certificates-renew"
+	// NameDomainCertRenew 是面板多域名证书自动续签（Go 侧新增）：到期前 21 天用 lego(webroot)
+	// 续签 domains 表的 enabled 域名，续完重建 nginx conf。取代旧 acme.sh 的 root crontab。
+	NameDomainCertRenew = "domain-certs-renew"
 	// NameDataRetention 是数据保留期清理（Go 侧新增，PHP 没有）：
 	// 把「日志 / 回执类表留多久」收敛成一个每天跑一次的任务（见 retention.go）。
 	NameDataRetention = "retention:purge"
@@ -405,6 +422,26 @@ func DefaultJobs(d Deps) []Job {
 			}
 			logf("[schedule] %s 检查=%d 到期=%d 续签成功=%d 失败=%d 跳过=%d bump节点=%d reasons=%v",
 				NameXrayCertificateRenew, sum.Checked, sum.Due, sum.Renewed, sum.Failed, sum.Skipped, sum.Bumped, sum.Reasons)
+			return nil
+		},
+	})
+
+	// 面板多域名证书自动续签：每日 05:20（UTC），取代旧 acme.sh 的 root crontab（4/10/16/22 点）。
+	// 与上面的 xray-certificates-renew 是两条不同链路：那条续的是「下发到节点的 xray 证书」，
+	// 这条续的是面板机 nginx 自己用的多域名证书（domains 表）。域名由调用方查库后传进来，
+	// 续签逻辑与失败处理都在 domainops 包内（单个失败只记日志，不中断整轮）。
+	jobs = append(jobs, Job{
+		Name: NameDomainCertRenew, Spec: SpecDaily0520, WithoutOverlap: true,
+		Run: func(ctx context.Context) error {
+			if d.RenewPanelCerts == nil {
+				return nil // 没接实现（单测 / 无库场景）不报错，避免刷失败记录
+			}
+			sum, err := d.RenewPanelCerts(ctx)
+			if err != nil {
+				return err
+			}
+			logf("[schedule] %s 检查=%d 到期=%d 续签成功=%d 失败=%d 跳过=%d 重建conf=%v reasons=%v",
+				NameDomainCertRenew, sum.Checked, sum.Due, sum.Renewed, sum.Failed, sum.Skipped, sum.ConfOK, sum.Reasons)
 			return nil
 		},
 	})

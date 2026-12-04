@@ -22,6 +22,7 @@ import (
 	"controlhub-server/internal/cache"
 	"controlhub-server/internal/collector"
 	"controlhub-server/internal/config"
+	"controlhub-server/internal/domainops"
 	"controlhub-server/internal/handler/admin"
 	"controlhub-server/internal/httpx"
 	"controlhub-server/internal/metrics"
@@ -485,7 +486,23 @@ func startScheduler(ctx context.Context, app *httpx.App, db *sql.DB, col *collec
 		SyncLocalCerts: certSyncAdapter(nodeDomain.SyncLocalCertificates),
 		// 远程证书自动续签（到期前 N 天让对应节点重签，回执 PEM 覆盖证书库并 bump 配置版本）。
 		RenewNodeCerts: certRenewAdapter(nodeDomain.RenewDueCertificates),
-		Logf:           logger.Printf,
+		// 面板多域名证书自动续签：读 domains 表 enabled 域名 → domainops 用 lego(webroot) 续签
+		// → 重建 nginx conf。取代旧 acme.sh 的 root crontab。
+		RenewPanelCerts: func(ctx context.Context) (task.PanelCertRenewSummary, error) {
+			domains, err := enabledDomains(ctx, db)
+			if err != nil {
+				return task.PanelCertRenewSummary{}, err
+			}
+			sum, err := domainops.RenewPanelCerts(ctx, domains)
+			if err != nil {
+				return task.PanelCertRenewSummary{}, err
+			}
+			return task.PanelCertRenewSummary{
+				Checked: sum.Checked, Due: sum.Due, Renewed: sum.Renewed,
+				Failed: sum.Failed, Skipped: sum.Skipped, ConfOK: sum.ConfOK, Reasons: sum.Reasons,
+			}, nil
+		},
+		Logf: logger.Printf,
 	})...); err != nil {
 		logger.Printf("[schedule] 注册调度任务失败: %v", err)
 		return
