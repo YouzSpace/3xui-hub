@@ -14,13 +14,18 @@ if [ ! -d "/var/lib/mysql/mysql" ]; then
 fi
 
 echo "[2/5] 启动 MySQL..."
-mysqld --user=mysql &
+# 强制数据库会话时区为 UTC：本项目的所有时间列按 UTC 存，MySQL 的 TIMESTAMP 读写受会话时区影响。
+# 容器内时区可能是任意值，不钉死会让时间整体偏移（今日/到期/重置统计错乱）。
+mysqld --user=mysql --default-time-zone='+00:00' &
 sleep 5
 for i in $(seq 1 30); do
     if mysqladmin ping -h 127.0.0.1 --silent 2>/dev/null; then break; fi
     echo "  等待 MySQL 启动... ($i/30)"
     sleep 1
 done
+
+# 兜底：即便上面的启动参数未生效，也把全局时区设成 UTC（只影响新建连接）
+mysql -u root -e "SET GLOBAL time_zone = '+00:00';" 2>/dev/null || true
 
 echo "[3/5] 创建数据库..."
 mysql -u root -e "CREATE DATABASE IF NOT EXISTS controlhub CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"

@@ -153,6 +153,34 @@ curl -fsSL https://raw.githubusercontent.com/YouzSpace/3xui-hub/main/install.sh 
 3hub admin-pass
 ```
 
+### 时间整体偏移 8 小时 / 今日成交额不对
+
+**原因**：面板所有时间列按 **UTC** 存储、按 **北京时间** 展示。数据库连接必须使用 UTC 会话时区；
+若 MySQL/MariaDB 的会话时区跟随了主机系统时区（例如 CST+08），时间（含今日成交额、订单时间、到期/重置时间）会整体偏移 8 小时。
+
+**排查**：
+
+```bash
+mysql -uroot -e "select @@global.time_zone, @@session.time_zone, now(), utc_timestamp();"
+```
+
+**修复**（任选其一，推荐第 1 条——持久化）：
+
+```bash
+# 1) 写入 MariaDB 配置（重启数据库也不丢）
+echo "[mysqld]
+default-time-zone = '+00:00'" > /etc/mysql/mariadb.conf.d/99-controlhub-timezone.cnf
+
+# 2) 立即生效（只影响新建连接，不中断现有连接）
+mysql -uroot -e "SET GLOBAL time_zone = '+00:00';"
+
+# 3) 重启面板以刷新连接池
+systemctl restart controlhub
+```
+
+> 新版 `install.sh` / Docker 部署已自动把数据库会话时区固定为 UTC；后端连接串也带 `time_zone='+00:00'`，
+> 即使不做上面第 3 步（重启面板）也能自愈。此节仅供**手动部署**或历史部署排查参考。
+
 ## 技术栈
 
 | 层级 | 技术 |
