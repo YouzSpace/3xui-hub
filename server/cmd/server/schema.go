@@ -449,7 +449,20 @@ func ensureVarcharAtLeast(db *sql.DB, table, column string, n int) error {
 // MySQL 没有 `ADD COLUMN IF NOT EXISTS`（MariaDB 才有），所以先查
 // information_schema 再决定要不要 ALTER —— 重复启动、重复升级都不会报
 // 「Duplicate column name」。
+//
+// 表不存在时直接跳过：这类表（如 xray_outbounds）的建表语句只在 schema.sql，
+// 全新安装由 schema.sql 一次建全（含新列），ensureSchema 只负责给老库补列。
+// 不先判表会在「只跑 ensureSchema 的测试库 / 半初始化库」上报 1146 Table doesn't exist。
 func ensureColumn(db *sql.DB, table, column, definition string) error {
+	var tbl int
+	if err := db.QueryRow(
+		"SELECT COUNT(*) FROM information_schema.TABLES "+
+			"WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?", table).Scan(&tbl); err != nil {
+		return fmt.Errorf("检查表 %s 是否存在失败: %w", table, err)
+	}
+	if tbl == 0 {
+		return nil
+	}
 	var n int
 	err := db.QueryRow(
 		"SELECT COUNT(*) FROM information_schema.COLUMNS "+
