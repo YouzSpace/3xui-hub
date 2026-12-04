@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"controlhub-server/internal/groupdispatch"
+	"controlhub-server/internal/protocol"
 )
 
 // 数据访问：与 Laravel 侧（Eloquent / Query Builder）逐条 SQL 对齐。
@@ -647,8 +648,8 @@ func rawOrNilString(s sql.NullString) json.RawMessage {
 
 func (r *Repo) enabledOutbounds(ctx context.Context, nodeID int64) ([]RenderOutbound, error) {
 	rows, err := r.DB.QueryContext(ctx,
-		"SELECT tag, protocol, settings, stream_settings, secret_key FROM xray_outbounds "+
-			"WHERE node_id = ? AND enabled = 1 ORDER BY sort, id", nodeID)
+		"SELECT tag, protocol, settings, stream_settings, secret_key, udp_support, udp_probe_target "+
+			"FROM xray_outbounds WHERE node_id = ? AND enabled = 1 ORDER BY sort, id", nodeID)
 	if err != nil {
 		return nil, fmt.Errorf("查询出站失败: %w", err)
 	}
@@ -659,8 +660,10 @@ func (r *Repo) enabledOutbounds(ctx context.Context, nodeID int64) ([]RenderOutb
 		var (
 			ob                  RenderOutbound
 			settings, stream, s sql.NullString
+			udpSupport          sql.NullBool
+			probeTarget         sql.NullString
 		)
-		if err := rows.Scan(&ob.Tag, &ob.Protocol, &settings, &stream, &s); err != nil {
+		if err := rows.Scan(&ob.Tag, &ob.Protocol, &settings, &stream, &s, &udpSupport, &probeTarget); err != nil {
 			return nil, fmt.Errorf("读取出站失败: %w", err)
 		}
 		ob.Settings = rawOrNilString(settings)
@@ -669,6 +672,18 @@ func (r *Repo) enabledOutbounds(ctx context.Context, nodeID int64) ([]RenderOutb
 			v := s.String
 			ob.SecretKey = &v
 		}
+		var support *bool
+		if udpSupport.Valid {
+			v := udpSupport.Bool
+			support = &v
+		}
+		var target *string
+		if probeTarget.Valid {
+			v := probeTarget.String
+			target = &v
+		}
+		// 指纹失配 → nil（未知 → 路由护栏按不支持兜底），与管理员预览口径同源。
+		ob.UDPCapability = protocol.OutboundUDPCapability(ob.Protocol, ob.Settings, support, target)
 		out = append(out, ob)
 	}
 	return out, rows.Err()
