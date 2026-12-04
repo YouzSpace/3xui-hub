@@ -48,6 +48,10 @@ type NodeRecord struct {
 	RegionID *uint64
 	Capacity *int64
 
+	// DispatchMode 是旧 nodes.dispatch_mode 兼容列（只读）：显式 full 仍按全量下发，
+	// 删除护栏据此把这类节点的孤儿绑定当作无可见性语义（issue #167）。
+	DispatchMode string
+
 	// PasswordEnc / APIKeyEnc 是**密文原文**（删除节点时写进清理任务的快照，
 	// 与 PHP 的 getRawOriginal() 口径一致：快照里存密文，任务内按正常路径解密）。
 	PasswordEnc *string

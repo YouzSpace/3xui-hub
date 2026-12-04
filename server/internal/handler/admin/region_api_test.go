@@ -471,8 +471,18 @@ func TestRegion09NodeRegionAndCapacity(t *testing.T) {
 	}
 
 	// region_id=null → 移出地区，列表里该地区节点清零
-	if resp := region09Call(t, engine, http.MethodPut, "/admin-api/nodes/1/region", `{"region_id":null}`); resp.Code != 0 {
-		t.Fatalf("移出地区失败: code=%d msg=%s", resp.Code, resp.Msg)
+	outResp := region09Call(t, engine, http.MethodPut, "/admin-api/nodes/1/region", `{"region_id":null}`)
+	if outResp.Code != 0 {
+		t.Fatalf("移出地区失败: code=%d msg=%s", outResp.Code, outResp.Msg)
+	}
+	var outData struct {
+		Unbound int64 `json:"unbound"`
+	}
+	if err := json.Unmarshal(outResp.Data, &outData); err != nil {
+		t.Fatalf("解析移出地区响应失败: %v（data=%s）", err, outResp.Data)
+	}
+	if outData.Unbound != 3 {
+		t.Fatalf("移出地区响应 unbound 应为 3，实际 %d", outData.Unbound)
 	}
 	if nodes = region09DecodeNodes(t, region09Call(t, engine, http.MethodGet, "/admin-api/regions/1/nodes", "").Data); len(nodes) != 0 {
 		t.Fatalf("移出后地区节点应为空，实际 %d", len(nodes))
@@ -481,13 +491,14 @@ func TestRegion09NodeRegionAndCapacity(t *testing.T) {
 	if list[0].NodeCount != 0 || list[0].CapacityUsed != 0 {
 		t.Fatalf("移出后地区统计应清零: %+v", list[0])
 	}
-	// 移出不删绑定（以后重新归组还能接着用），且同样不改 dispatch_mode（仍是 inherit）。
+	// 移出地区自动解绑（issue #167）：裸机全量下发时 user_nodes 没有可见性语义，
+	// 旧绑定留着只会变成删节点时的假护栏；解绑条数由响应 unbound 带回。
 	var left int
 	if err := db.QueryRow("SELECT COUNT(*) FROM user_nodes WHERE node_id = 1").Scan(&left); err != nil {
 		t.Fatalf("统计移出后绑定失败: %v", err)
 	}
-	if left != 3 {
-		t.Fatalf("移出地区不应删除绑定，期望仍 3 条，实际 %d 条", left)
+	if left != 0 {
+		t.Fatalf("移出地区应清空该节点绑定，实际还有 %d 条", left)
 	}
 	// region_id 置空，dispatch_mode 保持原值（不再被改成 full）。
 	var regionID sql.NullInt64
