@@ -53,7 +53,8 @@ func slugifySimple(s string) string {
 
 // ensureDirImpl 创建目录（含父目录）。
 func ensureDirImpl(dir string) error {
-	return os.MkdirAll(dir, 0755)
+	// 0700：备份目录里是整库导出（用户/订单/密码哈希），不能让同机其他用户进来
+	return os.MkdirAll(dir, 0700)
 }
 
 // removeIfExistsImpl 删除文件（忽略不存在）。
@@ -103,7 +104,8 @@ func (w *gzipFileWriter) Close() error {
 
 // newGzipFileImpl 创建 gzip 文件写入器。
 func newGzipFileImpl(path string) (gzipWriteCloser, error) {
-	f, err := os.Create(path)
+	// 0600：备份文件含整库数据，不能让同机其他用户读
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return nil, err
 	}
