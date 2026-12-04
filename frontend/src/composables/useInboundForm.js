@@ -412,12 +412,19 @@ export function useInboundForm({ nodeId, onSaved, nodeVersion }) {
         { forceServerNames, pemCertId },
       )
 
+      let res
       if (editing.value) {
-        await adminApi.updateXrayInbound(nodeId.value, editing.value.id, payload)
+        res = await adminApi.updateXrayInbound(nodeId.value, editing.value.id, payload)
         toast.success('入站已更新（节点将秒级生效）')
       } else {
-        await adminApi.createXrayInbound(nodeId.value, payload)
+        res = await adminApi.createXrayInbound(nodeId.value, payload)
         toast.success('入站已创建（节点将秒级生效）')
+      }
+      // REALITY 备用目标：保存成功但拨测没通过的条目会被丢弃，必须让管理员看见原因
+      const rejected = res && res.reality_spares_rejected
+      if (Array.isArray(rejected) && rejected.length) {
+        const detail = rejected.map((r) => `${r.dest}：${r.reason}`).join('；')
+        toast.warning(`有 ${rejected.length} 个备用目标未保存（${detail}）`)
       }
       // 成功反馈：按钮短暂变对勾（Submit Morph 成功段），再关弹窗
       saved.value = true
