@@ -959,12 +959,6 @@ cmd_check_update() {
     echo ""
     echo -e "运行 ${BLUE}3hub update${NC} 更新（将下载 v${NEW_TAG} 的预编译二进制）"
 }
-# 历史遗留（已随 Go 化移除，仅留档）：
-#   - php-fpm 并发调优（pm.max_children）、__fpm-tune 子命令
-#   - CLI opcache 配置清理（99-3xui-hub-opcache.ini）、__cli-opcache 子命令
-#   以上都随 PHP 后端一起下线；Go 单进程不需要这些。老机器上残留的 opcache ini
-#   由 install.sh 的 remove_cli_opcache() 负责清，3hub 侧不再处理。
-
 # 升级前快照：记下当前 commit（供失败回滚），并尽力做一次数据库备份。
 # 快照路径由 cmd_update 第一段算好，经环境变量 HUB_UPDATE_SNAPSHOT 传给 exec 后的 phase2。
 # 恒返回 0：快照只是「保险」，拿不到不应把升级本身挡下来。
@@ -1203,20 +1197,6 @@ EOF
         _update_rollback "$SNAP"
         return 1
     fi
-
-    # 停用 PHP 相关服务（Go 已替代 php-fpm + queue worker + node-ws）。
-    # 幂等：服务不存在时静默跳过；老版本没有这些服务也安全。
-    for svc in 3xui-hub-queue 3xui-hub-queue-mail 3xui-hub-node-ws; do
-        systemctl stop "$svc" 2>/dev/null || true
-        systemctl disable "$svc" 2>/dev/null || true
-    done
-    for link in /etc/systemd/system/multi-user.target.wants/3xui-hub-queue-node@*.service; do
-        [ -e "$link" ] || continue
-        local u
-        u="$(basename "$link")"
-        systemctl stop "$u" 2>/dev/null || true
-        systemctl disable "$u" 2>/dev/null || true
-    done
 
     # nginx 受管配置收敛到规范模板（纯反代；前端已 go:embed 进二进制）
     # 幂等：内容一致不写；写前备份，nginx -t 不过自动回滚。

@@ -183,36 +183,6 @@ resolve_listen_port() {
 
 # 清理历史 CLI opcache 配置（旧版曾默认开启，之后回退为默认关）
 #
-# 为什么回退：面板的常驻进程（队列 worker / WS 服务）由 systemd 各自 fork+exec 拉起，
-# 而 OPcache 的共享段只能被 fork 的子进程共享（php-fpm / workerman 的 worker 属于
-# 这种情况，共享有效）—— 独立进程之间一个字节都共享不到。给 CLI 打开 opcache 后，
-# 每个进程反而净增约 7MB（实测；2 核机型 6 个常驻进程合计约 34MB），零收益。
-#
-# 旧版装过的机器会在「扫描目录」（php --ini 的 "Scan for additional .ini files in"）
-# 残留 99-3xui-hub-opcache.ini：安装/更新时按同一方式探测路径删除。
-# 目录读不到 / 为 (none) / php 不可用时只告警跳过，绝不中断安装 —— 删不掉也不影响面板。
-remove_cli_opcache() {
-    if ! command -v php >/dev/null 2>&1; then
-        warn "php 不可用，跳过 CLI opcache 配置清理"
-        return 0
-    fi
-
-    local scan_dir ini
-    scan_dir=$(php --ini 2>/dev/null | awk -F': ' '/Scan for additional .ini files in/ {print $2; exit}')
-    if [ -z "$scan_dir" ] || [ "$scan_dir" = "(none)" ] || [ ! -d "$scan_dir" ]; then
-        warn "未找到 PHP 的 ini 扫描目录（php --ini），跳过 CLI opcache 配置清理"
-        return 0
-    fi
-
-    ini="${scan_dir}/99-3xui-hub-opcache.ini"
-    if [ -f "$ini" ]; then
-        rm -f "$ini"
-        success "已清理历史 CLI opcache 配置（${ini}）"
-    fi
-
-    return 0
-}
-
 # 安装 Nginx
 install_nginx() {
     if command -v nginx &>/dev/null; then
