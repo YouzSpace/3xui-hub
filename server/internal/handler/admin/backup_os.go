@@ -10,9 +10,11 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 )
 
 // ---- BackupTools：mysqldump / mysql ----
@@ -98,8 +100,19 @@ type OSBackupZip struct{}
 // NewOSBackupZip 构造生产实现。
 func NewOSBackupZip() *OSBackupZip { return &OSBackupZip{} }
 
-// Build 打包 dump.sql + 可选 .env。
-func (z *OSBackupZip) Build(dumpPath, zipPath, envContents string) error {
+// backupNginxDir / backupAcmeDir 是整机迁移时要带走的宿主机目录（生产默认即线上路径，
+// 变量形式只为了测试能指到临时目录）。
+var (
+	backupNginxDir = "/etc/nginx"
+	backupAcmeDir  = "/root/.acme.sh"
+)
+
+// Build 打包 dump.sql + 可选 .env + 可选 nginx / acme.sh 目录。
+//
+// includeNginx：nginx/conf.d/*.conf、nginx/nginx.conf、nginx/ssl/（递归）
+// includeAcme： acme/（/root/.acme.sh 递归，含账户与续期 conf）
+// 路径不存在时跳过、不报错（非标准部署没有这些目录也要能导出）。
+func (z *OSBackupZip) Build(dumpPath, zipPath, envContents string, includeNginx, includeAcme bool) error {
 	out, err := os.Create(zipPath)
 	if err != nil {
 		return err
@@ -133,6 +146,123 @@ func (z *OSBackupZip) Build(dumpPath, zipPath, envContents string) error {
 		if _, err := envEntry.Write([]byte(envContents)); err != nil {
 			return err
 		}
+	}
+
+	if includeNginx {
+		// nginx.conf 单文件 + conf.d/*.conf（只要 .conf）+ ssl/ 整棵目录
+		if err := addDirToZip(w, backupNginxDir, "nginx",
+			filepath.Join(backupNginxDir, "nginx.conf"),
+			filepath.Join(backupNginxDir, "ssl"),
+		); err != nil {
+			return err
+		}
+		if err := addConfDirToZip(w, filepath.Join(backupNginxDir, "conf.d"), "nginx"); err != nil {
+			return err
+		}
+	}
+	if includeAcme {
+		if err := addDirToZip(w, backupAcmeDir, "acme"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// addDirToZip 把 baseDir 下的指定子路径递归写进 zip，zip 内以 zipPrefix 为前缀。
+// 每个 paths 元素可以是文件或目录；不存在就跳过。软链按符号链接本身跳过（不跟随，
+// 避免把指向整盘根目录的链接拖进备份）。
+func addDirToZip(w *zip.Writer, baseDir, zipPrefix string, paths ...string) error {
+	if len(paths) == 0 {
+		paths = []string{baseDir}
+	}
+	for _, p := range paths {
+		info, err := os.Lstat(p)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return fmt.Errorf("读取 %s 失败: %w", p, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			continue // 不跟随软链（避免把链接指向的任意路径拖进备份）
+		}
+		if !info.IsDir() {
+			if err := addFileToZip(w, p, baseDir, zipPrefix); err != nil {
+				return err
+			}
+			continue
+		}
+		err = filepath.WalkDir(p, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				// 目录里个别文件读不动（权限）不该让整份备份失败，跳过即可
+				if os.IsNotExist(walkErr) || os.IsPermission(walkErr) {
+					return nil
+				}
+				return walkErr
+			}
+			if d.IsDir() || d.Type()&os.ModeSymlink != 0 {
+				return nil
+			}
+			return addFileToZip(w, path, baseDir, zipPrefix)
+		})
+		if err != nil {
+			return fmt.Errorf("打包 %s 失败: %w", p, err)
+		}
+	}
+	return nil
+}
+
+// addConfDirToZip 打包 nginx conf.d 目录下的 *.conf（需求口径：只带 .conf，
+// 不带目录里可能存在的备份/临时文件）。目录不存在就跳过。
+func addConfDirToZip(w *zip.Writer, dir, zipPrefix string) error {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("读取 %s 失败: %w", dir, err)
+	}
+	if !info.IsDir() {
+		return nil
+	}
+	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if os.IsNotExist(walkErr) || os.IsPermission(walkErr) {
+				return nil
+			}
+			return walkErr
+		}
+		if d.IsDir() || d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".conf") {
+			return nil
+		}
+		return addFileToZip(w, path, filepath.Dir(dir), zipPrefix)
+	})
+}
+
+// addFileToZip 写入单个文件（zip 内路径 = zipPrefix/相对 baseDir 的路径，统一用 /）。
+func addFileToZip(w *zip.Writer, path, baseDir, zipPrefix string) error {
+	rel, err := filepath.Rel(baseDir, path)
+	if err != nil {
+		return fmt.Errorf("计算 %s 的相对路径失败: %w", path, err)
+	}
+	name := zipPrefix + "/" + filepath.ToSlash(rel)
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) || os.IsPermission(err) {
+			return nil // 打包过程中文件被删/无权限：跳过
+		}
+		return fmt.Errorf("打开 %s 失败: %w", path, err)
+	}
+	defer f.Close()
+	entry, err := w.Create(name)
+	if err != nil {
+		return fmt.Errorf("写入 zip 条目 %s 失败: %w", name, err)
+	}
+	if _, err := io.Copy(entry, f); err != nil {
+		return fmt.Errorf("复制 %s 到 zip 失败: %w", path, err)
 	}
 	return nil
 }
