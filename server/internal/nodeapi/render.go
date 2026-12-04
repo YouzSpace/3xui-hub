@@ -9,6 +9,7 @@ import (
 
 	"controlhub-server/internal/crypto"
 	"controlhub-server/internal/groupdispatch"
+	"controlhub-server/internal/protocol"
 )
 
 // 全量配置渲染：逐行对齐 backend/app/Drivers/Xray/XrayConfigService.php。
@@ -123,6 +124,9 @@ type RenderOutbound struct {
 	Settings       json.RawMessage `json:"settings"`
 	StreamSettings json.RawMessage `json:"stream_settings"`
 	SecretKey      *string         `json:"secret_key"`
+	// UDPCapability 是该 socks 出站已确认的 UDP 能力（nil = 未探测或探测指纹已失配）。
+	// 只参与路由护栏判定，不参与出站配置本身的渲染。
+	UDPCapability *bool `json:"-"`
 }
 
 // RenderBalancer 是启用负载均衡器。
@@ -891,9 +895,11 @@ func renderRouting(d *RenderData) (Object, error) {
 		balancerTags[b.Tag] = true
 	}
 
+	// tcpOnlyOutboundTags 收集「不能承载 UDP」的出站：http 是内核硬限制，socks 在
+	// 探测确认对端支持 UDP 之前同样按不支持处理（与 driver/xray 共用同一判定）。
 	tcpOnlyOutboundTags := map[string]bool{}
 	for _, ob := range d.Outbounds {
-		if ob.Protocol == "socks" || ob.Protocol == "http" {
+		if !protocol.OutboundCarriesUDP(ob.Protocol, ob.UDPCapability) {
 			tcpOnlyOutboundTags[ob.Tag] = true
 		}
 	}
