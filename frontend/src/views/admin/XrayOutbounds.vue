@@ -19,6 +19,7 @@ import Select from '@/components/ui/Select.vue'
 import Modal from '@/components/ui/Modal.vue'
 import Icon from '@/components/ui/Icon.vue'
 import XrayNodePicker from '@/components/admin/XrayNodePicker.vue'
+import OutboundUdpCell from '@/components/admin/OutboundUdpCell.vue'
 import { adminApi } from '@/api/admin'
 import { useToast } from '@/components/ui/Toast.vue'
 
@@ -29,6 +30,7 @@ const outbounds = ref([])
 const relayTargets = ref([])   // 「目标来源 = 本站服务器」候选：{node_id,inbound_id,label,protocol,supported,...}
 const loading = ref(false)
 const testingId = ref(null)
+const probingId = ref(null) // 正在探测 UDP 的出站 id
 
 const modalOpen = ref(false)
 const editing = ref(null)
@@ -687,6 +689,31 @@ const test = async (ob) => {
   }
 }
 
+/**
+ * 「检测 UDP 支持」：面板侧发 SOCKS5 握手 + UDP ASSOCIATE + DNS 往返，
+ * 结果落库后刷新列表；toast 显示后端 note 原文（含 REP 码）。
+ * @param {object} ob 出站行
+ */
+const probeUdp = async (ob) => {
+  probingId.value = ob.id
+  try {
+    const res = await adminApi.probeXrayOutboundUDP(nodeId.value, ob.id)
+    const note = res?.note || ''
+    if (res?.support === true) {
+      toast.success(note || 'UDP 可用')
+    } else if (res?.support === false) {
+      toast.warning(note || 'UDP 不可用')
+    } else {
+      toast.info(note || '无法确定是否支持 UDP')
+    }
+    await load()
+  } catch (e) {
+    toast.error(e.message || 'UDP 探测失败')
+  } finally {
+    probingId.value = null
+  }
+}
+
 // 复制文本到剪贴板（非安全上下文走 execCommand 兜底，沿用 Nodes.vue 口径）
 const copyText = async (text) => {
   if (!text) return
@@ -924,6 +951,7 @@ const removeSub = async (s) => {
               <th>协议</th>
               <th>目标</th>
               <th>传输</th>
+              <th>UDP</th>
               <th>流量（上传 / 下载）</th>
               <th>状态</th>
               <th>操作</th>
@@ -935,6 +963,9 @@ const removeSub = async (s) => {
               <td><Badge :variant="protocolVariant(ob.protocol)">{{ protocolLabel[ob.protocol] || ob.protocol }}</Badge></td>
               <td class="mono">{{ targetLabel(ob) }}</td>
               <td class="mono">{{ ob.network ? `${ob.network}/${ob.security}` : '—' }}</td>
+              <td>
+                <OutboundUdpCell :ob="ob" :probing="probingId === ob.id" @probe="probeUdp" />
+              </td>
               <td class="mono">{{ formatBytes(ob.upload) }} / {{ formatBytes(ob.download) }}</td>
               <td><Badge :variant="ob.enabled ? 'success' : 'warning'" dot>{{ ob.enabled ? '启用' : '停用' }}</Badge></td>
               <td>
@@ -956,7 +987,7 @@ const removeSub = async (s) => {
               </td>
             </tr>
             <tr v-if="!loading && outbounds.length === 0">
-              <td colspan="7" class="ch-empty">{{ nodeId ? '还没有自定义出站（内置 direct 直连已可用）' : '请先在上方选择一个 xray 节点' }}</td>
+              <td colspan="8" class="ch-empty">{{ nodeId ? '还没有自定义出站（内置 direct 直连已可用）' : '请先在上方选择一个 xray 节点' }}</td>
             </tr>
           </tbody>
         </table>

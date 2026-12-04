@@ -1129,7 +1129,25 @@ func presentXrayOutbound(ob *XrayOutboundRecord, traffic *OutboundTraffic, targe
 		"upload", upload,
 		"download", download,
 		"traffic_updated_at", updatedAt,
+		// UDP 能力探测三列（仅 socks 有意义）：frontend 依此渲染三态。
+		// udp_support：nil = 未探测/失效；udp_probe_stale = 落库指纹与当前目标不一致。
+		"udp_support", udpBoolValue(ob.UDPSupport),
+		"udp_probe_stale", udpProbeStale(ob),
+		"udp_probe_target", nullableStr(ob.UDPProbeTarget),
+		"udp_probe_at", nullableISO(ob.UDPProbeAt),
 	)
+}
+
+// udpProbeStale 判断已有探测结论是否已因目标变更而失效。
+//
+// 只有「有探测记录 + 目标指纹对不上」才算失效：没探测过（target 为空）不算 stale，
+// 前端按「未探测」渲染即可。
+func udpProbeStale(ob *XrayOutboundRecord) bool {
+	if ob.Protocol != "socks" || ob.UDPProbeTarget == nil || *ob.UDPProbeTarget == "" {
+		return false
+	}
+	current := currentUDPTarget(ob)
+	return current == nil || *current != *ob.UDPProbeTarget
 }
 
 // nullableNested 对应 `$stream['k'] ?? null`。
