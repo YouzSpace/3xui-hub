@@ -742,6 +742,17 @@ setup_nginx() {
 
     detect_nginx_env
 
+    # IPv6 双栈 listen：机器有公网 v6 时必须写，否则 Cloudflare 回源优先走 v6 →
+    # 连不上 → 525。无 v6 的机器不能写（nginx -t 会因 bind 失败报错），所以按实际地址探测。
+    # 与 3hub-domain 的多域名模板保持一致（那边一直是双栈）。
+    LISTEN6_80=""
+    LISTEN6_443=""
+    if ip -6 addr show scope global 2>/dev/null | grep -q 'inet6'; then
+        LISTEN6_80="    listen [::]:80;"
+        LISTEN6_443="    listen [::]:443 ssl http2;"
+        info "检测到公网 IPv6，nginx 将同时监听 v4/v6"
+    fi
+
     # 检查是否已有 Nginx 配置（避免覆盖用户的 SSL 配置）
     NGINX_CONF="${NGINX_CONF_DIR}3xui-hub.conf"
     if [ -f "$NGINX_CONF" ]; then
@@ -838,6 +849,7 @@ upstream controlhub_backend {
 
 server {
     listen 80;
+${LISTEN6_80}
     server_name ${DOMAIN};
 
     # ACME HTTP-01 挑战（acme.sh --webroot 落盘目录；3hub ssl 续期靠它，别删）
@@ -852,6 +864,7 @@ server {
 
 server {
     listen 443 ssl http2;
+${LISTEN6_443}
     server_name ${DOMAIN};
 
     # 文本资源 gzip：Go 不压缩，由 nginx 压代理回来的响应
@@ -942,6 +955,7 @@ upstream controlhub_backend {
 
 server {
     listen 80;
+${LISTEN6_80}
     server_name ${DOMAIN};
 
     # 文本资源 gzip：Go 不压缩，由 nginx 压代理回来的响应
