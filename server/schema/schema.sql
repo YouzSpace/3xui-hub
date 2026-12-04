@@ -611,6 +611,23 @@ CREATE TABLE `users` (
   CONSTRAINT `users_plan_id_foreign` FOREIGN KEY (`plan_id`) REFERENCES `plans` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Table: client_hwids
+-- 订阅请求上报的设备标识（只做统计，不做封禁）。唯一键 user+hwid：
+-- 同一台设备重复请求只累加 request_count，不同用户互不影响。
+CREATE TABLE `client_hwids` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `user_id` bigint unsigned NOT NULL,
+  `hwid` varchar(128) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `os` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `device_model` varchar(128) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `first_seen_at` timestamp NULL DEFAULT NULL,
+  `last_seen_at` timestamp NULL DEFAULT NULL,
+  `request_count` int NOT NULL DEFAULT '0',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `client_hwids_user_hwid_unique` (`user_id`,`hwid`),
+  KEY `client_hwids_user_last_seen_index` (`user_id`,`last_seen_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- Table: xray_balancers
 CREATE TABLE `xray_balancers` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT,

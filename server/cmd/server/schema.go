@@ -14,6 +14,22 @@ import (
 // 所以每新增一张表 / 一列，都要在这里补一条幂等语句，保证老用户升级全自动。
 func ensureSchema(db *sql.DB) error {
 	stmts := []string{
+		// 订阅请求上报的设备标识（只做统计，不做封禁）。唯一键 user+hwid：
+		// 同一台设备重复请求只累加 request_count，不同用户互不影响。
+		`CREATE TABLE IF NOT EXISTS client_hwids (
+			id bigint unsigned NOT NULL AUTO_INCREMENT,
+			user_id bigint unsigned NOT NULL,
+			hwid varchar(128) NOT NULL,
+			os varchar(64) DEFAULT NULL,
+			device_model varchar(128) DEFAULT NULL,
+			first_seen_at timestamp NULL DEFAULT NULL,
+			last_seen_at timestamp NULL DEFAULT NULL,
+			request_count int NOT NULL DEFAULT 0,
+			PRIMARY KEY (id),
+			UNIQUE KEY uk_client_hwids_user_hwid (user_id, hwid),
+			KEY idx_client_hwids_user_seen (user_id, last_seen_at)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='订阅设备标识（只统计）'`,
+
 		// 对外 API 的对接方（下游站/自建系统）。一个对接方 = 一套 key/secret + 一个余额池。
 		// 余额单位是分，和 users.balance 同口径。
 		`CREATE TABLE IF NOT EXISTS api_clients (

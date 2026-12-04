@@ -200,6 +200,38 @@ func (d *UserDomain) userShow(c *gin.Context) {
 	d.success(c, presentUser(u, true))
 }
 
+// userHwids 返回该用户上报过的设备标识（只读统计，不用来封禁）。
+// store 不实现可选能力时返回空列表（不是 500）—— fake store / 老扩展不受影响。
+func (d *UserDomain) userHwids(c *gin.Context) {
+	userID, ok := parseUint(c.Param("user"))
+	if !ok {
+		d.notFound(c)
+		return
+	}
+	reader, ok := d.users.(userHwidReader)
+	if !ok {
+		d.success(c, jsArr{})
+		return
+	}
+	rows, err := reader.UserHwids(ctxOf(c), userID)
+	if err != nil {
+		d.failServer(c, "查询设备标识", err)
+		return
+	}
+	items := make(jsArr, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, jo(
+			"hwid", r.Hwid,
+			"os", r.OS,
+			"device_model", r.DeviceModel,
+			"first_seen_at", r.FirstSeenAt,
+			"last_seen_at", r.LastSeenAt,
+			"request_count", r.RequestCount,
+		))
+	}
+	d.success(c, items)
+}
+
 // userStore 对齐 UserController::store + UserAdminService::create。
 func (d *UserDomain) userStore(c *gin.Context) {
 	data, summary, ok := d.validateUser(c)

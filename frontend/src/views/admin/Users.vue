@@ -45,11 +45,14 @@ const GB = 1024 * 1024 * 1024
 const detailOpen = ref(false)
 const detail = ref(null)
 const detailLoading = ref(false)
+// 设备标识统计（只读）：订阅请求上报过的 HWID 列表
+const detailHwids = ref([])
 
 const viewDetail = async (u) => {
   detailOpen.value = true
   detailLoading.value = true
   detail.value = null
+  detailHwids.value = []
   try {
     detail.value = await adminApi.getUser(u.id)
   } catch (e) {
@@ -57,6 +60,13 @@ const viewDetail = async (u) => {
     toast.error('拉取详情失败，显示列表数据')
   } finally {
     detailLoading.value = false
+  }
+  // 设备统计失败不影响详情展示（老后端没有这个接口时返回 404，忽略即可）
+  try {
+    const rows = await adminApi.getUserHwids(u.id)
+    detailHwids.value = Array.isArray(rows) ? rows : (rows?.data ?? [])
+  } catch (e) {
+    detailHwids.value = []
   }
 }
 
@@ -710,6 +720,20 @@ onUnmounted(() => { stopSyncWatch(); stopSilentPoll(); document.removeEventListe
           <code class="au-detail-code">{{ detailSubUrl }}</code>
           <CopyButton :text="detailSubUrl" label="复制订阅" />
           <Button variant="secondary" size="sm" @click="openPasswordReset">修改密码</Button>
+        </div>
+        <div class="au-detail-row au-detail-row-stack">
+          <span class="au-detail-label">设备（{{ detailHwids.length }}）</span>
+          <div v-if="detailHwids.length" class="au-hwid-list">
+            <div v-for="h in detailHwids" :key="h.hwid" class="au-hwid-item">
+              <code class="mono au-hwid-code">{{ h.hwid }}</code>
+              <span class="au-hwid-meta">
+                {{ h.os || '未知系统' }}{{ h.device_model ? ' · ' + h.device_model : '' }}
+                · 请求 {{ h.request_count }} 次
+                · 最近 {{ h.last_seen_at || '—' }}
+              </span>
+            </div>
+          </div>
+          <span v-else class="au-detail-value">暂无上报（客户端不支持或未带 HWID）</span>
         </div>
         <div class="au-detail-hint">
           把「登录 Token」给用户，用户在 <code>/login</code> 页粘贴即可登录；

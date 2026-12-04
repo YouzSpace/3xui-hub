@@ -23,6 +23,44 @@ type adminUserSQLStore struct {
 	db *sql.DB
 }
 
+// UserHwidRow 是订阅请求上报的设备标识（只统计，不做封禁）。
+type UserHwidRow struct {
+	Hwid         string
+	OS           string
+	DeviceModel  string
+	FirstSeenAt  string
+	LastSeenAt   string
+	RequestCount int64
+}
+
+// userHwidReader 是 store 上的可选能力：读该用户上报过的设备标识。
+// 与主接口分离：只读统计功能，fake store 不实现时接口返回空列表而不是 500。
+type userHwidReader interface {
+	UserHwids(ctx context.Context, userID uint64) ([]UserHwidRow, error)
+}
+
+// UserHwids 读该用户上报过的设备标识，按最近出现时间倒序。
+func (s *adminUserSQLStore) UserHwids(ctx context.Context, userID uint64) ([]UserHwidRow, error) {
+	rows, err := s.db.QueryContext(ctx,
+		"SELECT hwid, COALESCE(os, ''), COALESCE(device_model, ''), "+
+			"COALESCE(DATE_FORMAT(first_seen_at, '%Y-%m-%d %H:%i:%s'), ''), "+
+			"COALESCE(DATE_FORMAT(last_seen_at, '%Y-%m-%d %H:%i:%s'), ''), request_count "+
+			"FROM client_hwids WHERE user_id = ? ORDER BY last_seen_at DESC, id DESC", userID)
+	if err != nil {
+		return nil, fmt.Errorf("查询设备标识失败: %w", err)
+	}
+	defer rows.Close()
+	out := make([]UserHwidRow, 0, 8)
+	for rows.Next() {
+		var r UserHwidRow
+		if err := rows.Scan(&r.Hwid, &r.OS, &r.DeviceModel, &r.FirstSeenAt, &r.LastSeenAt, &r.RequestCount); err != nil {
+			return nil, fmt.Errorf("读取设备标识失败: %w", err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 const userSelectColumns = `u.id, u.email, u.token, u.uuid, u.protocol, u.plan_id,
 	p.type, p.name, p.months,
 	u.traffic_limit, u.traffic_used, u.monthly_traffic_used, u.monthly_traffic_limit,

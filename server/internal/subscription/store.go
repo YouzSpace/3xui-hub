@@ -64,6 +64,27 @@ func NewSQLRepository(db *sql.DB, appKey []byte) *SQLRepository {
 	}
 }
 
+// RecordHwid 记录订阅请求上报的设备标识（只统计，不做封禁）。
+//
+// 唯一键 (user_id, hwid) 决定 upsert：同一设备重复请求只累加 request_count 并刷新
+// last_seen_at；首次出现写 first_seen_at。os / device_model 用 COALESCE 保留旧值，
+// 避免客户端某次没带就把已有信息覆盖成空。
+func (r *SQLRepository) RecordHwid(ctx context.Context, userID int64, hwid, osName, deviceModel string) error {
+	now := time.Now().UTC()
+	_, err := r.DB.ExecContext(ctx,
+		"INSERT INTO client_hwids (user_id, hwid, os, device_model, first_seen_at, last_seen_at, request_count) "+
+			"VALUES (?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, 1) "+
+			"ON DUPLICATE KEY UPDATE last_seen_at = VALUES(last_seen_at), "+
+			"request_count = request_count + 1, "+
+			"os = COALESCE(NULLIF(VALUES(os), ''), os), "+
+			"device_model = COALESCE(NULLIF(VALUES(device_model), ''), device_model)",
+		userID, hwid, osName, deviceModel, now, now)
+	if err != nil {
+		return fmt.Errorf("记录设备标识失败: %w", err)
+	}
+	return nil
+}
+
 // SiteConfigs 读全部 site_configs（key → value）。NULL 值按空串处理
 // （PHP 的 getValue 返回 $config->value ?? $default，NULL 走默认值路径）。
 func (r *SQLRepository) SiteConfigs(ctx context.Context) (map[string]string, error) {
