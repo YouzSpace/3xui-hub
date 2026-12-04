@@ -762,19 +762,18 @@ func (h *Handler) wsInfo(r *http.Request) Object {
 	}
 }
 
-// hostOfRequest 复刻 $request->getHost()：去掉端口，保留 IPv6 方括号字面量。
+// hostOfRequest 取 Host 头的**原样值（含端口）**，用于 register 下发的 ws.url。
 //
-// Laravel 的 getHost() 走 Symfony Request::getHost()，只信任受信代理注入的
-// X-Forwarded-Host；本项目的 TrustProxies 未配置（不信任任何代理），所以这里
-// 同样只读 Host 头 —— 否则伪造头会进到 register 下发的 ws.url 里。
+// 与 Laravel 的 $request->getHost() 有意分歧：Symfony 会剥端口，但这里的返回值
+// 直接拼 ws.url。非标准端口直连（install.sh 之外的测试/内网部署，
+// 如 http://1.2.3.4:8080）一旦剥掉端口，agent 会去连 ws://1.2.3.4/node-ws
+// （实际是 80/443），WS 永远握手失败、只能降级 HTTP 长轮询。
+// 生产走 nginx 反代时 Host 本身不含端口，保留逻辑对它逐字节无影响。
+//
+// 只读 Host 头、不信任 X-Forwarded-Host（TrustProxies 未配置，与 PHP 同口径），
+// 否则伪造头会进到 register 下发的 ws.url 里。
 func hostOfRequest(r *http.Request) string {
-	host := r.Host
-	// 与 Symfony 一致：先剥端口。IPv6 字面量形如 [::1]:8099，端口在最后一个 ]
-	// 之后；裸 IPv6（无方括号）不是合法 Host 头，不在此处理。
-	if i := strings.LastIndex(host, ":"); i > 0 && !strings.Contains(host[i:], "]") {
-		host = host[:i]
-	}
-	return host
+	return r.Host
 }
 
 // clientIP 复刻 $request->ip()：X-Forwarded-For 首个地址，否则 RemoteAddr。
