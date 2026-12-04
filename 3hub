@@ -1533,6 +1533,42 @@ cmd_log() {
 
 # 重启服务
 
+# acme.sh 账户就绪：默认 CA 固定 Let's Encrypt（幂等），有管理员邮箱时再注册账户。
+#
+# 为什么必须显式指定 CA：acme.sh 默认 CA 是 ZeroSSL，首次签发会报
+# 「No EAB credentials found」并要求先注册 ZeroSSL 账号；线上出现过因此把私钥落成
+# 0 字节的故障。证书本身也一直用 --server letsencrypt 申请（见 cmd_ssl / 3hub-domain），
+# 这里把默认 CA 与账户对齐，避免后续裸 acme.sh 调用又走回 ZeroSSL。
+#
+# 管理员邮箱优先级：ACME_EMAIL 环境变量 > .env 的 ACME_EMAIL > .env 的 MAIL_FROM_ADDRESS。
+# 都为空就只设默认 CA、不注册账户（Let's Encrypt 注册不强制邮箱，首次签发会自动建）。
+ensure_acme_ready() {
+    local acme_bin="${ACME_BIN:-$HOME/.acme.sh/acme.sh}" email
+    email="${ACME_EMAIL:-}"
+    [ -z "$email" ] && email=$(grep -E '^ACME_EMAIL=' "${ENV_FILE}" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '"'\'' \r')
+    [ -z "$email" ] && email=$(grep -E '^MAIL_FROM_ADDRESS=' "${ENV_FILE}" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '"'\'' \r')
+
+    if [ ! -f "$acme_bin" ]; then
+        echo -e "${BLUE}安装 acme.sh...${NC}"
+        curl -s https://get.acme.sh | sh 2>&1 | tail -1
+    fi
+    if [ ! -f "$acme_bin" ]; then
+        echo -e "${RED}acme.sh 安装失败${NC}"
+        return 1
+    fi
+
+    # 默认 CA 固定 Let's Encrypt（幂等，重复执行无副作用）
+    "$acme_bin" --set-default-ca --server letsencrypt >/dev/null 2>&1 \
+        || echo -e "${YELLOW}acme.sh 默认 CA 设置失败，签发时仍会显式 --server letsencrypt${NC}"
+
+    if [ -n "$email" ]; then
+        # 已注册过时 acme.sh 返回非 0（already registered），属正常，忽略
+        "$acme_bin" --register-account -m "$email" --server letsencrypt >/dev/null 2>&1 \
+            || echo -e "${YELLOW}acme.sh 账户已存在或注册跳过（${email}），继续${NC}"
+    fi
+    return 0
+}
+
 # 配置域名和 SSL
 cmd_ssl() {
     check_install
@@ -1569,14 +1605,15 @@ cmd_ssl() {
 
     local CERT_PREFIX=""
     if [ "$SSL_CHOICE" = "y" ] || [ "$SSL_CHOICE" = "Y" ]; then
-        if [ ! -f "$HOME/.acme.sh/acme.sh" ]; then
-            echo -e "${BLUE}安装 acme.sh...${NC}"
-            curl -s https://get.acme.sh | sh 2>&1 | tail -1
-        fi
+        # 账户就绪：默认 CA 固定 Let's Encrypt（不设默认 CA 时会落到 ZeroSSL，
+        # 首次签发报「No EAB credentials found」，线上出现过私钥落成 0 字节）。
+        ensure_acme_ready || return 1
 
-        # ACME 挑战目录必须真实存在（统一 /var/www/acme，nginx 各站点都从这里读）
+        # ACME 挑战目录必须真实存在（统一 /var/www/acme，nginx 各站点都从这里读）。
+        # 签发（--issue -w）与续期（acme.sh --cron 读 conf 里的 Le_Webroot）必须同一目录，
+        # 否则挑战文件落一处、nginx 从另一处找 → 404 → 续期静默失败。
         mkdir -p "${ACME_WEBROOT}/.well-known/acme-challenge"
-        chmod 755 /var/www /var/www/acme 2>/dev/null || true
+        chmod 755 /var/www "${ACME_WEBROOT}" 2>/dev/null || true
         # 先写好 80 段（含 ACME location），否则 --issue 的 webroot 校验拿不到文件
         render_nginx_conf "$DOMAIN" "" "$(nginx_conf_path)"
         nginx -t >/dev/null 2>&1 && systemctl reload nginx >/dev/null 2>&1 || true

@@ -8,7 +8,7 @@
 #
 # 设计：表驱动、幂等。加/删域名都走「读 domains 表 → 整份重写 conf → nginx -t → reload」，
 # 不会加一个丢一个。前端已 go:embed 进 Go 二进制，生成的 conf 是纯反代（443 → 8080）；
-# webroot（${INSTALL_DIR}/frontend/dist/）只留给 acme.sh 落 /.well-known 挑战文件。
+# webroot（/var/www/acme，全机统一）只留给 acme.sh 落 /.well-known 挑战文件。
 #
 # 环境：自动检测宝塔(BT)面板 / 标准 nginx，路径与 reload 命令双路径切换（见 detect_env）。
 # 我们的 conf 始终是独立自有文件 <conf目录>/3xui-hub-domains.conf，幂等整份重建；
@@ -23,8 +23,11 @@ INSTALL_DIR="${INSTALL_DIR:-/www/wwwroot/3xui-hub}"
 # ACME 挑战目录：WEBROOT 是唯一真源——nginx conf 的 .well-known root 与 acme.sh 各域名
 # conf 里的 Le_Webroot 都对齐到它（见 sync_acme_webroot）。存量域从旧模板/旧目录迁过来时
 # acme.sh 记的还是旧路径，续期会把挑战文件写到旧目录、nginx 从新目录找 → 404 静默失败。
-# 前端不在这里，只放 .well-known/acme-challenge。
-WEBROOT="${WEBROOT:-${INSTALL_DIR}/frontend/dist}"
+#
+# 全机标准目录 = /var/www/acme（与 install.sh 主模板、3hub ssl 的 ACME_WEBROOT 一致）。
+# 不用 frontend/dist：那是前端产物目录，会被构建/更新清空，多域站点的挑战文件会落错地方。
+# 签发（--issue -w）与续期（--cron 读 Le_Webroot）必须同一目录。
+WEBROOT="${WEBROOT:-/var/www/acme}"
 ENV_FILE="${ENV_FILE:-${INSTALL_DIR}/.env}"
 ACME_HOME="${ACME_HOME:-/root/.acme.sh}"
 ACME_BIN="${ACME_BIN:-${ACME_HOME}/acme.sh}"
@@ -257,6 +260,20 @@ ssl_status_for() {
   fi
 }
 
+# acme.sh 默认 CA 固定 Let's Encrypt（幂等）。
+#
+# acme.sh 装完默认 CA 是 ZeroSSL：首次签发会报「No EAB credentials found」并要求先注册
+# ZeroSSL 账号（线上出现过因此把私钥落成 0 字节）。本脚本签发处虽然显式传了
+# --server，但续期走的 acme.sh conf 与其它裸调用会读「默认 CA」，所以统一钉死。
+# 失败只记日志：签发参数里仍带 --server，不影响本次申请。
+ensure_acme_default_ca() {
+  [[ -x "${ACME_BIN}" ]] || return 0
+  local rc=0
+  "${ACME_BIN}" --set-default-ca --server letsencrypt >&2 || rc=$?
+  [[ "${rc}" -eq 0 ]] || log "acme.sh set-default-ca 失败 (exit=${rc})，签发仍用 --server ${ACME_SERVER}"
+  return 0
+}
+
 # acme.sh 签发/续签 + 装证（单次；不直接退出，返回码交给调用方做重试）
 # 成功/未到期跳过(=2) 都算成功
 issue_cert_once() {
@@ -267,6 +284,11 @@ issue_cert_once() {
     log "acme.sh not found: ${ACME_BIN}"
     return 1
   fi
+
+  ensure_acme_default_ca
+
+  # 挑战目录 = acme.sh Le_Webroot = nginx .well-known root，三处必须同一目录
+  mkdir -p "${WEBROOT}/.well-known/acme-challenge" 2>/dev/null || true
 
   local args=(--issue -d "${domain}" -w "${WEBROOT}" --server "${ACME_SERVER}")
   if [[ "${force}" == "1" ]]; then
