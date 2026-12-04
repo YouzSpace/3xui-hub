@@ -55,7 +55,6 @@ DB_NAME="controlhub"                       # 面板使用的数据库名
 # 运行时动态检测的变量（detect_* 函数会填充）
 MODE=""                  # 卸载模式：panel / app / all
 PKG_MANAGER=""           # 包管理器：apt 或 yum
-PHP_PKGS=()              # 检测到的 PHP 包名数组（用于精确卸载）
 MYSQL_SERVICE=""         # MySQL/MariaDB 的 systemd 服务名
 NGINX_SSL_DIR="/etc/nginx/ssl"  # SSL 证书目录（install.sh 申请证书时创建）
 
@@ -93,44 +92,6 @@ detect_os() {
 }
 
 # ------------------------------------------------------------
-# 收集已安装的 PHP 包名
-# 老版本（Laravel 时代）的 install.sh 装过一堆 php8.4-* 包，这里逐一检测哪些真的装了，
-# 只卸载实际存在的包，避免 apt/yum 报错。新版本 install.sh 已改为 Go 后端、不再装 PHP，
-# 这段保留是为老机器卸载时清理残留。
-# 同时兼容两种安装方式：Debian 的 php8.4-* 和 CentOS Remi 的 php84-php-*
-# ------------------------------------------------------------
-detect_php_pkgs() {
-    PHP_PKGS=()  # 清空数组
-    case "$PKG_MANAGER" in
-        apt)
-            # 老版本（Laravel 时代）安装脚本会装这些包；现在 install.sh 已改为 Go 后端
-            for p in php8.4 php8.4-fpm php8.4-cli php8.4-mbstring \
-                     php8.4-gd php8.4-opcache php8.4-pdo php8.4-mysql \
-                     php8.4-xml php8.4-zip php8.4-curl; do
-                # dpkg -l 列出已装包，"^ii  $p " 表示该包已正确安装
-                if dpkg -l 2>/dev/null | grep -q "^ii  $p "; then
-                    PHP_PKGS+=("$p")
-                fi
-            done
-            ;;
-        yum)
-            # CentOS 可能用 module 方式（php-*）或 Remi php84-* 方式，都查一遍
-            for p in php php-fpm php-cli php-mbstring php-gd php-opcache \
-                     php-pdo php-mysql php-xml php-pecl-zip php-curl \
-                     php84-php php84-php-fpm php84-php-cli php84-php-mbstring \
-                     php84-php-gd php84-php-opcache php84-php-pdo php84-php-mysql \
-                     php84-php-xml php84-php-pecl-zip php84-php-curl; do
-                # rpm -q 查询包是否安装
-                if rpm -q "$p" &>/dev/null; then
-                    PHP_PKGS+=("$p")
-                fi
-            done
-            ;;
-    esac
-    log "检测到 PHP 包: ${PHP_PKGS[*]}"
-}
-
-# ------------------------------------------------------------
 # 检测 MySQL/MariaDB 的 systemd 服务名
 # 不同发行版/不同数据库服务名不一样（mysql / mysqld / mariadb），
 # 必须先检测才能正确 stop/disable
@@ -147,47 +108,6 @@ detect_mysql_service() {
         MYSQL_SERVICE=""               # 没装数据库
     fi
     log "MySQL/MariaDB 服务: ${MYSQL_SERVICE:-未检测到}"
-}
-
-# ------------------------------------------------------------
-# 停止 PHP-FPM 服务
-# 删除项目文件前先停掉 PHP-FPM，避免文件被进程占用导致 rm 失败
-# （尤其是 storage/logs 这种被打开的文件句柄）
-# ------------------------------------------------------------
-stop_php_fpm() {
-    info "停止 PHP-FPM 服务..."
-    # 遍历可能的服务名，存在的就停（不同安装方式服务名不同）
-    for svc in php8.4-fpm php-fpm php84-php-fpm; do
-        if systemctl list-unit-files 2>/dev/null | grep -q "^${svc}\.service"; then
-            systemctl stop "$svc" 2>/dev/null && log "已停止 $svc" || true
-        fi
-    done
-}
-
-# ------------------------------------------------------------
-# 删除 CLI opcache 增量配置
-# install.sh / 3hub 把 99-3xui-hub-opcache.ini 写进 PHP 的 ini 扫描目录
-# （php --ini 的 "Scan for additional .ini files in"）。卸载时按同一方式探测路径删除；
-# php 不可用 / 找不到扫描目录就跳过（不因这一个文件让卸载失败）。
-# ------------------------------------------------------------
-remove_cli_opcache() {
-    local scan_dir ini
-    if ! command -v php >/dev/null 2>&1; then
-        info "php 不可用，跳过 CLI opcache 配置清理"
-        return 0
-    fi
-    scan_dir=$(php --ini 2>/dev/null | awk -F': ' '/Scan for additional .ini files in/ {print $2; exit}')
-    if [ -z "$scan_dir" ] || [ "$scan_dir" = "(none)" ] || [ ! -d "$scan_dir" ]; then
-        info "未找到 PHP ini 扫描目录，跳过 CLI opcache 配置清理"
-        return 0
-    fi
-    ini="${scan_dir}/99-3xui-hub-opcache.ini"
-    if [ -f "$ini" ]; then
-        info "删除 CLI opcache 配置: $ini"
-        rm -f "$ini"
-        log "已删除 $ini"
-    fi
-    return 0
 }
 
 # ------------------------------------------------------------
@@ -284,44 +204,16 @@ remove_cron() {
 }
 
 # ------------------------------------------------------------
-# 停止并删除队列 Worker / 节点服务
-# install.sh / 3hub 会生成 4 个单元：
-#   3xui-hub-queue.service          （default 队列，定时任务）
-#   3xui-hub-queue-mail.service     （mail 队列）
-#   3xui-hub-node-ws.service        （xray 节点 WS 长连接，worker）
-#   3xui-hub-queue-node@.service    （node-ops 队列，模板单元，实例 1/2）
-# 必须在删除项目目录之前执行：worker 是 Restart=always，项目目录被删后
-# 它会不停重启失败、刷满 journal 日志，留下指向空目录的僵尸服务。
+# 停止并删除面板服务
+# 先于删项目目录执行：服务是 Restart=always，项目目录被删后它不停重启
+# 失败、刷满 journal，留下指向空目录的僵尸服务。
 # ------------------------------------------------------------
 remove_queue_services() {
-    info "停止面板服务（Go 后端 + 历史 PHP worker）..."
-    local unit link inst
-    # 固定单元名直接 stop/disable（逐一覆盖：漏掉任何一个都会变成
-    # 指向已删项目目录的重启循环 / 僵尸进程）。controlhub 是 Go 后端单进程
-    # 服务（Restart=always），其余四个是 Go 化前的历史 PHP worker，老机器升级
-    # 前可能还在，一并清掉。
-    for unit in controlhub.service 3xui-hub-queue.service 3xui-hub-queue-mail.service 3xui-hub-node-ws.service; do
-        systemctl stop "$unit" 2>/dev/null || true
-        systemctl disable "$unit" 2>/dev/null || true
-    done
-    # node-ops 是模板单元（实例号按内存自适应，可能是 @1 也可能 @1/@2/@3）：
-    # 从 multi-user.target.wants 下的软链枚举实际 enabled 的实例，不写死 1..N，
-    # 否则自适应/人工加过的实例会被漏掉，留着指向已删单元的僵尸软链。
-    for link in /etc/systemd/system/multi-user.target.wants/3xui-hub-queue-node@*.service; do
-        [ -e "$link" ] || continue
-        inst="${link##*/3xui-hub-queue-node@}"
-        inst="${inst%.service}"
-        systemctl stop "3xui-hub-queue-node@${inst}.service" 2>/dev/null || true
-        systemctl disable "3xui-hub-queue-node@${inst}.service" 2>/dev/null || true
-    done
-    # 单元文件本体（模板单元只有一份）
+    info "停止面板服务（Go 后端）..."
+    systemctl stop controlhub.service 2>/dev/null || true
+    systemctl disable controlhub.service 2>/dev/null || true
     rm -f /etc/systemd/system/controlhub.service 2>/dev/null || true
-    rm -f /etc/systemd/system/3xui-hub-queue.service 2>/dev/null || true
-    rm -f /etc/systemd/system/3xui-hub-queue-mail.service 2>/dev/null || true
-    rm -f /etc/systemd/system/3xui-hub-node-ws.service 2>/dev/null || true
-    rm -f /etc/systemd/system/3xui-hub-queue-node@.service 2>/dev/null || true
     systemctl daemon-reload 2>/dev/null || true
-    # 清掉失败状态残留（漏清的 worker 陷入重启失败循环时会在 systemd 留下 failed 记录）
     systemctl reset-failed 2>/dev/null || true
     success "面板服务已清理"
     log "已清理面板服务"
@@ -370,60 +262,6 @@ remove_database() {
     else
         warn "已取消删除数据库，保留 $DB_NAME"
     fi
-}
-
-# ------------------------------------------------------------
-# 卸载 PHP（仅 --all 模式）
-# 先检测装了哪些包，列出给用户看，确认后 purge
-# purge 会连配置文件一起删，比 remove 更干净
-# ------------------------------------------------------------
-remove_php() {
-    detect_php_pkgs
-    if [ ${#PHP_PKGS[@]} -eq 0 ]; then
-        info "未检测到相关 PHP 包，跳过"
-        return 0
-    fi
-
-    # 列出将要卸载的包，让用户心里有数
-    warn "即将卸载以下 PHP 包："
-    printf "  %s\n" "${PHP_PKGS[@]}"
-    read -r -p "确认卸载 PHP？输入 yes 继续: " CONFIRM
-    if [ "$CONFIRM" != "yes" ]; then
-        warn "已取消卸载 PHP"
-        return 0
-    fi
-
-    info "卸载 PHP..."
-    case "$PKG_MANAGER" in
-        apt)
-            # purge：删除包+配置；autoremove：清理不再被需要的依赖
-            DEBIAN_FRONTEND=noninteractive apt-get purge -y "${PHP_PKGS[@]}" 2>&1 | tee -a "$LOG_FILE"
-            apt-get autoremove -y 2>&1 | tee -a "$LOG_FILE" >/dev/null
-            ;;
-        yum)
-            yum remove -y "${PHP_PKGS[@]}" 2>&1 | tee -a "$LOG_FILE"
-            ;;
-    esac
-
-    # 清理 sury php 源（Debian 安装脚本 line 201 添加的）
-    if [ -f /etc/apt/sources.list.d/php.list ]; then
-        info "删除 PHP apt 源: /etc/apt/sources.list.d/php.list"
-        rm -f /etc/apt/sources.list.d/php.list
-    fi
-    # sury 的 GPG 密钥
-    if [ -f /etc/apt/trusted.gpg.d/php.gpg ]; then
-        rm -f /etc/apt/trusted.gpg.d/php.gpg
-    fi
-
-    # Remi 安装残留（CentOS，install.sh line 173-174 创建的符号链接和目录）
-    if [ -d /opt/remi/php84 ]; then
-        rm -rf /opt/remi/php84
-    fi
-    # install.sh 手动创建的符号链接（ln -sf 那两行）
-    rm -f /usr/bin/php /usr/sbin/php-fpm 2>/dev/null
-
-    success "PHP 已卸载"
-    log "PHP 卸载完成"
 }
 
 # ------------------------------------------------------------
@@ -543,14 +381,6 @@ remove_mysql() {
 # install.sh 把 composer 装到 /usr/local/bin/composer
 # Composer 是单文件可执行程序，直接 rm 即可
 # ------------------------------------------------------------
-remove_composer() {
-    if [ -f "$COMPOSER_BIN" ]; then
-        info "删除 Composer: $COMPOSER_BIN"
-        rm -f "$COMPOSER_BIN"
-        log "已删除 Composer"
-    fi
-}
-
 # ------------------------------------------------------------
 # 清理临时文件
 # 删掉安装/调试过程中产生的临时文件，保持系统整洁
@@ -614,14 +444,12 @@ do_uninstall() {
     echo ""
 
     # === 所有模式都执行的基础清理 ===
-    stop_php_fpm         # 1. 停 PHP-FPM，释放项目文件占用
-    remove_cli_opcache   # 2. 删 CLI opcache 增量 ini（php 可用时才探测）
-    remove_queue_services # 3. 停并删队列 Worker 服务（先于删目录，避免僵尸服务）
-    remove_nginx_conf    # 4. 删 Nginx 站点配置 + reload
-    remove_hub_bin        # 5. 删 /usr/local/bin/3hub 命令
-    remove_domain_support # 6. 删多域名助手（3hub-domain + sudoers）
-    remove_cron           # 7. 清理 cron 定时任务
-    remove_project        # 8. 删 /www/wwwroot/3xui-hub 项目目录
+    remove_queue_services # 1. 停并删面板服务（先于删目录，避免僵尸服务）
+    remove_nginx_conf    # 2. 删 Nginx 站点配置 + reload
+    remove_hub_bin        # 3. 删 /usr/local/bin/3hub 命令
+    remove_domain_support # 4. 删多域名助手（3hub-domain + sudoers）
+    remove_cron           # 5. 清理 cron 定时任务
+    remove_project        # 6. 删 /www/wwwroot/3xui-hub 项目目录
 
     # === --app / --all：额外删数据库 ===
     if [ "$MODE" = "app" ] || [ "$MODE" = "all" ]; then
@@ -633,10 +461,8 @@ do_uninstall() {
     # === --all：额外删运行环境 ===
     if [ "$MODE" = "all" ]; then
         remove_ssl_certs   # SSL 证书 + acme.sh
-        remove_php         # PHP + 扩展 + sury/Remi 源
         remove_nginx       # Nginx 本体 + 配置目录
         remove_mysql       # MySQL/MariaDB + 数据目录
-        remove_composer    # Composer 可执行文件
     else
         info "保留运行环境（模式: $MODE）"
     fi
