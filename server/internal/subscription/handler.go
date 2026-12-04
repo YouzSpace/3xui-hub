@@ -2,6 +2,7 @@ package subscription
 
 import (
 	"context"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -75,6 +76,59 @@ func (h *Handler) Register(r gin.IRouter) {
 	r.GET("/api/sub/:token", h.Show)
 }
 
+// hwidRecorder 是 repo 上的可选能力：记录订阅请求上报的设备标识（只统计，不做封禁）。
+//
+// 故意不进 Repository 接口：它只影响统计，repo 不实现时静默跳过 —— 测试 fake 与
+// 其它 Repository 实现都不用跟着改。
+type hwidRecorder interface {
+	RecordHwid(ctx context.Context, userID int64, hwid, osName, deviceModel string) error
+}
+
+// recordHwid 尽量记录设备标识：参数缺失就跳过，落库失败只写日志，绝不影响订阅响应。
+//
+// 参数读取必须在调用方 goroutine 完成（gin.Context 不能跨 goroutine），落库放后台。
+func (h *Handler) recordHwid(c *gin.Context, user *User) {
+	if user == nil {
+		return
+	}
+	hwid := strings.TrimSpace(c.Query("hwid"))
+	if hwid == "" {
+		hwid = strings.TrimSpace(c.GetHeader("X-HWID"))
+	}
+	if hwid == "" {
+		return
+	}
+	rec, ok := h.Repo.(hwidRecorder)
+	if !ok {
+		return
+	}
+	osName := strings.TrimSpace(c.Query("hwid_os"))
+	if osName == "" {
+		osName = strings.TrimSpace(c.GetHeader("X-HWID-OS"))
+	}
+	model := strings.TrimSpace(c.Query("hwid_model"))
+	if model == "" {
+		model = strings.TrimSpace(c.GetHeader("X-HWID-Model"))
+	}
+	if len(hwid) > 128 {
+		hwid = hwid[:128]
+	}
+	if len(osName) > 64 {
+		osName = osName[:64]
+	}
+	if len(model) > 128 {
+		model = model[:128]
+	}
+	userID := user.ID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := rec.RecordHwid(ctx, userID, hwid, osName, model); err != nil {
+			log.Printf("订阅设备标识记录失败（user=%d）: %v", userID, err)
+		}
+	}()
+}
+
 // Show 处理一次订阅请求。
 func (h *Handler) Show(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -105,6 +159,9 @@ func (h *Handler) Show(c *gin.Context) {
 		h.text(c, "[403] 账号已禁用", 403, "账号已禁用")
 		return
 	}
+
+	// 设备标识统计（只统计不封禁）：参数缺失或落库失败都不影响下面的订阅响应。
+	h.recordHwid(c, user)
 
 	cfg, err := h.Service.loadSiteConfigs(ctx)
 	if err != nil {
