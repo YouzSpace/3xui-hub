@@ -345,8 +345,10 @@ func (d *NodeDomain) nodeUpdate(c *gin.Context) {
 
 // nodeDestroy 对齐 destroy()：本地行立刻删，远端 client 清理交给后台任务。
 //
-// 护栏：节点上还绑着用户时拒绝删除（?force=1 才强行删）。直接删会让这些用户
+// 护栏：地区内节点上还绑着用户时拒绝删除（?force=1 才强行删）。直接删会让这些用户
 // 「悬空」—— user_nodes 没有外键，订阅侧拉不到节点又说不清原因。
+// 裸机 / 旧 full 节点是全量下发，绑定没有可见性语义（issue #167），不拦，
+// 由 store 在删除事务里自动清理并写审计。
 // 预检查放在派发任务之前：否则节点被拒删、清理任务却已经建好了。
 func (d *NodeDomain) nodeDestroy(c *gin.Context) {
 	node, ok := d.loadNode(c)
@@ -360,7 +362,11 @@ func (d *NodeDomain) nodeDestroy(c *gin.Context) {
 		d.failServer(c, "统计节点绑定用户", err)
 		return
 	}
-	if bound > 0 && !force {
+	// 与 store.DeleteNode 同一口径：裸机（region_id 为 nil）或旧 dispatch_mode='full'
+	// 的节点绑定无可见性语义，不构成删除障碍。真正的判定在 store 的事务里再做一遍
+	// （预检查到删之间归属可能变化）。
+	autoUnbind := node.RegionID == nil || node.DispatchMode == "full"
+	if bound > 0 && !force && !autoUnbind {
 		// 422（业务错误）不是 500：前端删除按钮直接把 msg 弹出来当提示。
 		d.fail(c, nodeBoundUsersMessage(bound), 422)
 		return

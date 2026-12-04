@@ -10,8 +10,13 @@ package admin
 // 测试库的表**故意不带外键**：线上老库（Laravel 时期一路 migrate 上来的）不一定还留着
 // ON DELETE CASCADE，只靠级联删的写法在这里会留下孤儿行 —— 用例就是钉这一点的。
 //
+// 护栏只对「绑定有可见性语义」的节点生效：归在地区里（默认组/严格组）的节点仍拦截；
+// 裸机（region_id=NULL）与旧 dispatch_mode='full' 的孤儿绑定自动清理后删除（issue #167）。
+// 所以这里给「应被拦截」的节点都插一个 region_id —— 裸机节点的放行路径另见
+// issue167_unbind_test.go 的 TestIssue167DeleteBareNodeAllowsOrphanBindings。
+//
 // 变异测试锚点：删掉 node_sqlstore.go DeleteNode 里的
-//   if bound > 0 && !in.Force { return &NodeBoundUsersError{...} }
+//   if bound > 0 && !in.Force && !autoUnbind { return &NodeBoundUsersError{...} }
 // TestRegion24StoreDeleteBlockedByBindings 与 TestRegion24APIDeleteGuard 必须变红。
 
 import (
@@ -89,6 +94,16 @@ var region24DDL = []string{
 		created_at timestamp NULL DEFAULT NULL,
 		updated_at timestamp NULL DEFAULT NULL,
 		PRIMARY KEY (id)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+	`CREATE TABLE regions (
+		id bigint unsigned NOT NULL AUTO_INCREMENT,
+		name varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,
+		sort int NOT NULL DEFAULT 0,
+		strict tinyint(1) NOT NULL DEFAULT 0,
+		created_at timestamp NULL DEFAULT NULL,
+		updated_at timestamp NULL DEFAULT NULL,
+		PRIMARY KEY (id),
+		UNIQUE KEY regions_name_unique (name)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	`CREATE TABLE user_nodes (
 		user_id bigint unsigned NOT NULL,
@@ -232,11 +247,13 @@ func newRegion24DB(t *testing.T, schema string) *sql.DB {
 }
 
 // region24SeedNode 插一台节点并返回 id（password/api_key 留 NULL，测试不碰加解密）。
+// 归入地区 1（region_id=1）：护栏只拦截「绑定有可见性语义」的地区内节点。
 func region24SeedNode(t *testing.T, db *sql.DB, name string) uint64 {
 	t.Helper()
 	now := time.Now().UTC().Truncate(time.Second)
 	res, err := db.Exec(
-		"INSERT INTO nodes (name, host, driver_type, created_at, updated_at) VALUES (?, ?, 'xray', ?, ?)",
+		"INSERT INTO nodes (name, host, driver_type, region_id, created_at, updated_at) "+
+			"VALUES (?, ?, 'xray', 1, ?, ?)",
 		name, name+".example.com", now, now)
 	if err != nil {
 		t.Fatalf("插节点失败: %v", err)
@@ -246,6 +263,14 @@ func region24SeedNode(t *testing.T, db *sql.DB, name string) uint64 {
 		t.Fatalf("取节点 id 失败: %v", err)
 	}
 	return uint64(id)
+}
+
+// region24SeedRegion 保证地区 1 存在（节点都归到它，才能走「有绑定就拦截」分支）。
+func region24SeedRegion(t *testing.T, db *sql.DB) {
+	t.Helper()
+	if _, err := db.Exec("INSERT IGNORE INTO regions (id, name) VALUES (1, 'HK')"); err != nil {
+		t.Fatalf("插地区失败: %v", err)
+	}
 }
 
 // region24SeedBindings 给节点绑 n 个用户（user_id 从 1 开始，按调用次序递增）。
@@ -292,6 +317,7 @@ func region24Count(t *testing.T, db *sql.DB, query string, args ...any) int64 {
 // 且节点与绑定都原样保留（这是「不把用户变成悬空」的唯一保证）。
 func TestRegion24StoreDeleteBlockedByBindings(t *testing.T) {
 	db := newRegion24DB(t, "ch_region24_guard")
+	region24SeedRegion(t, db)
 	store := NewNodeSQLStore(db, nil)
 	ctx := context.Background()
 
@@ -329,6 +355,7 @@ func TestRegion24StoreDeleteBlockedByBindings(t *testing.T) {
 // 节点行、绑定、4 张关联表里的该节点数据全没，别的节点一行不碰，并留一条审计。
 func TestRegion24StoreForceDeleteUnbindsAndCleans(t *testing.T) {
 	db := newRegion24DB(t, "ch_region24_force")
+	region24SeedRegion(t, db)
 	store := NewNodeSQLStore(db, nil)
 	ctx := context.Background()
 
@@ -387,6 +414,7 @@ func TestRegion24StoreForceDeleteUnbindsAndCleans(t *testing.T) {
 // TestRegion24StoreDeleteWithoutBindings：没绑定就照旧直接删（护栏不能误伤正常删除）。
 func TestRegion24StoreDeleteWithoutBindings(t *testing.T) {
 	db := newRegion24DB(t, "ch_region24_plain")
+	region24SeedRegion(t, db)
 	store := NewNodeSQLStore(db, nil)
 	ctx := context.Background()
 
@@ -420,6 +448,7 @@ type region24Response struct {
 // 带 force=1 真删并派发清理任务，无绑定节点照旧删，节点不存在回 404。
 func TestRegion24APIDeleteGuard(t *testing.T) {
 	db := newRegion24DB(t, "ch_region24_api")
+	region24SeedRegion(t, db)
 
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
