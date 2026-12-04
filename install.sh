@@ -297,13 +297,85 @@ install_go() {
 }
 
 # 编译 Go 后端（静态链接，无 CGO 依赖）—— 仅 --from-source 源码编译路径使用
+# 前端构建需要 Node（>= 20.12：vite 依赖 node:util 的 styleText）。
+#
+# 为什么必须有这一步：前端产物 server/internal/web/dist/* 是 gitignore 的（不入 Git），
+# 只在 CI 发布前用 npm run build 现做、再 go build -tags=embed 打进去。源码编译安装
+# 如果不构建前端就直接 go build（不带 -tags=embed），编出来的二进制里没有网页，
+# 装完服务能起、/api/ping 也通，但浏览器打开全是 404 —— 装出了一个「没有界面」的面板。
+#
+# 为什么不用发行版仓库：Debian 12 的 nodejs 是 18.x，构建直接报
+# 「node:util does not provide an export named 'styleText'」，所以装官方 LTS 二进制，
+# 与 install_go 同一思路（不依赖发行版版本）。
+ensure_node() {
+    local NEED=20
+    if command -v node &>/dev/null; then
+        local v
+        v=$(node -v 2>/dev/null | sed 's/^v//' | cut -d. -f1)
+        if [ "${v:-0}" -ge "$NEED" ] 2>/dev/null; then
+            success "Node.js 已安装 ($(node -v 2>/dev/null))"
+            return 0
+        fi
+        warn "Node.js 版本过低（$(node -v 2>/dev/null)，构建前端需 >= v${NEED}），改装官方 LTS"
+    fi
+
+    local NV="20.19.0"
+    local NARCH
+    case "$(uname -m)" in
+        x86_64|amd64) NARCH="linux-x64" ;;
+        aarch64|arm64) NARCH="linux-arm64" ;;
+        *) error_exit "不支持的架构: $(uname -m)" ;;
+    esac
+    local PKG="node-v${NV}-${NARCH}.tar.xz"
+    local URLS=(
+        "https://npmmirror.com/mirrors/node/v${NV}/${PKG}"
+        "https://nodejs.org/dist/v${NV}/${PKG}"
+    )
+    local TMPN="/tmp/${PKG}"
+    local got=""
+    for u in "${URLS[@]}"; do
+        info "下载 $u"
+        if curl -fL --connect-timeout 15 --max-time 300 -o "$TMPN" "$u" 2>&1 | tee -a "$LOG_FILE"; then
+            if [ "${PIPESTATUS[0]}" -eq 0 ]; then got="ok"; break; fi
+        fi
+        warn "下载失败，尝试下一个..."
+    done
+    [ -n "$got" ] || error_exit "Node.js 下载失败（源码编译必须构建前端；也可改用预编译二进制安装）"
+
+    mkdir -p /usr/local/lib/nodejs
+    tar -xJf "$TMPN" -C /usr/local/lib/nodejs || error_exit "Node.js 解压失败"
+    local NDIR="/usr/local/lib/nodejs/node-v${NV}-${NARCH}"
+    local b
+    for b in node npm npx; do
+        ln -sf "${NDIR}/bin/${b}" "/usr/local/bin/${b}"
+    done
+    hash -r 2>/dev/null || true
+    command -v npm &>/dev/null || error_exit "Node.js 安装后仍找不到 npm"
+    success "Node.js 就绪 ($(node -v 2>/dev/null))"
+}
+
 build_go() {
     info "编译 Go 后端..."
     cd "$INSTALL_DIR/server"
+
+    # 前端产物缺失 → 现场构建（产物不入 Git，见 ensure_node 的注释）
+    if [ ! -f "$INSTALL_DIR/server/internal/web/dist/index.html" ]; then
+        ensure_node
+        info "构建前端（产物将被打进二进制）..."
+        ( cd "$INSTALL_DIR/frontend" && npm ci --no-audit --no-fund >>"$LOG_FILE" 2>&1 ) \
+            || ( cd "$INSTALL_DIR/frontend" && npm install --no-audit --no-fund >>"$LOG_FILE" 2>&1 ) \
+            || error_exit "前端依赖安装失败"
+        ( cd "$INSTALL_DIR/frontend" && npm run build >>"$LOG_FILE" 2>&1 ) \
+            || error_exit "前端构建失败"
+        [ -f "$INSTALL_DIR/server/internal/web/dist/index.html" ] \
+            || error_exit "前端构建完成但产物仍缺失（检查 frontend/vite.config.* 的 outDir）"
+        cd "$INSTALL_DIR/server"
+    fi
     # 用 PATH 上的 go：install_go 校验的就是它（可能是 /usr/local/go，也可能是机器上
     # 已有的达标版本）。写死 /usr/local/go/bin/go 会绕过校验，PATH 上版本够新而
     # /usr/local/go 是旧版时，编译照样报 requires go >= 1.26.11。
-    CGO_ENABLED=0 go build -o controlhub-server ./cmd/server 2>&1 | tee -a "$LOG_FILE"
+    # -tags=embed：把上面构建好的前端产物打进二进制（缺这个 tag 就是「没有界面」的面板）
+    CGO_ENABLED=0 go build -tags=embed -o controlhub-server ./cmd/server 2>&1 | tee -a "$LOG_FILE"
     [ "${PIPESTATUS[0]}" -eq 0 ] || error_exit "Go 编译失败"
     success "Go 后端编译完成"
 }
