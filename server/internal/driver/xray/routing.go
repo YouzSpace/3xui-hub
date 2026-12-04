@@ -6,6 +6,7 @@ import (
 	"controlhub-server/internal/driver/internal/phpjson"
 	"controlhub-server/internal/driver/internal/phpval"
 	"controlhub-server/internal/driver/internal/secrets"
+	"controlhub-server/internal/protocol"
 )
 
 // ── 出站 ────────────────────────────────────────────────────
@@ -223,7 +224,7 @@ func renderRouting(d *Data) (phpjson.Object, error) {
 	// 在该规则前注入一条「同匹配条件 + network:udp → direct」的护栏。
 	tcpOnlyOutboundTags := map[string]bool{}
 	for _, ob := range d.Outbounds {
-		if ob.Protocol == "socks" || ob.Protocol == "http" {
+		if !protocol.OutboundCarriesUDP(ob.Protocol, ob.UDPCapability) {
 			tcpOnlyOutboundTags[ob.Tag] = true
 		}
 	}

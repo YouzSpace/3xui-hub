@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 
 	"controlhub-server/internal/driver/xray"
+	"controlhub-server/internal/protocol"
 
 	"github.com/gin-gonic/gin"
 )
@@ -89,12 +90,15 @@ func (d *NodeDomain) renderData(c *gin.Context, node *NodeRecord) (*xray.Data, e
 	}
 
 	for _, ob := range outbounds {
+		settings := json.RawMessage(ob.Settings)
 		data.Outbounds = append(data.Outbounds, xray.Outbound{
 			Tag:            ob.Tag,
 			Protocol:       ob.Protocol,
-			Settings:       json.RawMessage(ob.Settings),
+			Settings:       settings,
 			StreamSettings: json.RawMessage(ob.StreamSettings),
 			SecretKey:      ob.SecretKey,
+			// 只有 socks 有意义：探测指纹与当前目标不一致时返回 nil（未知 → 按不支持兜底）。
+			UDPCapability: protocol.OutboundUDPCapability(ob.Protocol, settings, ob.UDPSupport, ob.UDPProbeTarget),
 		})
 	}
 

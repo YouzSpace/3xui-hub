@@ -352,6 +352,11 @@ func ensureSchema(db *sql.DB) error {
 		// DNS-01，否则域名挂 CF 小黄云时续期会被 HTTP-01 的重定向打死）。
 		// 老数据补 http-01 与历史行为一致。
 		{"xray_certificates", "method", "varchar(16) NOT NULL DEFAULT 'http-01' COMMENT 'ACME 验证方式（http-01/dns-01），续签沿用'"},
+		// socks 出站 UDP 能力三态（未探测/支持/不支持）：探测结果按目标指纹失效。
+		// NULL = 从未探测或指纹已失配，渲染层按不支持兜底（保持升级前行为）。
+		{"xray_outbounds", "udp_support", "tinyint DEFAULT NULL COMMENT 'socks 出站 UDP 能力：NULL=未探测/失效，1=支持，0=不支持'"},
+		{"xray_outbounds", "udp_probe_target", "varchar(320) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '探测时的目标指纹 addr:port|user'"},
+		{"xray_outbounds", "udp_probe_at", "timestamp NULL DEFAULT NULL COMMENT '最近一次 UDP 探测时间'"},
 	}
 	for _, c := range columns {
 		if err := ensureColumn(db, c.table, c.column, c.definition); err != nil {
