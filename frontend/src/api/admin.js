@@ -410,6 +410,10 @@ export const adminApi = {
   // 出站 → 客户端分享链接（只读；wireguard 等无标准格式时后端返回 code!=0）
   shareXrayOutboundLink: (nodeId, id) => client.get(`/admin-api/nodes/${nodeId}/xray-outbounds/${id}/link`),
   testXrayOutbound: (nodeId, id) => client.post(`/admin-api/nodes/${nodeId}/xray-outbounds/${id}/test`, {}, { timeout: 15000 }),
+  // socks 出站 UDP 能力探测（面板侧发 SOCKS5 握手 + UDP ASSOCIATE + DNS 往返）。
+  // 最多约 8s 握手 + 3s 往返，留足余量。
+  probeXrayOutboundUDP: (nodeId, id) =>
+    client.post(`/admin-api/nodes/${nodeId}/xray-outbounds/${id}/udp-probe`, {}, { timeout: 30000 }),
 
   // xray 节点配置：出站订阅（服务器池）
   listXrayOutboundSubscriptions: (nodeId) => client.get(`/admin-api/nodes/${nodeId}/xray-outbound-subscriptions`),

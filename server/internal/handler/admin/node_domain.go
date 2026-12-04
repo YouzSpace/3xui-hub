@@ -183,6 +183,9 @@ func (d *NodeDomain) Register(r gin.IRouter) {
 	r.PUT("/nodes/:node/xray-outbounds/:outbound", d.xrayOutboundUpdate)
 	r.DELETE("/nodes/:node/xray-outbounds/:outbound", d.xrayOutboundDestroy)
 	r.POST("/nodes/:node/xray-outbounds/:outbound/test", d.xrayOutboundTest)
+	// 面板侧 UDP 能力探测（socks 出站）：SOCKS5 握手 + UDP ASSOCIATE + DNS 往返，
+	// 结论写入 udp_support / udp_probe_target / udp_probe_at 三列。
+	r.POST("/nodes/:node/xray-outbounds/:outbound/udp-probe", d.xrayOutboundUDPProbe)
 
 	// ── 出站订阅（服务器池） ──
 	r.GET("/nodes/:node/xray-outbound-subscriptions", d.outboundSubIndex)
