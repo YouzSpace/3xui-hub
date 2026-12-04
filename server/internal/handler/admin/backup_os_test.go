@@ -10,6 +10,7 @@ import (
 	"archive/zip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -208,5 +209,21 @@ func TestOSBackupZip_ExtractSQL_IgnoresHostDirs(t *testing.T) {
 	}
 	if string(got) != "-- dump\n" {
 		t.Fatalf("dump.sql 内容不符: %q", string(got))
+	}
+}
+
+// 备份 zip 里是整库 dump + .env（APP_KEY / 数据库密码）+ acme 证书私钥，
+// 成品文件必须是 0600：同机其它账号（低权服务、被入侵的进程）不可读。
+func TestOSBackupZip_Build_FilePerm0600(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 的 FileMode.Perm 不反映 ACL，权限断言只在 Linux 有意义")
+	}
+	zipPath, _ := buildZipT(t, false, false)
+	st, err := os.Stat(zipPath)
+	if err != nil {
+		t.Fatalf("stat 备份 zip 失败: %v", err)
+	}
+	if perm := st.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("备份 zip 权限 = %o，期望 600（含 .env 与 acme 私钥，不能让同机其它用户读）", perm)
 	}
 }

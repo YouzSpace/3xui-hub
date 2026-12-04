@@ -1258,8 +1258,12 @@ ensure_backup_dir() {
         return 0
     fi
 
+    # 备份 zip 里装着整库 dump + .env（APP_KEY / 数据库密码）+ acme 证书私钥，
+    # 等于整机钥匙串：目录必须 700，否则同机任意用户都能读走全部凭据。
+    chmod 700 "$BACKUP_DIR" 2>/dev/null || true
+
     if chown "$NGINX_USER":"$NGINX_USER" "$BACKUP_DIR" 2>/dev/null; then
-        info "备份目录就绪（${BACKUP_DIR} → ${NGINX_USER}）"
+        info "备份目录就绪（${BACKUP_DIR} → ${NGINX_USER}，权限 700）"
     else
         warn "备份目录属主未修正（如非 root 可忽略；root 下请手工 chown ${NGINX_USER}:${NGINX_USER} ${BACKUP_DIR}）"
     fi

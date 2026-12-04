@@ -36,7 +36,7 @@ func (t *OSBackupTools) ExportDump(ctx context.Context, cfg BackupDBConfig, dest
 	if cfg.Password != "" {
 		cmd.Env = append(os.Environ(), "MYSQL_PWD="+cfg.Password)
 	}
-	f, err := os.Create(destPath)
+	f, err := os.OpenFile(destPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return fmt.Errorf("创建 dump 文件失败: %w", err)
 	}
@@ -113,7 +113,7 @@ var (
 // includeAcme： acme/（/root/.acme.sh 递归，含账户与续期 conf）
 // 路径不存在时跳过、不报错（非标准部署没有这些目录也要能导出）。
 func (z *OSBackupZip) Build(dumpPath, zipPath, envContents string, includeNginx, includeAcme bool) error {
-	out, err := os.Create(zipPath)
+	out, err := os.OpenFile(zipPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
@@ -285,7 +285,7 @@ func (z *OSBackupZip) ExtractSQL(zipPath, destSQL string) (string, bool, error) 
 			if err != nil {
 				return "", false, err
 			}
-			out, err := os.Create(destSQL)
+			out, err := os.OpenFile(destSQL, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
 			if err != nil {
 				rc.Close()
 				return "", false, err
@@ -419,7 +419,7 @@ func (s *OSBackupFiles) CopyFile(src, dst string) error {
 		return err
 	}
 	defer in.Close()
-	out, err := os.Create(dst)
+	out, err := os.OpenFile(dst, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
