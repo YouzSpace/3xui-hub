@@ -1361,7 +1361,12 @@ func (d *NodeDomain) udpGuardWarning(c *gin.Context, node *NodeRecord, rule *Rou
 			continue
 		}
 		if ob.Protocol == "socks" || ob.Protocol == "http" {
-			return "「" + rule.OutboundTag + "」是 socks/http 出站（xray 不支持 UDP）：该规则命中的 UDP 流量将自动回落直连，不会走此出站。", nil
+			switch ob.Protocol {
+			case "http":
+				return "「" + rule.OutboundTag + "」是 HTTP 出站（内核不支持 UDP）：该规则命中的 UDP 流量将自动回落直连，不会走此出站。", nil
+			default:
+				return "「" + rule.OutboundTag + "」是 SOCKS 出站（未确认支持 UDP）：该规则命中的 UDP 流量将自动回落直连，不会走此出站。", nil
+			}
 		}
 		return nil, nil
 	}

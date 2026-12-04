@@ -160,7 +160,7 @@ const balancerTargets = (b) =>
 const strategyLabel = (v) => strategyLabels[v] || v
 const isBalancerTag = (tag) => balancerTagSet.value.has(tag)
 
-// 目标出站是否 socks/http（xray 不支持 UDP；渲染层会自动注入 udp→direct 护栏，issue #37）
+// 目标出站是否是「未确认能承载 UDP」的协议（http 内核硬限制；socks 取决于对端，见 issue #37）
 const outboundProtocol = (tag) => outboundTags.value.find((x) => x.tag === tag)?.protocol || ''
 const isTcpOnlyTarget = (tag) => ['socks', 'http'].includes(outboundProtocol(tag))
 // 规则会命中 UDP 且目标是 TCP-only 出站（命中时自动护栏生效，界面标注「UDP→直连」）
@@ -647,7 +647,7 @@ const conditionSummary = (r) => {
                 <Badge
                   v-if="udpGuardHit(r)"
                   variant="warning"
-                  title="socks/http 出站不支持 UDP：该规则命中的 UDP 将自动回落直连"
+                  title="目标出站未确认支持 UDP（HTTP 出站内核不支持）：该规则命中的 UDP 将自动回落直连"
                 >UDP→直连</Badge>
               </td>
               <td>
