@@ -468,6 +468,39 @@ EOF
 }
 
 # 安装 MySQL
+# 保证 MySQL/MariaDB 会话时区为 UTC。
+#
+# 服务端代码的契约是「所有时间列按 UTC 存」（DSN loc=UTC；驱动另带 time_zone=+00:00）。
+# 但库里的时间列大量是 TIMESTAMP，其读写受「MySQL 会话时区」影响：MariaDB 默认会话时区跟随
+# 主机系统时区，装到非 UTC 主机（如 CST+08）就会让同一行数据读成相差 8 小时的字面量，
+# 今日成交额、订单/到期/重置时间全部偏移（2026-12-02 迁机到马来机器实测踩过）。
+# 这里把 `default-time-zone` 写进 conf.d（持久化，重启数据库不丢）并立即 SET GLOBAL 生效。
+# 幂等：配置文件无条件覆盖为同一内容；SET GLOBAL 只影响新建连接，不切断现有连接、无需重启。
+ensure_mysql_utc_timezone() {
+    local conf_dir="/etc/mysql/mariadb.conf.d"
+    [ -d "$conf_dir" ] || conf_dir="/etc/mysql/conf.d"
+    if [ -d "$conf_dir" ]; then
+        cat > "$conf_dir/99-controlhub-timezone.cnf" <<'EOF'
+# ControlHub 要求：数据库会话时区必须是 UTC（代码按 UTC 读写所有时间列）。
+# 不设会被 MariaDB 默认跟随主机系统时区，非 UTC 主机上时间整体偏移 8 小时。
+[mysqld]
+default-time-zone = '+00:00'
+EOF
+    else
+        warn "未找到 MySQL conf.d 目录，仅设置运行时会话时区（数据库重启后可能回退，请手动检查）"
+    fi
+    # 立即生效（只影响此后新建的连接）
+    mysql -u root -e "SET GLOBAL time_zone = '+00:00';" 2>/dev/null || \
+        warn "SET GLOBAL time_zone 失败，请手动确认数据库时区配置"
+    local tz
+    tz=$(mysql -u root -N -e "SELECT @@global.time_zone;" 2>/dev/null || echo "?")
+    if [ "$tz" = "+00:00" ]; then
+        success "数据库会话时区已固定为 UTC（+00:00）"
+    else
+        warn "数据库全局时区当前为 '$tz'（期望 +00:00），请检查 $conf_dir"
+    fi
+}
+
 install_mysql() {
     if command -v mysql &>/dev/null; then
         MYSQL_VER=$(mysql --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+' | head -1)
@@ -479,6 +512,8 @@ install_mysql() {
         fi
         # 确保服务运行
         systemctl start mariadb 2>/dev/null || systemctl start mysql 2>/dev/null || true
+        # 已安装的机器也要强制时区（老部署可能在非 UTC 主机上，历史遗留会偏 8h）
+        ensure_mysql_utc_timezone
         return 0
     fi
 
@@ -528,6 +563,9 @@ EOF
         systemctl daemon-reload
         systemctl restart mariadb.socket 2>/dev/null || systemctl restart mariadb 2>/dev/null || true
     fi
+
+    # 新装机器：强制会话时区 UTC（不依赖宿主机时区）
+    ensure_mysql_utc_timezone
 
     success "MySQL 安装完成"
 }
