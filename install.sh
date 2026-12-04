@@ -35,6 +35,14 @@ PANEL_PORT=""
 # 不用 frontend/dist：那是前端产物目录，会被构建/更新清空。
 ACME_WEBROOT="/var/www/acme"
 
+# 非致命但会「装完不能用」的失败项（issue #172 缺口 4）。
+# 这些步骤失败后安装继续跑（避免半路中断留下更难收拾的状态），但必须：
+#   1. 在结尾的「安装完成」里以醒目错误逐条列出；
+#   2. 脚本以非 0 退出码结束，让自动化/用户能感知到「没完全装好」。
+FAILED_ITEMS=()
+# 多域名助手是否失败（供 show_result 决定是否提示修复命令）
+DOMAIN_SUPPORT_FAILED=0
+
 # 日志函数
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG_FILE"
@@ -1281,30 +1289,79 @@ backfill_domains_from_nginx() {
     success "domains 表回填完成"
 }
 
+# 确保 sudo / visudo 可用。
+# 背景：Debian 13 / Ubuntu cloud image 等最小化镜像默认不带 sudo 包，visudo 也跟着缺。
+# 缺了它，「多域名助手」这一步必然装不上（www-data 拿不到 NOPASSWD 权限），
+# 而旧逻辑只打一行 ERROR 就继续，装完照样打印「安装完成！」——用户以为装好了，
+# 实际后台「添加域名」是坏的（issue #172 缺口 4）。
+ensure_sudo() {
+    if command -v sudo &>/dev/null && command -v visudo &>/dev/null; then
+        return 0
+    fi
+
+    info "未检测到 sudo/visudo，安装 sudo（多域名助手依赖它做受限提权）..."
+    case $PKG_MANAGER in
+        yum) yum install -y sudo ;;
+        apt) DEBIAN_FRONTEND=noninteractive apt-get install -y sudo ;;
+        *)   warn "未知包管理器，无法自动安装 sudo" ;;
+    esac
+
+    if command -v sudo &>/dev/null && command -v visudo &>/dev/null; then
+        success "sudo 安装完成"
+        return 0
+    fi
+
+    # 装不上就是致命前置条件缺失：继续往下装只会得到一台「看着装好、加域名用不了」的机器。
+    error_exit "sudo/visudo 安装失败，多域名助手无法工作。请先手工安装后重跑安装脚本：
+  Debian/Ubuntu:  apt-get install -y sudo
+  RHEL/CentOS:    yum install -y sudo"
+}
+
 # 安装多域名助手（3hub-domain + 受限 sudoers）
 # 幂等：已存在则覆盖更新。装 sudoers 前必须 visudo 校验，失败则不装（防止锁死服务器）
+#
+# 失败策略（issue #172 缺口 4）：这一步失败 = 「加域名/自动签证书」功能不可用。
+# 不再只打一行 ERROR 就放过，而是记进 DOMAIN_SUPPORT_FAILED 并置 FAILED_ITEMS，
+# 由 show_result 在结尾以醒目错误列出，且安装脚本以非 0 退出码结束。
 install_domain_support() {
     info "安装多域名助手 (3hub-domain)..."
 
     if [ ! -f "$INSTALL_DIR/3hub-domain" ] || [ ! -f "$INSTALL_DIR/sudoers-3xui-hub" ]; then
-        warn "未找到 3hub-domain / sudoers-3xui-hub，跳过多域名助手安装"
+        error "未找到 3hub-domain / sudoers-3xui-hub，多域名助手未安装"
+        DOMAIN_SUPPORT_FAILED=1
+        FAILED_ITEMS+=("多域名助手：安装包内缺 3hub-domain / sudoers-3xui-hub")
         return 0
     fi
+
+    ensure_sudo
 
     cp "$INSTALL_DIR/3hub-domain" /usr/local/bin/3hub-domain
     chmod +x /usr/local/bin/3hub-domain
     chown root:root /usr/local/bin/3hub-domain
 
-    # 装 sudoers 前先校验语法，失败则不装并报错
+    # 装 sudoers 前先校验语法，失败则不装（防止写坏 sudoers 锁死服务器）
     if ! visudo -cf "$INSTALL_DIR/sudoers-3xui-hub" >/dev/null 2>&1; then
-        error "sudoers-3xui-hub 校验失败，已跳过安装 /etc/sudoers.d/3xui-hub（防止写坏 sudoers 锁死服务器）"
+        error "sudoers-3xui-hub 校验失败，未安装 /etc/sudoers.d/3xui-hub（防止写坏 sudoers 锁死服务器）"
         error "请人工检查: $INSTALL_DIR/sudoers-3xui-hub"
+        DOMAIN_SUPPORT_FAILED=1
+        FAILED_ITEMS+=("多域名助手：sudoers 校验失败，/etc/sudoers.d/3xui-hub 未安装")
         return 0
     fi
 
     cp "$INSTALL_DIR/sudoers-3xui-hub" /etc/sudoers.d/3xui-hub
     chmod 0440 /etc/sudoers.d/3xui-hub
     chown root:root /etc/sudoers.d/3xui-hub
+
+    # 装完立刻验一次真实权限：sudoers 文件存在 ≠ www-data 真能免密跑。
+    # 用 sudo -n -l 以 www-data 身份检查，能列出 3hub-domain 才算成功。
+    if command -v su &>/dev/null && id -u www-data &>/dev/null; then
+        if ! su -s /bin/sh www-data -c "sudo -n -l /usr/local/bin/3hub-domain" >/dev/null 2>&1; then
+            error "sudoers 已写入，但 www-data 仍无法免密执行 3hub-domain"
+            DOMAIN_SUPPORT_FAILED=1
+            FAILED_ITEMS+=("多域名助手：www-data 免密提权未生效（sudo -n -l 校验失败）")
+            return 0
+        fi
+    fi
 
     success "多域名助手安装完成 (3hub-domain + sudoers)"
 }
@@ -1333,6 +1390,28 @@ show_result() {
     echo -e "  管理命令:  ${BLUE}3hub${NC} 查看所有可用命令"
     echo ""
     echo -e "${GREEN}============================================================${NC}"
+
+    # 有「装完不能用」的项时，必须在结尾醒目列出，不能让用户以为全装好了。
+    if [ ${#FAILED_ITEMS[@]} -gt 0 ]; then
+        echo ""
+        echo -e "${RED}============================================================${NC}"
+        echo -e "${RED}  注意：以下功能未装好，面板其余部分可正常使用${NC}"
+        echo -e "${RED}============================================================${NC}"
+        for item in "${FAILED_ITEMS[@]}"; do
+            echo -e "  ${RED}✗${NC} $item"
+        done
+        echo ""
+        if [ "$DOMAIN_SUPPORT_FAILED" = "1" ]; then
+            echo -e "  ${YELLOW}影响${NC}：后台「添加域名」与自动签证书会失败。"
+            echo -e "  ${YELLOW}修复${NC}：确认 sudo 已装（apt-get install -y sudo），再执行"
+            echo -e "         ${BLUE}cp ${INSTALL_DIR}/sudoers-3xui-hub /etc/sudoers.d/3xui-hub${NC}"
+            echo -e "         ${BLUE}chmod 0440 /etc/sudoers.d/3xui-hub && visudo -c${NC}"
+            echo -e "         然后重跑安装脚本。"
+        fi
+        echo ""
+        echo -e "  ${YELLOW}完整日志${NC}: ${LOG_FILE}"
+        echo -e "${RED}============================================================${NC}"
+    fi
 }
 
 # 主流程
@@ -1435,6 +1514,11 @@ main() {
 
     # 输出结果
     show_result
+
+    # 有「装完不能用」的项时以非 0 退出，避免自动化脚本把残废安装当成功。
+    if [ ${#FAILED_ITEMS[@]} -gt 0 ]; then
+        exit 2
+    fi
 }
 
 main "$@"
