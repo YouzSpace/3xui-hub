@@ -37,7 +37,28 @@ const (
 	// autoHopProbeWait 是「入站保存时自动分配区间」的等待上限（秒）。
 	// 节点在线时探测是秒级；等不到就按「无跳跃」降级 —— 建入站不能被离线节点拖到 HopWait。
 	autoHopProbeWait = 15
+	// hopDriftCheckWaitEnv / Default 是「下发后读回对账」的等待上限（秒）。
+	// 保存入站时先 apply（≤ HopWait）再 status（≤ 本值），两者相加必须留在 HTTP
+	// WriteTimeout（60s）以内，否则面板会在节点慢时写不出响应。可经环境变量调大/调小。
+	hopDriftCheckWaitEnv     = "HOP_DRIFT_CHECK_WAIT_SECONDS"
+	hopDriftCheckWaitDefault = 10
 )
+
+// hopDriftCheckWait 读「下发后读回对账」的等待上限（秒），非法值回默认。
+//
+// 还要夹在「apply 已经花掉的 HopWait」之后：两者相加超过 50 秒就压缩本值，
+// 给 HTTP 层留 10 秒余量（WriteTimeout 60s）。宁可少等一会儿判 unknown，
+// 也不能让面板写不出响应。
+func hopDriftCheckWait(hopWait int) int {
+	wait := envPositiveInt(hopDriftCheckWaitEnv, hopDriftCheckWaitDefault)
+	if budget := 50 - hopWait; budget < wait {
+		wait = budget
+	}
+	if wait < 1 {
+		wait = 1
+	}
+	return wait
+}
 
 // hopProbe / hopApply / hopRemove / hopStatus 是四个转发入口。
 
@@ -146,12 +167,48 @@ func (d *NodeDomain) hopApply(c *gin.Context) {
 		return
 	}
 
-	d.runHopCommand(c, node, nodeapi.ActionFirewallHopApply, jo(
-		"inbound_id", int64(inbound.ID),
-		"main_port", inbound.Port,
+	// 手动「应用」也走同一套对账：agent 回执 verified=true 只代表它按收到的区间写对了，
+	// 不代表节点上的区间就是面板现在的区间（issue #175）。这里拿 status 读回比对，
+	// 不一致自动重下发一次，并把 drift / drift_fixed / families 一起回给前端。
+	out := d.runNodeCommandSync(c, node, nodeapi.ActionFirewallHopApply, hopApplyPayloadOf(inbound, ports), d.cfg.HopWait)
+	switch {
+	case out.FailErr != nil:
+		d.failServer(c, out.FailOp, out.FailErr)
+		return
+	case out.Pending:
+		d.success(c, jo(
+			"pending", true,
+			"message", "节点未在 "+strconv.Itoa(d.cfg.HopWait)+" 秒内回执（可能离线），稍后可重试",
+		))
+		return
+	case out.ErrMsg != "":
+		d.success(c, jo("result", out.Result, "error", out.ErrMsg))
+		return
+	}
+	if drift := d.checkHopDrift(c, node, inbound, ports); drift != nil {
+		// 把 drift 段并进 apply 回执（键序：先 result 原字段，再 drift 字段）。
+		d.success(c, jo("result", out.Result, "drift", drift))
+		return
+	}
+	d.success(c, jo("result", out.Result))
+}
+
+// hopCtx 取请求上下文；c 为 nil 时退回 Background（对账逻辑也可以脱离 HTTP 调用）。
+func hopCtx(c *gin.Context) context.Context {
+	if c == nil {
+		return context.Background()
+	}
+	return ctxOf(c)
+}
+
+// hopApplyPayloadOf 组 firewall_hop_apply 的载荷（主端口永远取自库里的入站记录）。
+func hopApplyPayloadOf(ib *XrayInboundRecord, ports string) *jsObj {
+	return jo(
+		"inbound_id", int64(ib.ID),
+		"main_port", ib.Port,
 		"ports", ports,
 		"proto", "udp",
-	))
+	)
 }
 
 // hopRemove 转发 firewall_hop_remove（只删该入站自己的 HY2HOP-<id> 链）。
@@ -601,11 +658,18 @@ func (d *NodeDomain) autoAssignHysteriaHop(c *gin.Context, node *NodeRecord, inp
 	return true, ""
 }
 
-// applyHysteriaHopAfterSave 入站保存成功后把跳跃区间的防火墙规则下发一次。
+// applyHysteriaHopAfterSave 入站保存成功后把跳跃区间的防火墙规则下发一次，
+// 并立刻读回节点真实状态与期望区间对账（issue #175 缺陷 2）。
 //
 // 全程降级：入站这时已经落库了，节点离线 / agent 太旧 / 下发失败都不能把它判成失败 ——
 // 真实状态放进回执的 hop 段（applied / reason），前端据此提示「主端口照常可用、
 // 跳跃未生效」。返回 nil = 这个入站没有跳跃（回执里就不出现 hop 字段）。
+//
+// 为什么 apply 成功还要再读一次：agent 的 verified=true 只说明「它按自己收到的区间写对了」，
+// 不能证明节点上的区间就是面板现在的区间（保存前手工改过节点、旧指令晚到等）。
+// 面板改了区间（20000-20199 → 20300-20499）后，防火墙还重定向旧端口就是线上事故 ——
+// 所以这里必须拿 firewall_hop_status 的 --dport 与 hopPortsOf(ib) 比对，
+// 不一致就再下发一次，并在回执里标 drift_fixed=true。
 func (d *NodeDomain) applyHysteriaHopAfterSave(c *gin.Context, node *NodeRecord, ib *XrayInboundRecord, auto bool, degradeReason string) *jsObj {
 	if ib.Protocol != "hysteria" {
 		// 端口跳跃只对 HY2 有意义（其它协议的 stream_settings 里不会有 udpHop）。
@@ -631,12 +695,7 @@ func (d *NodeDomain) applyHysteriaHopAfterSave(c *gin.Context, node *NodeRecord,
 		return fail("agent 版本过低")
 	}
 
-	out := d.runNodeCommandSync(c, node, nodeapi.ActionFirewallHopApply, jo(
-		"inbound_id", int64(ib.ID),
-		"main_port", ib.Port,
-		"ports", ports,
-		"proto", "udp",
-	), d.cfg.HopWait)
+	out := d.runHopApplySync(c, node, ib, ports)
 	switch {
 	case out.FailErr != nil:
 		d.logger.Printf("admin 端口跳跃：下发防火墙规则失败（inbound=%d）: %v", ib.ID, out.FailErr)
@@ -648,5 +707,10 @@ func (d *NodeDomain) applyHysteriaHopAfterSave(c *gin.Context, node *NodeRecord,
 	}
 
 	hop.put("applied", true)
+	// 回执里如实带两件事：agent 实际写到的族（families）与 v6 没写成的原因。
+	// 旧 agent 没有这些字段 → 不输出，前端按「未知」处理，不误报双栈健康。
+	copyHopFamilies(hop, out.Result)
+	// 回执里的 hop 段只报「已应用」，但节点上真实区间可能已经不是期望值 —— 对账一次。
+	d.reconcileHopDrift(c, node, ib, hop, ports)
 	return hop
 }

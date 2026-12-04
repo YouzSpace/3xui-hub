@@ -6,6 +6,7 @@
  */
 import { ref, computed } from 'vue'
 import { adminApi } from '@/api/admin'
+import { hopDriftOf } from '@/composables/hopDrift'
 
 /**
  * @param {{
@@ -46,11 +47,17 @@ export function useInboundHop({ nodeId, hopSupported, reload }) {
   }
 
   // 「端口跳跃」区块的状态摘要：链在不在、是否 verified/persisted。
+  // 双栈节点上同名链有 v4/v6 两条，优先显示 v4（既有行为），v6 由 families 单独标注。
   const hopChain = computed(() => {
     const chains = hopStatusResult.value?.chains
     if (!Array.isArray(chains) || !hopInbound.value) return null
-    return chains.find((c) => c.name === `HY2HOP-${hopInbound.value.id}`) || null
+    const name = `HY2HOP-${hopInbound.value.id}`
+    const mine = chains.filter((c) => c.name === name)
+    return mine.find((c) => c.family !== 'v6') || mine[0] || null
   })
+
+  // 期望区间 vs 节点实际（issue #175）：不一致时弹窗与列表都要给告警，不能只显示「已应用」。
+  const hopDrift = computed(() => hopDriftOf(hopStatusResult.value, hopInbound.value))
 
   const refreshHopStatus = async () => {
     if (!nodeId.value || !hopInbound.value || !hopSupported.value) return
@@ -109,6 +116,10 @@ export function useInboundHop({ nodeId, hopSupported, reload }) {
         hopApplyResult.value = res?.result || null
         if (!hopApplyResult.value?.verified) {
           hopError.value = '节点回执未通过自验（verified=false），规则可能没生效'
+        } else if (res?.drift?.drift && !res.drift.drift_fixed) {
+          // 面板读回节点后发现区间仍不一致、自动修复也没成功：直接告诉用户去处理，
+          // 不能只显示 verified（issue #175）。
+          hopError.value = res.drift.reason || '节点上的跳跃区间与入站配置不一致，自动修复未成功'
         }
         await refreshHopStatus()
         await reload()
@@ -153,6 +164,7 @@ export function useInboundHop({ nodeId, hopSupported, reload }) {
     hopApplyResult,
     hopNodeMissing,
     hopChain,
+    hopDrift,
     openHop,
     refreshHopStatus,
     runHopProbe,

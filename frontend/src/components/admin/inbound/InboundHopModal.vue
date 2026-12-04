@@ -25,6 +25,7 @@ const {
   hopStatusResult,
   hopApplyResult,
   hopChain,
+  hopDrift,
   refreshHopStatus,
   runHopProbe,
   runHopApply,
@@ -54,6 +55,14 @@ const hopPersistLabel = computed(() => {
   if (r.persist_enabled === false) return '已落盘但开机不恢复（服务未启用）'
   return '可持久化'
 })
+
+// 地址族（issue #175）：双栈 → v4 + v6；只有 v4 → 明确提示 IPv6 客户端跳跃无效。
+const hopFamiliesLabel = computed(() => {
+  const fams = hopDrift.value?.families || []
+  if (!fams.length) return ''
+  return fams.map((f) => (f === 'v6' ? 'IPv6' : 'IPv4')).join(' + ')
+})
+const hopIPv6Broken = computed(() => Boolean(hopDrift.value?.ipv6Skipped))
 </script>
 
 <template>
@@ -138,10 +147,10 @@ const hopPersistLabel = computed(() => {
         <Icon name="refresh" :size="14" /> 刷新
       </Button>
     </div>
-    <div v-if="hopStatusResult" class="an-hop-status">
+    <div v-if="hopStatusResult || hopDrift.checked" class="an-hop-status">
       <div class="an-hop-row">
         <span>防火墙后端</span>
-        <span class="mono">{{ hopStatusResult.backend || '—' }}</span>
+        <span class="mono">{{ hopStatusResult?.backend || '—' }}</span>
         <!-- 三分支：无包 → 红；有包但服务未启用 → 黄（S1 事故形态：save 成功、重启即丢）；
              都齐 → 绿。persist_enabled 缺失（旧 agent）时按 persist_available 显示，兼容老节点 -->
         <Badge
@@ -152,6 +161,19 @@ const hopPersistLabel = computed(() => {
           {{ hopPersistLabel }}
         </Badge>
       </div>
+      <div v-if="hopDrift.checked" class="an-hop-row">
+        <span>区间</span>
+        <span class="mono">期望 {{ hopDrift.expected || '—' }} / 实际 {{ hopDrift.actual || '节点上无规则' }}</span>
+        <Badge :variant="hopDrift.drift ? 'danger' : 'success'" dot data-testid="hop-drift-badge">
+          {{ hopDrift.drift ? '不一致（需要重新应用）' : '一致' }}
+        </Badge>
+        <Badge v-if="hopFamiliesLabel" variant="info" dot data-testid="hop-families-badge">
+          {{ hopFamiliesLabel }}
+        </Badge>
+      </div>
+      <p v-if="hopIPv6Broken" class="an-hop-error" data-testid="hop-ipv6-warning">
+        IPv6 跳跃未生效：{{ hopDrift.ipv6Skipped }}
+      </p>
       <div v-if="hopChain" class="an-hop-row">
         <span>链</span>
         <span class="mono">{{ hopChain.name }}</span>
@@ -172,7 +194,7 @@ const hopPersistLabel = computed(() => {
       <ul v-if="hopChain?.jumps?.length" class="an-hop-rules">
         <li v-for="(jump, i) in hopChain.jumps" :key="'j' + i" class="mono">PREROUTING {{ jump }}</li>
       </ul>
-      <p v-if="hopStatusResult.reason" class="an-hop-error">{{ hopStatusResult.reason }}</p>
+      <p v-if="hopStatusResult?.reason" class="an-hop-error">{{ hopStatusResult.reason }}</p>
     </div>
     <p v-else class="an-hop-dim">还没读取到状态 —— 点「刷新」。</p>
 
@@ -182,6 +204,9 @@ const hopPersistLabel = computed(() => {
         <span class="mono">{{ hopApplyResult.chain || '—' }}</span>
         <Badge :variant="hopApplyResult.verified ? 'success' : 'danger'" dot>
           {{ hopApplyResult.verified ? 'verified' : '未通过自验' }}
+        </Badge>
+        <Badge v-if="hopApplyResult.families?.length" variant="info" dot>
+          {{ hopApplyResult.families.join(' + ') }}
         </Badge>
         <Badge :variant="hopApplyResult.persisted ? 'success' : 'warning'" dot>
           {{ hopApplyResult.persisted ? 'persisted' : '未持久化' }}

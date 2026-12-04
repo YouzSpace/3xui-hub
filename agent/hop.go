@@ -54,7 +54,25 @@ const (
 
 	// iptablesRulesV4 netfilter-persistent 的落盘文件（status 用它判断 persisted）。
 	iptablesRulesV4 = "/etc/iptables/rules.v4"
+	// iptablesRulesV6 同上，IPv6 的落盘文件（netfilter-persistent save 同时写 v4/v6）。
+	iptablesRulesV6 = "/etc/iptables/rules.v6"
 )
+
+// hopFamily 是 netfilter 的地址族。v4 用 iptables，v6 用 ip6tables，
+// 两者规则语法一致但**表/链完全独立**：只写 v4 时 IPv6 客户端跳到跳跃端口没有任何人接
+// （issue #175 线上实测：ip6tables -t nat -S 里一条跳跃规则都没有）。
+type hopFamily string
+
+const (
+	familyV4 hopFamily = "v4"
+	familyV6 hopFamily = "v6"
+)
+
+// hopFamilyBackend 是一族 iptables 的探测结果；Backend.Bin 为空 = 该族不可用。
+type hopFamilyBackend struct {
+	Family  hopFamily
+	Backend hopBackend
+}
 
 // ── 命令执行缝（测试只测纯逻辑，不替换；生产走 exec） ──────────
 
@@ -66,12 +84,36 @@ var runCmd cmdRunner = execCommand
 // iptablesDetect iptables 探测缝（测试替换绕开 lookPath；nil = 走真实探测）。
 var iptablesDetect func(ctx context.Context) hopBackend
 
+// ip6tablesDetect ip6tables 探测缝（同 iptablesDetect；nil = 走真实探测）。
+var ip6tablesDetect func(ctx context.Context) hopBackend
+
+// familyOrder 是写规则的地址族顺序：先 v4 再 v6。v4 是既有行为，失败时 v6 尝试无意义
+// （同一份权限/依赖环境），顺序固定也让回执与日志可预期。
+var familyOrder = []hopFamily{familyV4, familyV6}
+
 // binExists 命令存在性检查缝（测试替换；生产走 lookPath）。
 var binExists = commandExists
 
 // rulesV4Read 落盘文件读取缝（测试替换指向临时文件）。
 var rulesV4Read = func() ([]byte, error) {
 	return os.ReadFile(iptablesRulesV4)
+}
+
+// rulesFileRead 按地址族读 netfilter-persistent 落盘文件（v4 → rules.v4，v6 → rules.v6）。
+// status / 持久化验证用；测试替换这一处即可同时覆盖两族。
+var rulesFileRead = func(family hopFamily) ([]byte, error) {
+	if family == familyV6 {
+		return os.ReadFile(iptablesRulesV6)
+	}
+	return os.ReadFile(iptablesRulesV4)
+}
+
+// rulesFileRel 是给日志/回执用的落盘文件相对描述。
+func rulesFileRel(family hopFamily) string {
+	if family == familyV6 {
+		return iptablesRulesV6
+	}
+	return iptablesRulesV4
 }
 
 // hopExtraPath 系统工具常见落点。systemd 单元的 PATH 只保证 /usr/bin:/bin，
@@ -558,6 +600,56 @@ func detectHopBackend(ctx context.Context) hopBackend {
 	return hopBackend{Name: name, Bin: bin}
 }
 
+// detectHopBackendFor 探测指定地址族的 iptables（v4 → iptables，v6 → ip6tables）。
+// v4 直接复用 detectHopBackend，判定逻辑（legacy/nft）一字不动；v6 走同一套解析。
+func detectHopBackendFor(ctx context.Context, family hopFamily) hopBackend {
+	if family != familyV6 {
+		return detectHopBackend(ctx)
+	}
+	const bin = "ip6tables"
+	if ip6tablesDetect != nil {
+		return ip6tablesDetect(ctx)
+	}
+	if _, err := lookPath(bin); err != nil {
+		return hopBackend{}
+	}
+	name := "unknown"
+	if out, err := runCmd(ctx, bin, nil, "--version"); err == nil {
+		if parsed := parseIptablesBackend(out); parsed != "" {
+			name = parsed
+		}
+	}
+
+	return hopBackend{Name: name, Bin: bin}
+}
+
+// hasHopFamily 判断探测结果里是否有某地址族。
+func hasHopFamily(list []hopFamilyBackend, family hopFamily) bool {
+	for _, fb := range list {
+		if fb.Family == family {
+			return true
+		}
+	}
+
+	return false
+}
+
+// detectHopFamilyBackends 探测双栈，只返回**可用**的地址族（Bin 非空）。
+// v4 优先排在前面；v6 只在 ip6tables 可执行时加入。调用方据此决定「写几套规则」，
+// v6 缺失由调用方在回执/状态里通过 ipv6_skipped 明确说明。
+func detectHopFamilyBackends(ctx context.Context) []hopFamilyBackend {
+	out := make([]hopFamilyBackend, 0, len(familyOrder))
+	for _, family := range familyOrder {
+		b := detectHopBackendFor(ctx, family)
+		if b.Bin == "" {
+			continue
+		}
+		out = append(out, hopFamilyBackend{Family: family, Backend: b})
+	}
+
+	return out
+}
+
 // probeBackendName port_probe / status 的 backend 字段（绝不安装任何东西）。
 func probeBackendName(ctx context.Context) string {
 	if b := detectHopBackend(ctx); b.Bin != "" {
@@ -721,6 +813,19 @@ func rulesV4Contains(chain string) bool {
 	return strings.Contains(string(data), chain)
 }
 
+// rulesFileContains 按地址族判断落盘文件里是否有该链（v4 语义与 rulesV4Contains 相同）。
+func rulesFileContains(family hopFamily, chain string) bool {
+	if family == familyV4 {
+		return rulesV4Contains(chain)
+	}
+	data, err := rulesFileRead(family)
+	if err != nil {
+		return false
+	}
+
+	return strings.Contains(string(data), chain)
+}
+
 // rulesV4ContainsEntry 落盘文件里是否还有以该链为规则归属/跳转目标的条目。
 //
 // remove 的落盘验证不能用 rulesV4Contains：save 后链已被删除，正确结果恰恰是
@@ -728,7 +833,21 @@ func rulesV4Contains(chain string) bool {
 // 端口跳跃规则只可能以这些形态落盘；注释里提到该链名的其它规则（如
 // `-A INPUT -j ACCEPT -m comment --comment HY2HOP-27`）不误判。
 func rulesV4ContainsEntry(chain string) bool {
-	data, err := rulesV4Read()
+	return rulesFileContainsEntry(familyV4, chain)
+}
+
+// rulesFileContainsEntry 是 rulesV4ContainsEntry 的地址族版本（v4 走 rulesV4Read，
+// v6 走 rulesFileRead）。判断口径完全相同：按行看 -A/-N/-X 归属或 -j 目标。
+func rulesFileContainsEntry(family hopFamily, chain string) bool {
+	var (
+		data []byte
+		err  error
+	)
+	if family == familyV4 {
+		data, err = rulesV4Read()
+	} else {
+		data, err = rulesFileRead(family)
+	}
 	if err != nil {
 		return false
 	}
@@ -759,13 +878,15 @@ func rulesV4ContainsEntry(chain string) bool {
 	return false
 }
 
-// ensurePersisted save + enable + 读回验证，三者全过才算「重启后规则一定恢复」。
-func ensurePersisted(ctx context.Context, chain string) error {
+// ensurePersistedFamily save + enable + 读回验证，三者全过才算「重启后规则一定恢复」。
+// save 会同时写 rules.v4 与 rules.v6，这里按族校验对应的落盘文件
+// （v4 路径与 issue #175 之前的老逻辑完全一致）。
+func ensurePersistedFamily(ctx context.Context, family hopFamily, chain string) error {
 	if err := persistHopRules(ctx); err != nil {
 		return err
 	}
-	if !rulesV4Contains(chain) {
-		return fmt.Errorf("落盘验证失败：%s 里没有 %s（save 命令成功但内容未写入）", iptablesRulesV4, chain)
+	if !rulesFileContains(family, chain) {
+		return fmt.Errorf("落盘验证失败：%s 里没有 %s（save 命令成功但内容未写入）", rulesFileRel(family), chain)
 	}
 	if err := ensurePersistEnabled(ctx); err != nil {
 		return err
@@ -774,15 +895,16 @@ func ensurePersisted(ctx context.Context, chain string) error {
 	return nil
 }
 
-// ensurePersistedRemoved remove 的持久化收尾：save + enable + 读回验证「条目已消失」。
-// 复用 ensurePersisted 会在「删除成功」时必然失败（落盘文件里本就不该再有该链），
+// ensurePersistedRemovedFamily remove 的持久化收尾：save + enable + 读回验证「条目已消失」。
+// 复用 apply 方向的校验会在「删除成功」时必然失败（落盘文件里本就不该再有该链），
 // 面板因此一直回执失败、expect 也不被清除，重启/重连后对账又把规则加回来。
-func ensurePersistedRemoved(ctx context.Context, chain string) error {
+// issue #175 起按地址族校验（v4 → rules.v4，v6 → rules.v6）。
+func ensurePersistedRemovedFamily(ctx context.Context, family hopFamily, chain string) error {
 	if err := persistHopRules(ctx); err != nil {
 		return err
 	}
-	if rulesV4ContainsEntry(chain) {
-		return fmt.Errorf("落盘验证失败：%s 里仍残留 %s 的规则（save 命令成功但删除未写入）", iptablesRulesV4, chain)
+	if rulesFileContainsEntry(family, chain) {
+		return fmt.Errorf("落盘验证失败：%s 里仍残留 %s 的规则（save 命令成功但删除未写入）", rulesFileRel(family), chain)
 	}
 	if err := ensurePersistEnabled(ctx); err != nil {
 		return err
@@ -1016,6 +1138,14 @@ type hopChangeResult struct {
 	Changes   []string `json:"changes,omitempty"`
 	Reason    string   `json:"reason,omitempty"`
 
+	// Families 是本次规则**实际写入并自验通过**的地址族（"v4" / "v6"）。
+	// 双栈节点是 ["v4","v6"]；IPv6-only 或 ip6tables 不可用时只有 ["v4"]。
+	Families []string `json:"families,omitempty"`
+	// IPv6Skipped 非空 = 本次没有写 v6 规则，且这里给出原因（ip6tables 未安装 /
+	// 写失败 / 自验失败）。**有值即代表 IPv6 客户端走跳跃端口无效**，
+	// 不允许用 applied=true 掩盖（issue #175）。
+	IPv6Skipped string `json:"ipv6_skipped,omitempty"`
+
 	// persistUnavailable 节点无 systemctl（容器部署）导致持久化能力不可用：
 	// 规则已写入且自验通过，只是重启后不会自动恢复。不落 JSON（面板仍只认
 	// verified/persisted），仅用于回执 success 判定，避免把环境限制当失败。
@@ -1027,7 +1157,10 @@ type hopChangeResult struct {
 //
 // 不带 --dport：PREROUTING 已按跳跃段筛过包，进链的包 dport 只可能是跳跃段端口，
 // 再限定主端口会恒 0 命中（issue #118）。
-func hopChainRuleArgs(chain, proto string, mainPort int) []string {
+//
+// issue #175 起带地址族：v4/v6 两族的规则语法完全一致（族由执行时的可执行文件决定），
+// family 参数只为签名对称与将来可能的族差异留口，当前不改变参数集合。
+func hopChainRuleArgs(_ hopFamily, chain, proto string, mainPort int) []string {
 	return []string{
 		"-t", "nat", "-A", chain,
 		"-p", proto,
@@ -1075,86 +1208,69 @@ func applyHopCore(ctx context.Context, p Paths, spec hopSpec) hopChangeResult {
 	chain := hopChainName(spec.InboundID)
 	res := hopChangeResult{Backend: backend.Name, Chain: chain, Installed: installed}
 
-	rules, err := readNatRules(ctx, backend)
-	if err != nil {
-		res.Reason = "读取 nat 表失败: " + err.Error()
+	// issue #175：双栈节点必须 v4 + v6 各写一套。v4 是既有行为（后端判定不动），
+	// v6 用 ip6tables 写同样的链与 PREROUTING 跳转；ip6tables 不可用/写失败只在回执
+	// 里标 ipv6_skipped，绝不用 applied=true 掩盖 —— IPv6 客户端会跳到一个没人接的端口。
+	familyResults := detectHopFamilyBackends(ctx)
+	if len(familyResults) == 0 {
+		res.Reason = "找不到可用的 iptables"
 		return res
 	}
+	if !hasHopFamily(familyResults, familyV6) {
+		res.IPv6Skipped = "节点没有可用的 ip6tables（未安装或不可执行），IPv6 客户端跳跃端口不生效"
+	}
+	// Backend 字段是面板既有契约：v4 存在时永远报 v4 的后端名（老面板只认这个）。
+	res.Backend = familyResults[0].Backend.Name
 
-	if !chainExists(rules, chain) {
-		if _, err := iptRun(ctx, backend, "-t", "nat", "-N", chain); err != nil {
-			res.Reason = "创建链 " + chain + " 失败: " + err.Error()
+	// 先写 v4 再写 v6；v4 失败整次失败（既有语义），v6 失败降级 + 标 ipv6_skipped。
+	for _, fb := range familyResults {
+		wrote, why := applyHopFamily(ctx, fb, spec, r, &res)
+		if wrote {
+			res.Families = append(res.Families, string(fb.Family))
+			continue
+		}
+		if fb.Family == familyV4 {
+			res.Reason = why
 			return res
 		}
-		res.Changes = append(res.Changes, "-N "+chain)
-		if rules, err = readNatRules(ctx, backend); err != nil {
-			res.Reason = "读取 nat 表失败: " + err.Error()
-			return res
-		}
+		// v4 已写成功时继续走持久化：v4 规则可用，v6 缺失如实上报。
+		res.IPv6Skipped = why
 	}
-
-	plan := buildHopPlan(spec, r, rulesOf(rules, chain), rulesOf(rules, "PREROUTING"))
-
-	for _, stale := range plan.StaleJumps {
-		if _, err := iptRun(ctx, backend, append([]string{"-t", "nat", "-D", "PREROUTING"}, stale...)...); err != nil {
-			res.Reason = "删除旧跳转失败（" + joinArgs(stale) + "）: " + err.Error()
-			return res
-		}
-		res.Changes = append(res.Changes, "-D PREROUTING "+joinArgs(stale))
-	}
-	for _, extra := range plan.ExtraRules {
-		if _, err := iptRun(ctx, backend, append([]string{"-t", "nat", "-D", chain}, extra...)...); err != nil {
-			res.Reason = "删除链内旧规则失败（" + joinArgs(extra) + "）: " + err.Error()
-			return res
-		}
-		res.Changes = append(res.Changes, "-D "+chain+" "+joinArgs(extra))
-	}
-	if plan.AddChainRule {
-		// 链内规则不带 --dport 主端口：PREROUTING 已按跳跃段筛过包，进入本链的包
-		// dport 只可能是跳跃段端口、不可能是主端口（issue #118）。
-		args := hopChainRuleArgs(chain, spec.Proto, spec.MainPort)
-		if _, err := iptRun(ctx, backend, args...); err != nil {
-			res.Reason = "写入 REDIRECT 规则失败: " + err.Error()
-			return res
-		}
-		res.Changes = append(res.Changes, "-A "+joinArgs(args[3:]))
-	}
-	if plan.AddJump {
-		args := []string{"-t", "nat", "-A", "PREROUTING", "-p", spec.Proto, "--dport", r.iptablesExpr(), "-j", chain}
-		if _, err := iptRun(ctx, backend, args...); err != nil {
-			res.Reason = "写入 PREROUTING 跳转失败: " + err.Error()
-			return res
-		}
-		res.Changes = append(res.Changes, "-A PREROUTING -p "+spec.Proto+" --dport "+r.iptablesExpr()+" -j "+chain)
-	}
-
-	// 写后读回自验：用同一后端读，不一致绝不算成功。
-	after, err := readNatRules(ctx, backend)
-	if err != nil {
-		res.Reason = "自验读取失败: " + err.Error()
+	if len(res.Families) == 0 {
+		res.Reason = "没有任何地址族的规则写入成功"
 		return res
 	}
-	verified, why := verifyHopState(spec, r, rulesOf(after, chain), rulesOf(after, "PREROUTING"))
-	res.Verified = verified
-	if !verified {
-		res.Reason = "自验不一致: " + why
-		return res
-	}
+	res.Verified = true
 
 	// 持久化失败必须显式失败：重启后规则消失比不配更坑。
 	// save + enable + 落盘验证三者全过才算持久化成功（S1 事故修复）。
 	// 唯一例外：节点无 systemctl（容器），持久化能力不可用 —— 规则照常保留，
 	// 回执标注 persisted=false 与原因，不再把整次 apply 判失败（老版本行为，防升级回退）。
-	if err := ensurePersisted(ctx, chain); err != nil {
+	res.Persisted = true
+	for _, family := range res.Families {
+		// 每一项都已在 applyHopFamily 里自验过；这里按族复核落盘。
+		// v4 的持久化语义与 issue #175 之前一字不差（失败整次失败）；
+		// v6 落盘失败降级为 ipv6_skipped —— 不能因为 IPv6 的 netfilter-persistent
+		// 配置问题把本来可用的 v4 跳跃判成失败（「保持 v4 行为不变」）。
+		err := ensurePersistedFamily(ctx, hopFamily(family), chain)
+		if err == nil {
+			continue
+		}
+		if hopFamily(family) == familyV6 {
+			res.IPv6Skipped = "IPv6：持久化失败: " + err.Error()
+			continue
+		}
 		if errors.Is(err, errNoSystemd) {
 			res.persistUnavailable = true
 			res.Reason = persistUnavailableReason(err)
-		} else {
-			res.Reason = err.Error()
-			return res
+			res.Persisted = false
+			continue
 		}
+		res.Persisted = false
+		res.Reason = err.Error()
+		return res
 	}
-	res.Persisted = !res.persistUnavailable
+	res.Persisted = res.Persisted && !res.persistUnavailable
 
 	// 期望状态落盘：启动/重连对账（reconcileHopOnce）以此为基准自愈。
 	if err := upsertHopExpect(p, spec); err != nil {
@@ -1164,6 +1280,84 @@ func applyHopCore(ctx context.Context, p Paths, spec hopSpec) hopChangeResult {
 	}
 
 	return res
+}
+
+// applyHopFamily 把单个地址族的规则写成期望状态，并读回自验。
+// 返回 (是否写入并自验通过, 失败原因)。失败原因已带地址族前缀，可直接落回执。
+func applyHopFamily(ctx context.Context, fb hopFamilyBackend, spec hopSpec, r portRange, res *hopChangeResult) (bool, string) {
+	backend := fb.Backend
+	chain := hopChainName(spec.InboundID)
+	prefix := ""
+	if fb.Family == familyV6 {
+		prefix = "IPv6："
+	}
+
+	rules, err := readNatRules(ctx, backend)
+	if err != nil {
+		return false, prefix + "读取 nat 表失败: " + err.Error()
+	}
+
+	if !chainExists(rules, chain) {
+		if _, err := iptRun(ctx, backend, "-t", "nat", "-N", chain); err != nil {
+			return false, prefix + "创建链 " + chain + " 失败: " + err.Error()
+		}
+		res.Changes = append(res.Changes, familyChangeText(fb.Family, "-N "+chain))
+		if rules, err = readNatRules(ctx, backend); err != nil {
+			return false, prefix + "读取 nat 表失败: " + err.Error()
+		}
+	}
+
+	plan := buildHopPlan(spec, r, rulesOf(rules, chain), rulesOf(rules, "PREROUTING"))
+
+	for _, stale := range plan.StaleJumps {
+		if _, err := iptRun(ctx, backend, append([]string{"-t", "nat", "-D", "PREROUTING"}, stale...)...); err != nil {
+			return false, prefix + "删除旧跳转失败（" + joinArgs(stale) + "）: " + err.Error()
+		}
+		res.Changes = append(res.Changes, familyChangeText(fb.Family, "-D PREROUTING "+joinArgs(stale)))
+	}
+	for _, extra := range plan.ExtraRules {
+		if _, err := iptRun(ctx, backend, append([]string{"-t", "nat", "-D", chain}, extra...)...); err != nil {
+			return false, prefix + "删除链内旧规则失败（" + joinArgs(extra) + "）: " + err.Error()
+		}
+		res.Changes = append(res.Changes, familyChangeText(fb.Family, "-D "+chain+" "+joinArgs(extra)))
+	}
+	if plan.AddChainRule {
+		// 链内规则不带 --dport 主端口：PREROUTING 已按跳跃段筛过包，进入本链的包
+		// dport 只可能是跳跃段端口、不可能是主端口（issue #118）。
+		args := hopChainRuleArgs(fb.Family, chain, spec.Proto, spec.MainPort)
+		if _, err := iptRun(ctx, backend, args...); err != nil {
+			return false, prefix + "写入 REDIRECT 规则失败: " + err.Error()
+		}
+		res.Changes = append(res.Changes, familyChangeText(fb.Family, "-A "+joinArgs(args[3:])))
+	}
+	if plan.AddJump {
+		args := []string{"-t", "nat", "-A", "PREROUTING", "-p", spec.Proto, "--dport", r.iptablesExpr(), "-j", chain}
+		if _, err := iptRun(ctx, backend, args...); err != nil {
+			return false, prefix + "写入 PREROUTING 跳转失败: " + err.Error()
+		}
+		res.Changes = append(res.Changes, familyChangeText(fb.Family, "-A PREROUTING -p "+spec.Proto+" --dport "+r.iptablesExpr()+" -j "+chain))
+	}
+
+	// 写后读回自验：用同一后端读，不一致绝不算成功。
+	after, err := readNatRules(ctx, backend)
+	if err != nil {
+		return false, prefix + "自验读取失败: " + err.Error()
+	}
+	verified, why := verifyHopState(spec, r, rulesOf(after, chain), rulesOf(after, "PREROUTING"))
+	if !verified {
+		return false, prefix + "自验不一致: " + why
+	}
+
+	return true, ""
+}
+
+// familyChangeText 给 v6 的变更文案加族前缀，v4 保持老文案（面板日志/测试依赖）。
+func familyChangeText(family hopFamily, text string) string {
+	if family == familyV6 {
+		return "[ip6tables] " + text
+	}
+
+	return text
 }
 
 // ── R3 firewall_hop_remove ─────────────────────────────────
@@ -1207,10 +1401,58 @@ func removeHopCore(ctx context.Context, inboundID int) hopChangeResult {
 	chain := hopChainName(inboundID)
 	res := hopChangeResult{Backend: backend.Name, Chain: chain, Installed: installed}
 
+	// 双栈节点上 v4/v6 各有一套链：只删 v4 会把 v6 的死规则留在 ip6tables 里。
+	for _, fb := range detectHopFamilyBackends(ctx) {
+		ok, why := removeHopFamily(ctx, fb, chain, &res)
+		if ok {
+			res.Families = append(res.Families, string(fb.Family))
+			continue
+		}
+		if fb.Family == familyV4 {
+			res.Reason = why
+			return res
+		}
+		res.IPv6Skipped = why
+	}
+	if len(res.Families) == 0 {
+		res.Reason = "找不到可用的 iptables"
+		return res
+	}
+	res.Verified = true
+
+	// remove 也必须持久化：重启后「删掉」同样要生效（否则自愈/开机恢复会把
+	// 已删除的规则又带回来）。验证方向与 apply 相反：落盘文件里该链的条目必须消失。
+	// 无 systemctl 节点与 apply 同口径：删除本身已成立，降级为 persisted=false。
+	res.Persisted = true
+	for _, family := range res.Families {
+		if err := ensurePersistedRemovedFamily(ctx, hopFamily(family), chain); err != nil {
+			if errors.Is(err, errNoSystemd) {
+				res.persistUnavailable = true
+				res.Reason = persistUnavailableReason(err)
+				res.Persisted = false
+				continue
+			}
+			res.Persisted = false
+			res.Reason = err.Error()
+			return res
+		}
+	}
+	res.Persisted = res.Persisted && !res.persistUnavailable
+
+	return res
+}
+
+// removeHopFamily 删除单个地址族里属于该入站的链与跳转，并读回自验。
+func removeHopFamily(ctx context.Context, fb hopFamilyBackend, chain string, res *hopChangeResult) (bool, string) {
+	backend := fb.Backend
+	prefix := ""
+	if fb.Family == familyV6 {
+		prefix = "IPv6："
+	}
+
 	rules, err := readNatRules(ctx, backend)
 	if err != nil {
-		res.Reason = "读取 nat 表失败: " + err.Error()
-		return res
+		return false, prefix + "读取 nat 表失败: " + err.Error()
 	}
 
 	for _, jump := range rulesOf(rules, "PREROUTING") {
@@ -1218,50 +1460,30 @@ func removeHopCore(ctx context.Context, inboundID int) hopChangeResult {
 			continue
 		}
 		if _, err := iptRun(ctx, backend, append([]string{"-t", "nat", "-D", "PREROUTING"}, jump...)...); err != nil {
-			res.Reason = "删除跳转失败（" + joinArgs(jump) + "）: " + err.Error()
-			return res
+			return false, prefix + "删除跳转失败（" + joinArgs(jump) + "）: " + err.Error()
 		}
-		res.Changes = append(res.Changes, "-D PREROUTING "+joinArgs(jump))
+		res.Changes = append(res.Changes, familyChangeText(fb.Family, "-D PREROUTING "+joinArgs(jump)))
 	}
 	if chainExists(rules, chain) {
 		if _, err := iptRun(ctx, backend, "-t", "nat", "-F", chain); err != nil {
-			res.Reason = "清空链 " + chain + " 失败: " + err.Error()
-			return res
+			return false, prefix + "清空链 " + chain + " 失败: " + err.Error()
 		}
-		res.Changes = append(res.Changes, "-F "+chain)
+		res.Changes = append(res.Changes, familyChangeText(fb.Family, "-F "+chain))
 		if _, err := iptRun(ctx, backend, "-t", "nat", "-X", chain); err != nil {
-			res.Reason = "删除链 " + chain + " 失败: " + err.Error()
-			return res
+			return false, prefix + "删除链 " + chain + " 失败: " + err.Error()
 		}
-		res.Changes = append(res.Changes, "-X "+chain)
+		res.Changes = append(res.Changes, familyChangeText(fb.Family, "-X "+chain))
 	}
 
 	after, err := readNatRules(ctx, backend)
 	if err != nil {
-		res.Reason = "自验读取失败: " + err.Error()
-		return res
+		return false, prefix + "自验读取失败: " + err.Error()
 	}
-	res.Verified = !chainExists(after, chain) && countJumpsTo(after, chain) == 0
-	if !res.Verified {
-		res.Reason = "自验不一致: 链或跳转仍存在"
-		return res
+	if chainExists(after, chain) || countJumpsTo(after, chain) != 0 {
+		return false, prefix + "自验不一致: 链或跳转仍存在"
 	}
 
-	// remove 也必须持久化：重启后「删掉」同样要生效（否则自愈/开机恢复会把
-	// 已删除的规则又带回来）。验证方向与 apply 相反：落盘文件里该链的条目必须消失。
-	// 无 systemctl 节点与 apply 同口径：删除本身已成立，降级为 persisted=false。
-	if err := ensurePersistedRemoved(ctx, chain); err != nil {
-		if errors.Is(err, errNoSystemd) {
-			res.persistUnavailable = true
-			res.Reason = persistUnavailableReason(err)
-		} else {
-			res.Reason = err.Error()
-			return res
-		}
-	}
-	res.Persisted = !res.persistUnavailable
-
-	return res
+	return true, ""
 }
 
 func countJumpsTo(rules []iptablesRule, chain string) int {
@@ -1279,6 +1501,9 @@ func countJumpsTo(rules []iptablesRule, chain string) int {
 
 // hopChainStatus 单条 HY2HOP-* 链的真实运行态。
 type hopChainStatus struct {
+	// Family 是链所在地址族（"v4" / "v6"）：双栈节点上同名链各有一套，必须分开报，
+	// 否则面板会把 v4 的健康状态误当成 v6 也健康（issue #175）。
+	Family    string   `json:"family"`
 	Name      string   `json:"name"`
 	Rules     []string `json:"rules"`
 	Jumps     []string `json:"jumps"`
@@ -1286,65 +1511,110 @@ type hopChainStatus struct {
 }
 
 type hopStatusResult struct {
-	Backend          string           `json:"backend"`
-	PersistAvailable bool             `json:"persist_available"`
+	Backend          string `json:"backend"`
+	PersistAvailable bool   `json:"persist_available"`
 	// PersistEnabled netfilter-persistent 是否处于 enabled（开机才会恢复规则）。
 	// 只看 PersistAvailable 会骗人：包在但服务被 disable 时，save 照样成功、
 	// 重启后规则照样消失（S1 2026-11-30 事故）。旧面板不认识该字段，忽略即可。
-	PersistEnabled bool             `json:"persist_enabled"`
-	Chains           []hopChainStatus `json:"chains"`
-	Reason           string           `json:"reason,omitempty"`
+	PersistEnabled bool `json:"persist_enabled"`
+	// Families 是本次真实读到的地址族（无任何链时给出探测结果：["v4"] 或 ["v4","v6"]）。
+	Families []string `json:"families"`
+	// IPv6Skipped 非空 = 节点没有可用的 ip6tables，v6 状态无法读取（IPv6 跳跃不生效）。
+	IPv6Skipped string           `json:"ipv6_skipped,omitempty"`
+	Chains      []hopChainStatus `json:"chains"`
+	Reason      string           `json:"reason,omitempty"`
 }
 
 // runFirewallHopStatus 列出所有 HY2HOP-* 链与规则（面板「端口跳跃」列靠它显示真实状态，
 // 不能只显示数据库里的意图）。只读，不安装任何东西。
+//
+// 双栈节点两族都读：v4 缺失但 v6 在（或反之）时，面板能据此判断「跳跃对哪一族无效」。
 func runFirewallHopStatus(_ Paths, cmd Command) AckResult {
 	ctx := context.Background()
 	res := hopStatusResult{
 		Backend:          probeBackendName(ctx),
 		PersistAvailable: binExists("netfilter-persistent"),
 		PersistEnabled:   persistEnabled(ctx),
+		Families:         []string{},
 		Chains:           []hopChainStatus{},
 	}
-	if !commandExists("iptables") {
+	if !binExists("iptables") {
 		res.Reason = "未找到 iptables，无法读取运行态"
 		return marshalHopAck(cmd.ID, false, res)
 	}
-	rules, err := readNatRules(ctx, detectHopBackend(ctx))
-	if err != nil {
-		res.Reason = "读取 nat 表失败: " + err.Error()
-		return marshalHopAck(cmd.ID, false, res)
+
+	persistedText := map[hopFamily]string{}
+	for _, family := range familyOrder {
+		if data, err := rulesFileRead(family); err == nil {
+			persistedText[family] = string(data)
+		}
 	}
 
-	persistedText := ""
-	if data, err := os.ReadFile(iptablesRulesV4); err == nil {
-		persistedText = string(data)
-	}
-
-	seen := map[string]bool{}
-	for _, r := range rules {
-		name := r.Chain
-		if !strings.HasPrefix(name, hopChainPrefix) || seen[name] || r.Action == "-P" {
+	anyRead := false
+	for _, fb := range detectHopFamilyBackends(ctx) {
+		rules, err := readNatRules(ctx, fb.Backend)
+		if err != nil {
+			if fb.Family == familyV4 {
+				res.Reason = "读取 nat 表失败: " + err.Error()
+				return marshalHopAck(cmd.ID, false, res)
+			}
+			res.IPv6Skipped = "IPv6：读取 nat 表失败: " + err.Error()
 			continue
 		}
-		seen[name] = true
-		item := hopChainStatus{
-			Name:      name,
-			Rules:     []string{},
-			Jumps:     []string{},
-			Persisted: strings.Contains(persistedText, name),
-		}
-		for _, rule := range rulesOf(rules, name) {
-			item.Rules = append(item.Rules, joinArgs(rule))
-		}
-		for _, jump := range rulesOf(rules, "PREROUTING") {
-			if ruleJumpTarget(jump) == name {
-				item.Jumps = append(item.Jumps, joinArgs(jump))
+		anyRead = true
+		// Families 按实际读到的族记录；v4 不可读但 v6 可读时仍如实上报 v6。
+		res.Families = append(res.Families, string(fb.Family))
+
+		seen := map[string]bool{}
+		for _, r := range rules {
+			name := r.Chain
+			if !strings.HasPrefix(name, hopChainPrefix) || seen[name] || r.Action == "-P" {
+				continue
 			}
+			seen[name] = true
+			item := hopChainStatus{
+				Family:    string(fb.Family),
+				Name:      name,
+				Rules:     []string{},
+				Jumps:     []string{},
+				Persisted: strings.Contains(persistedText[fb.Family], name),
+			}
+			for _, rule := range rulesOf(rules, name) {
+				item.Rules = append(item.Rules, joinArgs(rule))
+			}
+			for _, jump := range rulesOf(rules, "PREROUTING") {
+				if ruleJumpTarget(jump) == name {
+					item.Jumps = append(item.Jumps, joinArgs(jump))
+				}
+			}
+			res.Chains = append(res.Chains, item)
 		}
-		res.Chains = append(res.Chains, item)
 	}
-	sort.Slice(res.Chains, func(i, j int) bool { return res.Chains[i].Name < res.Chains[j].Name })
+	if !anyRead {
+		res.Reason = "读取 nat 表失败"
+		return marshalHopAck(cmd.ID, false, res)
+	}
+	// v6 不可用（探测阶段就跳过）时给出明确原因：IPv6 客户端跳跃端口没人接。
+	if !familyInList(res.Families, familyV6) && res.IPv6Skipped == "" {
+		res.IPv6Skipped = "节点没有可用的 ip6tables（未安装或不可执行），IPv6 客户端跳跃端口不生效"
+	}
+	sort.Slice(res.Chains, func(i, j int) bool {
+		if res.Chains[i].Family != res.Chains[j].Family {
+			return res.Chains[i].Family < res.Chains[j].Family
+		}
+		return res.Chains[i].Name < res.Chains[j].Name
+	})
 
 	return marshalHopAck(cmd.ID, true, res)
+}
+
+// familyInList 判断族是否已在列表里。
+func familyInList(list []string, family hopFamily) bool {
+	for _, f := range list {
+		if f == string(family) {
+			return true
+		}
+	}
+
+	return false
 }
