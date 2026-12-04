@@ -52,7 +52,9 @@ type BackupTools interface {
 // BackupZip 是备份包打包/解包的接缝（PHP 的 ZipArchive）。
 type BackupZip interface {
 	// Build 打包 dump.sql + 可选 .env 条目（envContents 为空则不写 .env）。
-	Build(dumpPath, zipPath, envContents string) error
+	// includeNginx / includeAcme 为真时额外带上宿主机 nginx 配置与 acme.sh 账户目录，
+	// 用于整机迁移；目录不存在则跳过，不影响导出。
+	Build(dumpPath, zipPath, envContents string, includeNginx, includeAcme bool) error
 	// ExtractSQL 解出 dump.sql 到 destSQL；返回 .env 原文（无则 hasEnv=false）。
 	ExtractSQL(zipPath, destSQL string) (envContents string, hasEnv bool, err error)
 	// HasEnv 判断 zip 里有没有 .env 条目。

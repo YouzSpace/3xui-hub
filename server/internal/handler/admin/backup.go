@@ -183,6 +183,11 @@ func (d *BackupDomain) consumePreviewRecord(tmpDir, uploadPath string) string {
 // backupExport 对齐 GET /admin-api/backup/export（zip 附件下载）。
 //
 // 手动导出始终可用 —— 「自动备份」开关只管定时任务 db-backup，与手动导出无关。
+//
+// 整机迁移用可选开关（默认关，保持旧体积）：
+//
+//	?include_nginx=1 → 额外打包 nginx 配置与证书（nginx/…）
+//	?include_acme=1  → 额外打包 acme.sh 账户与续期配置（acme/…）
 func (d *BackupDomain) backupExport(c *gin.Context) {
 	filename := "controlhub-backup-" + d.now().UTC().Format("20060102150405") + ".zip"
 	tmpDir, err := d.files.TmpDir()
@@ -204,7 +209,9 @@ func (d *BackupDomain) backupExport(c *gin.Context) {
 
 	zipPath := filepath.Join(tmpDir, filename)
 	envContents := d.env.AppKeyOnlyContents()
-	if err := d.zip.Build(dumpPath, zipPath, envContents); err != nil {
+	includeNginx := inputBool(c.Query("include_nginx"))
+	includeAcme := inputBool(c.Query("include_acme"))
+	if err := d.zip.Build(dumpPath, zipPath, envContents, includeNginx, includeAcme); err != nil {
 		_ = d.files.Remove(dumpPath)
 		d.fail(c, err.Error(), 500)
 		return
