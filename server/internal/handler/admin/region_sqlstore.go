@@ -408,6 +408,63 @@ func (s *regionSQLStore) NodeSetRegion(ctx context.Context, nodeID uint64, regio
 	return s.execNodeUpdate(ctx, "UPDATE nodes SET region_id = ? WHERE id = ?", nodeValue(regionID), nodeID)
 }
 
+// NodeSetRegionAndUnbind 设置节点归属；移出地区（regionID=nil）时，同一事务里
+// 解绑该节点的全部 user_nodes，返回解绑条数。
+//
+// 为什么移出要解绑：节点不归组时是全量下发，user_nodes 里的旧绑定不再有任何可见性
+// 语义（订阅渲染不看它），留着只会在删除节点时触发「还有 N 个用户绑定」的假护栏
+// （issue #167，线上节点 37 有 5 条孤儿绑定）。归入地区（regionID!=nil）不动绑定，
+// 重新归组做均衡时接着用。
+//
+// 不能改 NodeSetRegion 的签名（其它调用方还在用），所以单独一个方法。
+func (s *regionSQLStore) NodeSetRegionAndUnbind(ctx context.Context, nodeID uint64, regionID *uint64) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, "UPDATE nodes SET region_id = ? WHERE id = ?", nodeValue(regionID), nodeID)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if n == 0 {
+		// 与 execNodeUpdate 同口径：0 行可能是「值本来就这样」，也可能是节点不存在。
+		var one int
+		switch err := tx.QueryRowContext(ctx, "SELECT 1 FROM nodes WHERE id = ?", nodeID).Scan(&one); {
+		case err == sql.ErrNoRows:
+			return 0, sql.ErrNoRows
+		case err != nil:
+			return 0, err
+		}
+	}
+
+	if regionID != nil {
+		// 归入地区：绑定保留（组级均衡还要用）。
+		if err := tx.Commit(); err != nil {
+			return 0, err
+		}
+		return 0, nil
+	}
+
+	del, err := tx.ExecContext(ctx, "DELETE FROM user_nodes WHERE node_id = ?", nodeID)
+	if err != nil {
+		return 0, err
+	}
+	unbound, err := del.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return unbound, nil
+}
+
 // NodeSetCapacity 设置节点容量（nil = 不限）。
 func (s *regionSQLStore) NodeSetCapacity(ctx context.Context, nodeID uint64, capacity *int64) error {
 	return s.execNodeUpdate(ctx, "UPDATE nodes SET capacity = ? WHERE id = ?", nodeValue(capacity), nodeID)

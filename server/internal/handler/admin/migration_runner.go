@@ -96,4 +96,20 @@ func (d *MigrationDomain) stampJobBatch(job *migrationJob, reason string, from, 
 	if n > 0 {
 		d.logger.Printf("迁移任务 %s 批次 %s：%d 条迁移记录已打标", job.id, job.batchID, n)
 	}
+
+	// 正向迁移成功后清源绑定（与 undoBatch 的反向补回对称，issue #167）。
+	// 故障迁移有确定的来源节点；均衡一次涉及多组节点对，这里不逐对清
+	// （其余残留绑定由「移出地区自动解绑」与删除护栏的裸机放行兜住）。
+	// 依赖上面 stampBatch 已把本任务的记录打上 batch_id。
+	if from != nil {
+		cleared, err := d.clearForwardSourceBindings(ctx, job.batchID, *from)
+		if err != nil {
+			// 清源失败不改变任务结论：迁移本身已落库，这里只影响源节点上的残留绑定。
+			d.logger.Printf("迁移任务 %s 清源绑定失败: %v", job.id, err)
+			return
+		}
+		if cleared > 0 {
+			d.logger.Printf("迁移任务 %s：清掉源节点 %d 上 %d 条残留绑定", job.id, *from, cleared)
+		}
+	}
 }
