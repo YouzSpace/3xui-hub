@@ -204,10 +204,6 @@ remove_cli_opcache() {
     return 0
 }
 
-# 安装 PHP 8.4
-
-# 安装 Composer
-
 # 安装 Nginx
 install_nginx() {
     if command -v nginx &>/dev/null; then
@@ -1035,6 +1031,36 @@ NGINX
     # 删除默认站点（避免冲突）
     rm -f /etc/nginx/sites-enabled/default 2>/dev/null || true
 
+    # 旧 worker 退出兜底（写系统 nginx.conf 的 main 上下文）。
+    # nginx reload 是优雅换代：旧 worker 要等手头连接结束才退，而 WebSocket
+    # （/node-ws、Komari /api/rpc2）永不结束；worker_shutdown_timeout 默认 0
+    # 表示无限等待，于是每 reload 一次就攒一个僵尸 worker（实测挂过一天多）。
+    # 必须写在 main 上下文，放 http/server 段会报 directive is not allowed here。
+    local MAIN_CONF="/etc/nginx/nginx.conf"
+    [ -d /www/server/nginx ] && MAIN_CONF="/www/server/nginx/conf/nginx.conf"
+    if [ -f "$MAIN_CONF" ] && ! grep -qE '^[[:space:]]*worker_shutdown_timeout[[:space:]]' "$MAIN_CONF"; then
+        cp -f "$MAIN_CONF" "${MAIN_CONF}.bak-shutdown"
+        awk '
+            inserted == 0 && /^[[:space:]]*pid[[:space:]]/ {
+                print
+                print ""
+                print "# 旧 worker 优雅退出兜底：reload 后最多等 30s 就强制退出。"
+                print "# 不设（默认 0）时持有 WebSocket / 长轮询的旧 worker 会永久滞留。"
+                print "worker_shutdown_timeout 30s;"
+                inserted = 1; next
+            }
+            inserted == 0 && /^events[[:space:]]*\{/ {
+                print "# 旧 worker 优雅退出兜底：reload 后最多等 30s 就强制退出。"
+                print "# 不设（默认 0）时持有 WebSocket / 长轮询的旧 worker 会永久滞留。"
+                print "worker_shutdown_timeout 30s;"
+                print ""
+                inserted = 1
+            }
+            { print }
+        ' "$MAIN_CONF" > "${MAIN_CONF}.new" && mv -f "${MAIN_CONF}.new" "$MAIN_CONF" \
+            && info "已为 nginx 补 worker_shutdown_timeout 30s（旧 worker 不再无限滞留）"
+    fi
+
     # 测试并重载 Nginx（管道里 tee 的退出码会吞掉 nginx 的真实失败，必须用 PIPESTATUS 判）
     nginx -t 2>&1 | tee -a "$LOG_FILE"
     [ "${PIPESTATUS[0]}" -eq 0 ] || error_exit "Nginx 配置错误"
@@ -1071,34 +1097,13 @@ NODE_QUEUE_INSTANCES_FILE="/etc/3xui-hub/node-queue-instances"
 # 关闭「已 enabled 但不在名单内」的 node-ops 实例（老 937MB 机器升级后 2→1，残留 @2 必须停掉）。
 # 来源是 multi-user.target.wants 下的软链，不写死 1..N —— 人工 enable 过 @3 也能被收敛。
 
-# 配置节点任务专用队列 Worker（node-ops，实例数自适应）
-#
-# 为什么要有第二条队列：
-#   一条 `queue:work` 进程同一时刻只跑一个 Job（单线程）。节点任务（如新建节点初始化，
-#   一次派 100+ 个 Job）会把定时任务（封禁检查、健康检查）的 Job 堵在同一条队列后面，
-#   导致封禁/健康检查延迟几分钟到几十分钟。拆成两条队列后各排各的，互不影响。
-#   default 队列仍由上面的 setup_queue_worker 负责，那条不加 --queue（默认就是 default）。
-#
-# 下面三段的顺序不能调换，理由见各段注释。
-
-# 配置邮件专用队列 Worker（mail，1 实例）
-#
-# 为什么要有第三条队列：
-#   邮件任务（自动通知 / 批量群发 / 每月定时）和控制类定时任务（封禁检查、健康检查、
-#   通知扫描）共用 default 队列时，一条 queue:work 是单线程 —— 一次 500 人群发
-#  （限速默认关闭）会把 worker 连续占住十几分钟，期间 5 分钟定时任务只能排队，
-#   结果是到期/超量用户没有及时被关掉 3x-ui 流量。邮件挪到 mail 队列后堵不到控制类任务。
-#
-# 与 node-ops 同一套规矩「两边都到位才算装好」：.env 写 PANEL_MAIL_QUEUE=mail
-# （面板据此把邮件派过去）+ 起一个 --queue=mail 的 worker。缺任一边都会静默坏掉
-#（Job 进了一条没人消费的队列），所以第 3 段自检不过就中断安装。
-
-# 配置 xray 节点 WS 长连接服务（agent 主通道；nginx 反代 /node-ws → Go 单进程 8080）
-#
-# 为什么单开一个服务：xray 节点 agent 与面板之间用 WebSocket 长连接做实时通道
-# （指令秒级下发 / 配置变更即时通知），Workerman 常驻进程由 systemd 看护。
-# 连不上 WS 时 agent 会自动降级到 HTTP 六端点通道，面板核心功能不依赖本服务，
-# 因此启动失败只告警不阻断安装。
+# 历史遗留（已随 Go 化移除，仅留档）：
+#   - node-ops / mail 两条独立队列 worker（setup_queue_worker / configure_queue_worker）：
+#     PHP 时代 queue:work 是单线程，节点任务和群发会堵住定时任务，所以拆了三条队列。
+#     Go 后端用内置 worker 池（cmd/server 里 queue workers=4），不需要 systemd 队列单元。
+#   - xray 节点 WS 长连接服务（3xui-hub-node-ws.service，Workerman 常驻进程）：
+#     Go 单进程内已内置 WS 通道（server/internal/ws），不再单独起服务。
+#   上面两个常量仍被下面「清理老版本遗留 systemd 单元」用到，故保留。
 
 # 安装 3hub 命令
 install_3hub() {

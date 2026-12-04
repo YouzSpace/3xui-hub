@@ -225,8 +225,83 @@ journalctl -u controlhub --since "10 min ago" | grep -c api/node-api  # 期望 >
 
 ---
 
-## 七、变更记录
+## 七、僵尸 worker（`worker process is shutting down` 不退出）
+
+### 现象
+
+```bash
+$ ps -eo pid,args | grep 'nginx: worker'
+  117843  nginx: worker process is shutting down      ← 挂了 1 天 11 小时
+  143982  nginx: worker process is shutting down
+  145791  nginx: worker process                       ← 只有这个是正常的
+```
+
+**站点本身不受影响**（新 worker 正常服务），但僵尸会白占内存、长期持有旧连接。
+
+### 根因
+
+nginx reload 是**优雅换代**：master 起新 worker，旧 worker 进 `is shutting down`，
+**要等手头连接全部结束才退出**。
+
+而 WebSocket 连接永远不会「结束」：
+
+```bash
+$ grep ' 101 ' /var/log/nginx/access.log | wc -l
+207        # 207 条协议升级（Komari /api/rpc2、controlhub /node-ws）
+```
+
+`101` = Switching Protocols，之后连接一直挂着。而 nginx 默认
+`worker_shutdown_timeout = 0`，语义是**无限等待** → 旧 worker 永远不退。
+
+> ⚠️ **容易误判**：`proxy_read_timeout 300s` 对 WebSocket **不生效**。
+> `Connection "upgrade"` 之后连接变隧道，nginx 只转发字节，不再用该超时判定。
+> 「看着配了超时」其实没用。
+
+### 修法
+
+```nginx
+# 必须在 main 上下文（http 块外）。放 http 块内会报：
+#   "worker_shutdown_timeout" directive is not allowed here
+worker_shutdown_timeout 30s;
+```
+
+`3hub update` / `3hub fix-nginx` / 全新安装都会自动补这一行（`ensure_nginx_worker_shutdown_timeout()`），
+幂等、改前备份、`nginx -t` 不过自动回滚。
+
+**为什么 30s**：正常请求毫秒级结束；9MB agent 二进制慢速下载通常也在 30s 内。
+取 30s 能收掉僵尸，又几乎不截断正常传输。代价：reload 瞬间正在传输超过 30s 的大文件会被截断
+（概率极低，agent / 前端都有重连逻辑）。
+
+### 清理已存在的僵尸
+
+`worker_shutdown_timeout` 只对**配置生效后**新产生的旧 worker 有效，已滞留的要清一次。
+
+**推荐：外科式清理**（只杀僵尸，不动 master 和新 worker，站点零中断）：
+
+```bash
+ZOM=$(ps -eo pid=,comm=,args= | awk '$2=="nginx" && /shutting down/ {print $1}')
+[ -n "$ZOM" ] && kill -9 $ZOM
+```
+
+**不推荐**：`systemctl restart nginx` —— 会真中断服务 1–2 秒。只在没有僵尸、只想重置时用。
+
+### 排查要点
+
+| 检查 | 命令 | 判读 |
+|---|---|---|
+| 有几个僵尸 | `ps -eo comm=,args= \| awk '$1=="nginx" && /shutting down/'` | 正常应为 0 |
+| 僵尸持有多少连接 | `ss -tnp \| grep "pid=<僵尸pid>,"` | 长连接是滞留主因 |
+| 超时是否生效 | `nginx -T \| grep worker_shutdown_timeout` | 空 = 未设置 = 无限等待 |
+| 谁触发的 reload | `journalctl -u nginx --since today \| grep -i reload` | 每次 reload 造一个旧 worker |
+
+> 💡 `pgrep -f 'worker process'` 会把**执行该命令的 bash 自身**也匹配进去（命令行里含该字符串），
+> 计数会虚高。用 `ps -eo comm=,args= | awk '$1=="nginx" ...'` 只匹配进程名才准。
+
+---
+
+## 八、变更记录
 
 | 日期 | 内容 |
 |---|---|
 | 2026-11 | 把 `install.sh` 已有的 CF real_ip 逻辑同步进 `3hub` 的受管模板（此前 `3hub update` 会丢）；新增面板登录限流（zone + 两个精确 location）；新增 `3hub cf-realip` 子命令；新增 guard 文件缺失自愈 |
+| 2026-12 | 新增僵尸 worker 兜底：`ensure_nginx_worker_shutdown_timeout()` 自动给 main 上下文补 `worker_shutdown_timeout 30s`（`3hub update` / `fix-nginx` / `install.sh` 三处）；新增第七节运维说明 |
