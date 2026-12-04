@@ -20,6 +20,8 @@ export const adminApi = {
   // 响应 data 是当前页数组，分页元信息在数组的 .pagination（{current_page,last_page,total,per_page}）。
   listUsers: (params, config) => client.get('/admin-api/users', { params, ...config }),
   getUser: (id) => client.get(`/admin-api/users/${id}`),
+  // 设备标识统计（只读，不做封禁）：订阅请求上报过的 HWID 列表。
+  getUserHwids: (id) => client.get(`/admin-api/users/${id}/hwids`),
   createUser: (data) => client.post('/admin-api/users', data),
   updateUser: (id, data) => client.put(`/admin-api/users/${id}`, data),
   deleteUser: (id) => client.delete(`/admin-api/users/${id}`),

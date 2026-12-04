@@ -120,6 +120,8 @@ func (d *UserDomain) Register(r gin.IRouter) {
 	// 否则 "nodes-options" 会被当成用户 id。
 	r.GET("/users/nodes-options", d.userNodeOptions)
 	r.GET("/users/:user", d.userShow)
+	// 设备标识统计（只读，不做封禁）：订阅请求上报的 HWID 列表。
+	r.GET("/users/:user/hwids", d.userHwids)
 	r.PUT("/users/:user", d.userUpdate)
 	// 单用户改绑（#地区功能-26）：{from_node_id, to_node_id}，from 为空 = 只加不减。
 	r.PUT("/users/:user/nodes", d.userNodesUpdate)
