@@ -91,10 +91,13 @@ func reconcileHopOnce(p Paths) {
 	}
 
 	// 无 iptables 环境（Windows 开发机 / 极简容器）跳过，不打扰。
-	backend := detectHopBackend(ctx)
-	if backend.Bin == "" {
+	// 对账同样覆盖双栈（issue #175）：v6 可用时两族各验一遍，只补缺的那一族。
+	// 只返回可用族；v4 不可用时仍可能只有 v6 可用（IPv6-only 节点）。
+	families := detectHopFamilyBackends(ctx)
+	if len(families) == 0 {
 		return
 	}
+	enabled := persistEnabled(ctx)
 
 	for _, spec := range exp.Specs {
 		spec, r, err := spec.normalized()
@@ -106,21 +109,27 @@ func reconcileHopOnce(p Paths) {
 		}
 		chain := hopChainName(spec.InboundID)
 
-		ok, why := false, ""
-		if rules, err := readNatRules(ctx, backend); err == nil {
-			ok, why = verifyHopState(spec, r, rulesOf(rules, chain), rulesOf(rules, "PREROUTING"))
-		} else {
-			why = "读取 nat 表失败: " + err.Error()
-		}
-		// 记录三类检查各自的状态：运行态、落盘、开机恢复，日志里能看出到底缺哪样。
+		// 记录各类检查各自的状态：运行态、落盘、开机恢复，日志里能看出到底缺哪样。
 		reasons := []string{}
-		if !ok {
-			reasons = append(reasons, "运行态: "+why)
+		for _, fb := range families {
+			label := ""
+			if fb.Family == familyV6 {
+				label = "IPv6 "
+			}
+			ok, why := false, ""
+			if rules, err := readNatRules(ctx, fb.Backend); err == nil {
+				ok, why = verifyHopState(spec, r, rulesOf(rules, chain), rulesOf(rules, "PREROUTING"))
+			} else {
+				why = "读取 nat 表失败: " + err.Error()
+			}
+			if !ok {
+				reasons = append(reasons, label+"运行态: "+why)
+			}
+			if !rulesFileContains(fb.Family, chain) {
+				reasons = append(reasons, "落盘: "+rulesFileRel(fb.Family)+" 无 "+chain)
+			}
 		}
-		if !rulesV4Contains(chain) {
-			reasons = append(reasons, "落盘: rules.v4 无 "+chain)
-		}
-		if !persistEnabled(ctx) {
+		if !enabled {
 			reasons = append(reasons, "开机恢复: netfilter-persistent 未启用")
 		}
 		if len(reasons) == 0 {
