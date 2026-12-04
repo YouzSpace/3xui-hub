@@ -70,6 +70,14 @@ export function buildInboundPayload(
   if (isReality.value) {
     payload.dest = form.value.dest
     payload.server_names = splitList(form.value.server_names)
+    // 备用目标（最多 3 条）：全量提交，编辑时清空 = 真的清空；dest 为空的行剔除。
+    payload.target_spares = (form.value.target_spares || [])
+      .map((s) => ({
+        dest: String(s?.dest || '').trim(),
+        server_name: String(s?.server_name || '').trim(),
+      }))
+      .filter((s) => s.dest)
+      .slice(0, 3)
     // issue #57：后端对「与 dest 不同站点」的 serverNames 返回 422，管理员确认后带这个标记重发
     if (forceServerNames) payload.confirm_server_names = true
     payload.short_ids = splitList(form.value.short_ids)

@@ -13,6 +13,9 @@ import (
 )
 
 // buildInboundInput 对齐 fillFromPayload()（含全部业务校验）。
+//
+// REALITY 备用目标的拨测结果（哪些被丢弃、为什么）放在 gin.Context 里，
+// 由 handler 取出来回给前端 —— 见 realitySpareRejectedKey。
 func (d *NodeDomain) buildInboundInput(c *gin.Context, node *NodeRecord, input map[string]any, existing *XrayInboundRecord) (XrayInboundInput, bool) {
 	protocol := nodeStringField(input, "protocol")
 	// 协议行来自能力表（protocol_registry.go）：支持项、组合限制、传输层归一、
@@ -149,7 +152,11 @@ func (d *NodeDomain) buildInboundInput(c *gin.Context, node *NodeRecord, input m
 			publicKey = jsonGetString(prev, "realitySettings", "publicKey")
 		}
 
-		stream.put("realitySettings", d.realitySettings(input, publicKey))
+		settings, rejected := d.realitySettings(input, publicKey, existing)
+		stream.put("realitySettings", settings)
+		if len(rejected) > 0 {
+			c.Set(realitySpareRejectedKey, rejected)
+		}
 		in.RealityPrivateKey = &privateKey
 		in.RealityKeySet = true
 	} else if existing != nil {
