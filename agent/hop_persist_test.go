@@ -149,16 +149,27 @@ type stubHopEnv struct {
 	writes      []string // 写入型 iptables 调用记录
 	prevRun     cmdRunner
 	prevDetect  func(context.Context) hopBackend
+	prevDetect6 func(context.Context) hopBackend
 	prevRead    func() ([]byte, error)
+	prevFile    func(hopFamily) ([]byte, error)
 	prevBin     func(string) bool
+	// ip6tables 开关：默认关闭（这些老用例都是 IPv4-only 节点，行为应与 #175 之前一致）。
+	hasV6     bool
+	natTextV6 string // ip6tables -t nat -S 输出（v6 运行态，与 v4 独立）
+	rulesV6   string // rules.v6 内容（空 = 读取失败）
 
-	natRules     []iptablesRule // 写入型调用在 natText 上的增量模拟
+	natRules     []iptablesRule // v4 运行态（iptables 写入的增量模拟）
+	natRulesV6   []iptablesRule // v6 运行态（ip6tables 写入的增量模拟）
 	persistSaves int            // netfilter-persistent save 调用次数
 }
 
 // applyIptablesWrite 在桩的 nat 规则表上模拟一次写入（-N / -F / -X / -A / -D）。
 // 只覆盖 hop.go 会发出的形态，够对账与 remove 测试用。
-func (f *stubHopEnv) applyIptablesWrite(args []string) {
+func (f *stubHopEnv) applyIptablesWrite(family hopFamily, args []string) {
+	rules := &f.natRules
+	if family == familyV6 {
+		rules = &f.natRulesV6
+	}
 	rest := args
 	if len(rest) >= 2 && rest[0] == "-t" && rest[1] == "nat" {
 		rest = rest[2:]
@@ -169,37 +180,37 @@ func (f *stubHopEnv) applyIptablesWrite(args []string) {
 	op, chain := rest[0], rest[1]
 	switch op {
 	case "-N":
-		f.natRules = append(f.natRules, iptablesRule{Action: "-N", Chain: chain, Raw: "-N " + chain})
+		*rules = append(*rules, iptablesRule{Action: "-N", Chain: chain, Raw: "-N " + chain})
 	case "-F":
-		kept := f.natRules[:0]
-		for _, r := range f.natRules {
+		kept := (*rules)[:0]
+		for _, r := range *rules {
 			if !(r.Action == "-A" && r.Chain == chain) {
 				kept = append(kept, r)
 			}
 		}
-		f.natRules = kept
+		*rules = kept
 	case "-X":
-		kept := f.natRules[:0]
-		for _, r := range f.natRules {
+		kept := (*rules)[:0]
+		for _, r := range *rules {
 			if r.Chain != chain {
 				kept = append(kept, r)
 			}
 		}
-		f.natRules = kept
+		*rules = kept
 	case "-A":
 		rule := iptablesRule{Action: "-A", Chain: chain}
 		if len(rest) > 2 {
 			rule.Args = append([]string{}, rest[2:]...)
 		}
-		f.natRules = append(f.natRules, rule)
+		*rules = append(*rules, rule)
 	case "-D":
 		rule := iptablesRule{Action: "-A", Chain: chain}
 		if len(rest) > 2 {
 			rule.Args = append([]string{}, rest[2:]...)
 		}
-		for i, r := range f.natRules {
+		for i, r := range *rules {
 			if r.Action == rule.Action && r.Chain == rule.Chain && strings.Join(r.Args, " ") == strings.Join(rule.Args, " ") {
-				f.natRules = append(f.natRules[:i], f.natRules[i+1:]...)
+				*rules = append((*rules)[:i], (*rules)[i+1:]...)
 				break
 			}
 		}
@@ -230,11 +241,31 @@ func newStubHopEnv() *stubHopEnv {
 func (f *stubHopEnv) setup() {
 	f.prevRun = runCmd
 	f.prevDetect = iptablesDetect
+	f.prevDetect6 = ip6tablesDetect
 	f.prevRead = rulesV4Read
+	f.prevFile = rulesFileRead
 	f.prevBin = binExists
 
 	iptablesDetect = func(ctx context.Context) hopBackend {
 		return hopBackend{Name: "iptables-nft", Bin: "iptables"}
+	}
+	ip6tablesDetect = func(ctx context.Context) hopBackend {
+		if !f.hasV6 {
+			return hopBackend{}
+		}
+		return hopBackend{Name: "iptables-nft", Bin: "ip6tables"}
+	}
+	rulesFileRead = func(family hopFamily) ([]byte, error) {
+		if family == familyV6 {
+			if f.rulesV6 == "" {
+				return nil, os.ErrNotExist
+			}
+			return []byte(f.rulesV6), nil
+		}
+		if f.rulesV4 == "" {
+			return nil, os.ErrNotExist
+		}
+		return []byte(f.rulesV4), nil
 	}
 	binExists = func(name string) bool { return !(f.noSystemctl && name == "systemctl") }
 	rulesV4Read = func() ([]byte, error) {
@@ -244,19 +275,29 @@ func (f *stubHopEnv) setup() {
 		return []byte(f.rulesV4), nil
 	}
 	f.natRules = parseIptablesS(f.natText)
+	f.natRulesV6 = parseIptablesS(f.natTextV6)
 	runCmd = func(ctx context.Context, name string, env []string, args ...string) (string, error) {
 		switch name {
-		case "iptables":
+		case "iptables", "ip6tables":
+			family := familyV4
+			rules := &f.natRules
+			if name == "ip6tables" {
+				family = familyV6
+				rules = &f.natRulesV6
+			}
 			// 跳过 -w（iptRun 会加），方便按 "-t nat -S" 前缀识别读调用。
 			if len(args) > 0 && args[0] == "-w" {
 				args = args[1:]
 			}
 			if len(args) == 3 && args[0] == "-t" && args[1] == "nat" && args[2] == "-S" {
-				return joinIptablesS(f.natRules), nil
+				return joinIptablesS(*rules), nil
 			}
 			joined := strings.Join(args, " ")
+			if family == familyV6 {
+				joined = "[ip6tables] " + joined
+			}
 			f.writes = append(f.writes, joined)
-			f.applyIptablesWrite(args)
+			f.applyIptablesWrite(family, args)
 			return "", nil
 		case "systemctl":
 			if len(args) >= 1 && args[0] == "is-enabled" {
@@ -275,8 +316,12 @@ func (f *stubHopEnv) setup() {
 			return "", nil
 		case "netfilter-persistent":
 			f.persistSaves++
+			// save 同时写 rules.v4 与 rules.v6（两族运行态各自落盘）。
 			if f.rulesV4 != "" {
-				f.rulesV4 = joinIptablesS(f.natRules) // save 把当前运行态写进 rules.v4
+				f.rulesV4 = joinIptablesS(f.natRules)
+			}
+			if f.rulesV6 != "" {
+				f.rulesV6 = joinIptablesS(f.natRulesV6)
 			}
 			return "", nil // save 成功
 		}
@@ -287,7 +332,9 @@ func (f *stubHopEnv) setup() {
 func (f *stubHopEnv) teardown() {
 	runCmd = f.prevRun
 	iptablesDetect = f.prevDetect
+	ip6tablesDetect = f.prevDetect6
 	rulesV4Read = f.prevRead
+	rulesFileRead = f.prevFile
 	binExists = f.prevBin
 }
 
