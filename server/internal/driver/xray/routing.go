@@ -216,7 +216,8 @@ func renderRouting(d *Data) (phpjson.Object, error) {
 		balancerTags[b.Tag] = true
 	}
 
-	// UDP 兼容护栏：xray 内核的 socks / http 出站未实现 UDP（SOCKS5 UDP ASSOCIATE），
+	// UDP 兼容护栏：http 出站内核硬拒绝 UDP（proxy/http: UDP is not supported by HTTP outbound）；
+	// socks 出站取决于对端服务端是否实现 UDP ASSOCIATE，未探测确认前同样按 TCP-only 处理。
 	// 被路由进这些出站的 UDP 流量会静默黑洞（实测：DNS 全部超时，客户端
 	// 「测延迟正常但没网」）。凡自定义规则会把 UDP 送进 TCP-only 出站时，
 	// 在该规则前注入一条「同匹配条件 + network:udp → direct」的护栏。

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -26,18 +27,19 @@ func (r *commandRunner) runXrayRealityAudit(ctx context.Context, args map[string
 
 	// 查启用的 xray 节点
 	nodeRows, err := r.deps.DB.QueryContext(ctx,
-		`SELECT id, name FROM nodes WHERE enabled = 1 AND driver_type = 'xray' ORDER BY id`)
+		`SELECT id, name, host FROM nodes WHERE enabled = 1 AND driver_type = 'xray' ORDER BY id`)
 	if err != nil {
 		return err
 	}
 	type xrayNode struct {
 		ID   int64
 		Name string
+		Host string
 	}
 	var xrayNodes []xrayNode
 	for nodeRows.Next() {
 		var n xrayNode
-		if err := nodeRows.Scan(&n.ID, &n.Name); err != nil {
+		if err := nodeRows.Scan(&n.ID, &n.Name, &n.Host); err != nil {
 			nodeRows.Close()
 			return err
 		}
@@ -56,6 +58,20 @@ func (r *commandRunner) runXrayRealityAudit(ctx context.Context, args map[string
 	// 查 REALITY 入站
 	alerts := 0
 	for _, node := range xrayNodes {
+		// 本节点所有启用入站的端口：REALITY dest 指向本机端口 = fallback 回环（issue #179）。
+		localPorts := map[int64]string{}
+		if portRows, perr := r.deps.DB.QueryContext(ctx,
+			`SELECT tag, port FROM xray_inbounds WHERE node_id = ? AND enabled = 1`, node.ID); perr == nil {
+			for portRows.Next() {
+				var pTag string
+				var pPort int64
+				if portRows.Scan(&pTag, &pPort) == nil {
+					localPorts[pPort] = pTag
+				}
+			}
+			portRows.Close()
+		}
+
 		ibRows, err := r.deps.DB.QueryContext(ctx,
 			`SELECT id, tag, port, stream_settings FROM xray_inbounds
 			 WHERE node_id = ? AND enabled = 1 ORDER BY sort, id`, node.ID)
@@ -128,6 +144,14 @@ func (r *commandRunner) runXrayRealityAudit(ctx context.Context, args map[string
 		}
 
 		for _, ib := range inbounds {
+			// 先判 dest 自环（伪装目标指向节点自己 → fallback 回环），再比 SAN / 证书。
+			if issue := realitySelfLoopIssue(realityDestOf(ib.StreamSettings), node.Host, localPorts); issue != "" {
+				alerts++
+				msg := fmt.Sprintf("%s（节点 %s，入站 %s，端口 %d）",
+					issue, node.Name, ib.Tag, ib.Port)
+				r.logf("[WARN] %s", msg)
+				r.recordRealityAlert(ctx, msg)
+			}
 			for _, issue := range r.realityIssuesFor(ib, results) {
 				alerts++
 				msg := fmt.Sprintf("%s（节点 %s，入站 %s，端口 %d）",
@@ -346,6 +370,87 @@ func (r *commandRunner) recordRealityAlert(ctx context.Context, message string) 
 }
 
 // ── 辅助工具 ───────────────────────────────────────────────────────
+
+// realityDestOf 从入站 stream_settings 里取 REALITY dest（去空白）。
+func realityDestOf(streamSettings string) string {
+	var stream map[string]any
+	if json.Unmarshal([]byte(streamSettings), &stream) != nil {
+		return ""
+	}
+	realitySettings, _ := stream["realitySettings"].(map[string]any)
+	if realitySettings == nil {
+		return ""
+	}
+	dest, _ := realitySettings["dest"].(string)
+	return strings.TrimSpace(dest)
+}
+
+// xrayDestPortOf 从 "host:port" 取端口；无端口 / 非法返回 0。
+func xrayDestPortOf(dest string) int64 {
+	dest = strings.TrimSpace(dest)
+	if dest == "" {
+		return 0
+	}
+	idx := strings.LastIndex(dest, ":")
+	if idx <= 0 || idx == len(dest)-1 {
+		return 0
+	}
+	port, err := strconv.ParseInt(dest[idx+1:], 10, 64)
+	if err != nil || port <= 0 || port > 65535 {
+		return 0
+	}
+	return port
+}
+
+// isLoopbackHost 判断 host 是否本机回环 / 通配地址（兼容 xrayHostOf 对 IPv6 原样返回的行为）。
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	h = strings.TrimPrefix(h, "[")
+	if idx := strings.Index(h, "]"); idx >= 0 {
+		h = h[:idx]
+	}
+	switch h {
+	case "127.0.0.1", "localhost", "::1", "0.0.0.0", "::":
+		return true
+	}
+	return false
+}
+
+// realitySelfLoopIssue 判定 REALITY 的 dest 是否指向节点自身（fallback 回环，issue #179）。
+//
+// 自环两种形态：
+//  1. dest 的 host 是本机回环 / 通配地址（127.0.0.1 / localhost / ::1 / 0.0.0.0）——必然是自环；
+//  2. dest 的 host 等于节点自己的 host，且端口命中本节点某条启用入站——dest 被转到本机入站。
+//
+// 只按端口判定会误报（外部 dest 的 443 与节点自己的 443 入站是两回事），所以必须 host 同时命中。
+// 返回空串 = 无自环。
+func realitySelfLoopIssue(dest, nodeHost string, localPorts map[int64]string) string {
+	if strings.TrimSpace(dest) == "" {
+		return ""
+	}
+	host := xrayHostOf(dest)
+	if host == "" {
+		return ""
+	}
+	port := xrayDestPortOf(dest)
+
+	if isLoopbackHost(host) {
+		if tag, ok := localPorts[port]; ok && port > 0 {
+			return fmt.Sprintf("dest %s 指向节点自身（本机回环，命中入站 %s:%d）：REALITY 会把自己的入站当伪装目标，形成 fallback 回环，表现为连接数虚高、活跃用户恒 0", dest, tag, port)
+		}
+		return fmt.Sprintf("dest %s 指向本机回环地址：REALITY 伪装目标不能是本机，握手会回环", dest)
+	}
+
+	nh := strings.ToLower(strings.TrimSpace(nodeHost))
+	nh = strings.TrimSuffix(strings.TrimPrefix(nh, "["), "]")
+	if nh != "" && host == nh {
+		if tag, ok := localPorts[port]; ok && port > 0 {
+			return fmt.Sprintf("dest %s 指向节点自身（命中本机入站 %s:%d）：REALITY 会把自己的入站当伪装目标，形成 fallback 回环，表现为连接数虚高、活跃用户恒 0", dest, tag, port)
+		}
+		return fmt.Sprintf("dest %s 的 host 与节点自身相同：REALITY 伪装目标不能指向本节点", dest)
+	}
+	return ""
+}
 
 // xrayHostOf 提取 dest 中的主机名。
 func xrayHostOf(dest string) string {
