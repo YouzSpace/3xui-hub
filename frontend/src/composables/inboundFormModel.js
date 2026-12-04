@@ -47,6 +47,9 @@ export const emptyForm = () => ({
   security: 'reality',
   dest: 'www.cloudflare.com:443',
   server_names: 'www.cloudflare.com',
+  // 备用目标（最多 3 条）：主目标探测不通时按顺序自动切到第一个可用的。
+  // 后端保存时逐条拨测，拨不通的会被丢弃并通过 reality_spares_rejected 回原因。
+  target_spares: [],
   short_ids: '',
   private_key: '',
   public_key: '',
@@ -207,6 +210,10 @@ export const formFromInbound = (ib) => ({
   security: ib.security || 'none',
   dest: ib.dest || 'www.cloudflare.com:443',
   server_names: (ib.server_names || []).join(', '),
+  // 回填备用目标：后端回的是 [{dest, server_name}]，这里保持对象数组给表单编辑
+  target_spares: Array.isArray(ib.target_spares)
+    ? ib.target_spares.map((s) => ({ dest: s.dest || '', server_name: s.server_name || '' }))
+    : [],
   short_ids: (ib.short_ids || []).join(', '),
   private_key: '',
   public_key: ib.public_key || '',

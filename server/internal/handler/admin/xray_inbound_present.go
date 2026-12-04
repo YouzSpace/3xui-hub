@@ -55,6 +55,8 @@ func presentXrayInbound(ib *XrayInboundRecord, userCounts map[string]int64) *jsO
 		"security", jsonDefaultString(stream, "none", "security"),
 		"sniffing", sniffing,
 		"dest", nullableValue(reality, "dest"),
+		// 备用目标：REALITY 掉线时按顺序切到第一个拨测通过的。
+		"target_spares", realitySparesPresent(jsonGet(reality, "targetSpares")),
 		"server_names", arrayValues(jsonGet(reality, "serverNames")),
 		"short_ids", arrayValues(jsonGet(reality, "shortIds")),
 		"public_key", nullableValue(reality, "publicKey"),
@@ -335,6 +337,26 @@ func wireGuardPeersText(settings any) string {
 		lines = append(lines, line)
 	}
 	return strings.Join(lines, "\n")
+}
+
+// realitySparesPresent 把落库的 targetSpares 转成表单回填用的数组（恒为数组，不输出 null）。
+func realitySparesPresent(raw any) jsArr {
+	arr, ok := raw.(jsArr)
+	if !ok {
+		return jsArr{}
+	}
+	out := make(jsArr, 0, len(arr))
+	for _, item := range arr {
+		dest := jsonDefaultString(item, "", "dest")
+		if dest == "" {
+			continue
+		}
+		out = append(out, jo(
+			"dest", dest,
+			"server_name", jsonDefaultString(item, "", "serverName"),
+		))
+	}
+	return out
 }
 
 // stringsToJSArr 把 []string 转成 jsArr。
