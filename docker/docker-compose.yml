@@ -19,6 +19,9 @@ services:
     volumes:
       # 数据持久化
       - mysql_data:/var/lib/mysql
+      # APP_KEY 持久化：容器重建（更新镜像 / down + up）时若重新生成 APP_KEY，
+      # 库里加密过的节点密码、CF token 就解不开了。放在独立 volume 里跟着容器走。
+      - app_key:/var/lib/controlhub
     # 配置来源：容器启动时自己生成 /var/www/html/.env（见 docker/entrypoint.sh）。
     # 要固定 APP_KEY / 改 APP_URL，在 docker/ 目录放一个 .env（compose 自动读取做变量替换），
     # 或在 shell 里 export。**APP_KEY 必须固定**：换一个值，库里加密过的节点密码就解不开了。
@@ -39,4 +42,6 @@ services:
 
 volumes:
   mysql_data:
+    driver: local
+  app_key:
     driver: local

@@ -663,7 +663,9 @@ ensure_db_account() {
     db_user=$(grep -E '^DB_USERNAME=' .env 2>/dev/null | head -1 | cut -d= -f2-)
     db_pass=$(grep -E '^DB_PASSWORD=' .env 2>/dev/null | head -1 | cut -d= -f2-)
 
-    if [ -n "${db_user}" ] && [ "${db_user}" != "root" ]; then
+    # 密码必须非空：MariaDB 不接受空密码，IDENTIFIED BY '' 会把 authentication_string
+    # 落成字面量 invalid，账号既不能密码登录也不能 socket 登录。
+    if [ -n "${db_user}" ] && [ "${db_user}" != "root" ] && [ -n "${db_pass}" ]; then
         if mysql -u root -e "CREATE USER IF NOT EXISTS '${db_user}'@'127.0.0.1' IDENTIFIED BY '${db_pass}'; GRANT ALL PRIVILEGES ON controlhub.* TO '${db_user}'@'127.0.0.1'; FLUSH PRIVILEGES;" 2>>"$LOG_FILE"; then
             info "数据库专用账号 ${db_user} 已就绪（沿用 .env 中的密码）"
         else
@@ -1232,10 +1234,12 @@ ensure_backup_dir() {
     # 等于整机钥匙串：目录必须 700，否则同机任意用户都能读走全部凭据。
     chmod 700 "$BACKUP_DIR" 2>/dev/null || true
 
-    if chown "$NGINX_USER":"$NGINX_USER" "$BACKUP_DIR" 2>/dev/null; then
-        info "备份目录就绪（${BACKUP_DIR} → ${NGINX_USER}，权限 700）"
+    # 属主必须是 root：面板以 root 运行，备份由它写；给 www-data 等于把整库 dump
+    # 和证书私钥交给 nginx 的运行身份（最容易被拿下的那个），700 就白设了。
+    if chown root:root "$BACKUP_DIR" 2>/dev/null; then
+        info "备份目录就绪（${BACKUP_DIR} → root:root，权限 700）"
     else
-        warn "备份目录属主未修正（如非 root 可忽略；root 下请手工 chown ${NGINX_USER}:${NGINX_USER} ${BACKUP_DIR}）"
+        warn "备份目录属主未修正（root 下请手工 chown root:root ${BACKUP_DIR}）"
     fi
     return 0
 }

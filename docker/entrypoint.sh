@@ -35,7 +35,17 @@ mysql -u root -e "CREATE DATABASE IF NOT EXISTS controlhub CHARACTER SET utf8mb4
 ENV_FILE="/var/www/html/.env"
 if [ ! -f "$ENV_FILE" ]; then
     echo "[4/5] 生成 .env..."
-    APP_KEY_GEN="base64:$(openssl rand -base64 32)"
+    # APP_KEY 必须跨容器重建保持不变：一旦换值，库里加密过的节点密码 / CF token 全部解不开。
+    # 存在 app_key volume 里（/var/lib/controlhub 由 compose 挂载），与容器生命周期解耦。
+    KEY_STORE="/var/lib/controlhub/app_key"
+    if [ -f "$KEY_STORE" ]; then
+        APP_KEY_GEN="$(cat "$KEY_STORE")"
+    else
+        APP_KEY_GEN="base64:$(openssl rand -base64 32)"
+        mkdir -p "$(dirname "$KEY_STORE")"
+        printf '%s' "$APP_KEY_GEN" > "$KEY_STORE"
+        chmod 600 "$KEY_STORE"
+    fi
     cat > "$ENV_FILE" << EOF
 APP_NAME=ControlHub
 APP_ENV=production
