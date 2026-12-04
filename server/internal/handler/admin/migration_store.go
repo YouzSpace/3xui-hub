@@ -264,6 +264,69 @@ func (d *MigrationDomain) undoBatch(ctx context.Context, batchID string) (migrat
 	return res, nil
 }
 
+// clearForwardSourceBindings 在正向迁移成功后清源节点绑定（与 undoBatch 的反向逻辑对称）。
+//
+// undoBatch 是「删 (user, to) + 补回 (user, from)」；正向就是「删掉 (user, from)」——
+// 源绑定不清会和目标绑定并存：用户被算两次容量，删源节点时还会撞上「还有 N 个用户绑定」
+// 的假护栏（issue #167 的成因之一）。
+//
+// 选批口径与 stampBatch 一致但更窄：直接按本任务的 batch_id 圈记录（stampJobBatch 里
+// 先打标再调用），只碰本任务写下的迁移行；引擎不写 batch_id，所以必须靠 stampBatch 先补上。
+// 纯 UPDATE 迁移（moveUser）的 from_node_id 仍指向源节点，这里按它清源。
+//
+// 幂等：引擎若已经把行 UPDATE 到目标节点，(user, from) 本就不存在，DELETE 0 行无害 ——
+// 两条实现都收敛到「源节点上没有这条绑定」。
+func (d *MigrationDomain) clearForwardSourceBindings(ctx context.Context, batchID string, from int64) (int64, error) {
+	rows, err := d.db.QueryContext(ctx,
+		"SELECT user_id FROM user_node_migrations WHERE batch_id = ? AND from_node_id = ?",
+		batchID, from)
+	if err != nil {
+		return 0, fmt.Errorf("查询本批迁移用户失败: %w", err)
+	}
+	userIDs := make([]int64, 0, 128)
+	for rows.Next() {
+		var uid int64
+		if err := rows.Scan(&uid); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("读取本批迁移用户失败: %w", err)
+		}
+		userIDs = append(userIDs, uid)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, fmt.Errorf("遍历本批迁移用户失败: %w", err)
+	}
+	rows.Close()
+
+	if len(userIDs) == 0 {
+		return 0, nil
+	}
+
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("开启清源绑定事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var cleared int64
+	for _, uid := range userIDs {
+		res, err := tx.ExecContext(ctx,
+			"DELETE FROM user_nodes WHERE user_id = ? AND node_id = ?", uid, from)
+		if err != nil {
+			return 0, fmt.Errorf("清理 user=%d 在源节点 %d 的绑定失败: %w", uid, from, err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return 0, fmt.Errorf("读取清理条数失败: %w", err)
+		}
+		cleared += n
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("提交清源绑定事务失败: %w", err)
+	}
+	return cleared, nil
+}
+
 // batchAge 用 MySQL 自己算批次最早一条记录的时刻与「多少小时前」。
 // 全为 NULL 时 oldest 为空串、hours 为 0。
 func (d *MigrationDomain) batchAge(ctx context.Context, batchID string) (oldest string, hours int64, err error) {

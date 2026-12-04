@@ -193,6 +193,15 @@ type alertSource interface {
 	Alerts(ctx context.Context) ([]metrics.Alert, error)
 }
 
+// nodeRegionUnbinder 是 store 上的可选能力：「设置归属」与「移出地区时解绑」在同一事务里完成。
+//
+// 故意不进 RegionStore 接口：只加方法不改 NodeSetRegion 签名（其它调用方还在用），
+// 而只在真库实现里有意义。fake store 不实现它时 handler 退回 NodeSetRegion，
+// 绑定不动、响应里 unbound 记 0 —— 「能力缺失」不该让接口 500。
+type nodeRegionUnbinder interface {
+	NodeSetRegionAndUnbind(ctx context.Context, nodeID uint64, regionID *uint64) (int64, error)
+}
+
 // alertsOf 取当前告警；store 没这能力时返回空（不是错误）。
 func (d *RegionDomain) alertsOf(c *gin.Context) ([]metrics.Alert, error) {
 	src, ok := d.store.(alertSource)
@@ -461,7 +470,21 @@ func (d *RegionDomain) nodeRegion(c *gin.Context) {
 		}
 	}
 
-	if err := d.store.NodeSetRegion(ctxOf(c), nodeID, regionID); err != nil {
+	// 移出地区（regionID=nil）时同一事务清掉该节点的旧绑定：裸机全量下发时这些绑定
+	// 没有任何可见性语义，留着只会在删节点时变成假护栏（issue #167）。
+	// store 不实现可选能力（如测试用 fake）时退回原来的 NodeSetRegion，解绑数记 0。
+	var unbound int64
+	if u, ok := d.store.(nodeRegionUnbinder); ok {
+		n, err := u.NodeSetRegionAndUnbind(ctxOf(c), nodeID, regionID)
+		if err != nil {
+			if d.noRowsToNotFound(c, err) {
+				return
+			}
+			d.failServer(c, "设置节点地区", err)
+			return
+		}
+		unbound = n
+	} else if err := d.store.NodeSetRegion(ctxOf(c), nodeID, regionID); err != nil {
 		if d.noRowsToNotFound(c, err) {
 			return
 		}
@@ -472,7 +495,7 @@ func (d *RegionDomain) nodeRegion(c *gin.Context) {
 	if regionID != nil {
 		out = *regionID
 	}
-	d.success(c, jo("id", nodeID, "region_id", out), "保存成功")
+	d.success(c, jo("id", nodeID, "region_id", out, "unbound", unbound), "保存成功")
 }
 
 // nodeCapacity 对齐 PUT /admin-api/nodes/:node/capacity：{capacity}，null = 不限。
