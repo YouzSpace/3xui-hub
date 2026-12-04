@@ -109,7 +109,7 @@ func (s *nodeSQLStore) SiteConfigSet(ctx context.Context, key string, value *str
 
 const nodeColumns = `id, name, host, port, scheme, web_base_path, username, password, api_key,
 	enabled, verify_ssl, status, latency, cpu, mem, traffic_multiplier, driver_type, driver_version,
-	driver_config, last_check_at, created_at, updated_at, region_id, capacity`
+	driver_config, last_check_at, created_at, updated_at, region_id, capacity, dispatch_mode`
 
 func (s *nodeSQLStore) scanNode(row interface{ Scan(...any) error }) (*NodeRecord, error) {
 	var n NodeRecord
@@ -118,12 +118,15 @@ func (s *nodeSQLStore) scanNode(row interface{ Scan(...any) error }) (*NodeRecor
 	var enabled, verifySSL int
 	var lastCheck, createdAt, updatedAt sql.NullTime
 	var regionID, capacity sql.NullInt64
+	var dispatchMode sql.NullString
 	if err := row.Scan(&n.ID, &n.Name, &n.Host, &n.Port, &n.Scheme, &n.WebBasePath, &n.Username,
 		&rawPassword, &rawAPIKey, &enabled, &verifySSL, &n.Status, &n.Latency, &cpu, &mem,
 		&multiplier, &n.DriverType, &driverVersion, &driverConfig, &lastCheck, &createdAt, &updatedAt,
-		&regionID, &capacity); err != nil {
+		&regionID, &capacity, &dispatchMode); err != nil {
 		return nil, err
 	}
+	// 旧 nodes.dispatch_mode 只作只读兼容（显式 full 仍按全量下发，见 internal/groupdispatch）。
+	n.DispatchMode = dispatchMode.String
 	_ = password
 	_ = apiKey
 	n.PasswordEnc = nullStrPtr(rawPassword)
@@ -463,11 +466,52 @@ func (s *nodeSQLStore) UpdateNode(ctx context.Context, id uint64, in NodeUpdateI
 	return s.NodeByID(ctx, id)
 }
 
+// nodeDispatchRow 是删除护栏要看的节点下发口径（region_id 与旧 dispatch_mode）。
+type nodeDispatchRow struct {
+	regionID     *uint64
+	dispatchMode string
+}
+
+// downloadAllUsers 判断该节点的绑定是否「没有可见性语义」。
+//
+// 组级下发模型下，绑定只在「默认组内跟随」时参与可见性判断：
+//   - 裸机（region_id IS NULL）：全量下发，绑定不参与任何过滤；
+//   - 旧 dispatch_mode='full'：全量下发（兼容标记，见 internal/groupdispatch）。
+//
+// 这两种节点上的 user_nodes 是历史残留（如 #167 节点 37 的 5 条孤儿绑定），
+// 删节点时不该再拿它们拦人。
+func (r nodeDispatchRow) downloadAllUsers() bool {
+	return r.regionID == nil || r.dispatchMode == "full"
+}
+
+// nodeDispatchFor 在事务内读节点的 region_id 与 dispatch_mode。
+//
+// FOR UPDATE 锁住节点行：与「移出地区自动解绑」的 UPDATE nodes 串行化，
+// 防止「读到旧 region_id 判定放行、实际归属刚被别人改掉」的窗口。
+// 节点不存在返回 sql.ErrNoRows（与 loadNode 的口径一致）。
+func nodeDispatchFor(ctx context.Context, tx *sql.Tx, nodeID uint64) (nodeDispatchRow, error) {
+	var (
+		row    nodeDispatchRow
+		region sql.NullInt64
+	)
+	if err := tx.QueryRowContext(ctx,
+		"SELECT region_id, dispatch_mode FROM nodes WHERE id = ? FOR UPDATE", nodeID).Scan(&region, &row.dispatchMode); err != nil {
+		return row, err
+	}
+	if region.Valid {
+		v := uint64(region.Int64)
+		row.regionID = &v
+	}
+	return row, nil
+}
+
 // DeleteNode 删除节点行，替代过去一句 `DELETE FROM nodes` 裸删。
 //
 // 为什么要有护栏：user_nodes 没有外键（见 cmd/server/schema.go），直接删节点会把
 // 绑在上面的用户变成「悬空」—— 订阅里拉不到任何节点，而面板看不出原因。
-//   - Force=false：先数绑定用户，有就返回 *NodeBoundUsersError（HTTP 层回 422）；
+//   - 裸机 / 旧 full 节点：这些绑定没有可见性语义（全量下发不看 user_nodes），
+//     自动清理后继续删除，审计里写明自动解绑条数（issue #167）；
+//   - 地区内节点（Force=false）：先数绑定用户，有就返回 *NodeBoundUsersError（HTTP 层回 422）；
 //   - Force=true：同一事务里解绑、清关联表、删节点行，并写一条审计。
 //
 // 关联表显式清理而不是只靠 ON DELETE CASCADE：老库（Laravel 时期一路 migrate 上来的）
@@ -479,6 +523,13 @@ func (s *nodeSQLStore) DeleteNode(ctx context.Context, in NodeDeleteInput) error
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// 先读节点的下发口径：裸机 / full 节点的绑定是孤儿数据，不构成删除障碍。
+	dispatch, err := nodeDispatchFor(ctx, tx, in.ID)
+	if err != nil {
+		return err
+	}
+	autoUnbind := dispatch.downloadAllUsers()
+
 	// 行锁内数绑定：SELECT ... FOR UPDATE 会在 user_nodes 的 idx_node 上取间隙锁，
 	// 挡住「查完是 0、删之前又有人绑进来」的并发窗口。
 	var bound int64
@@ -486,7 +537,7 @@ func (s *nodeSQLStore) DeleteNode(ctx context.Context, in NodeDeleteInput) error
 		"SELECT COUNT(*) FROM user_nodes WHERE node_id = ? FOR UPDATE", in.ID).Scan(&bound); err != nil {
 		return err
 	}
-	if bound > 0 && !in.Force {
+	if bound > 0 && !in.Force && !autoUnbind {
 		return &NodeBoundUsersError{NodeID: in.ID, Count: bound}
 	}
 
@@ -496,15 +547,23 @@ func (s *nodeSQLStore) DeleteNode(ctx context.Context, in NodeDeleteInput) error
 			return fmt.Errorf("清理 %s 失败: %w", table, err)
 		}
 	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM user_nodes WHERE node_id = ?", in.ID); err != nil {
+	res, err := tx.ExecContext(ctx, "DELETE FROM user_nodes WHERE node_id = ?", in.ID)
+	if err != nil {
 		return fmt.Errorf("解绑用户失败: %w", err)
+	}
+	unbound, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("读取解绑条数失败: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM nodes WHERE id = ?", in.ID); err != nil {
 		return err
 	}
 
 	// 审计与删除同事务：不允许「节点没了但没留痕」，也不允许「留了痕其实没删」。
-	if in.Force {
+	//   - Force：保留原有「强制删除」文案（前端/运维按这个查）；
+	//   - 裸机/full 节点自动清理：单独一行审计，写明自动解绑了多少条孤儿绑定。
+	switch {
+	case in.Force:
 		action := fmt.Sprintf("强制删除节点（含 %d 个用户绑定）", bound)
 		var actor any
 		if strings.TrimSpace(in.Actor) != "" {
@@ -516,6 +575,20 @@ func (s *nodeSQLStore) DeleteNode(ctx context.Context, in NodeDeleteInput) error
 			actor, action, fmt.Sprintf("/admin-api/nodes/%d", in.ID),
 			fmt.Sprintf("解绑 %d 个用户并清理入站/出站/路由规则/入站挂载", bound), s.now().UTC()); err != nil {
 			return fmt.Errorf("写强制删除审计失败: %w", err)
+		}
+	case unbound > 0:
+		var actor any
+		if strings.TrimSpace(in.Actor) != "" {
+			actor = strings.TrimSpace(in.Actor)
+		}
+		action := fmt.Sprintf("删除裸机节点（自动解绑 %d 个孤儿绑定）", unbound)
+		if _, err := tx.ExecContext(ctx,
+			"INSERT INTO operation_logs (type, actor_name, action, method, path, status, error, created_at) "+
+				"VALUES ('admin', ?, ?, 'DELETE', ?, 200, ?, ?)",
+			actor, action, fmt.Sprintf("/admin-api/nodes/%d", in.ID),
+			fmt.Sprintf("节点未归组（全量下发），绑定无可见性语义，已自动清理 %d 条并删除节点", unbound),
+			s.now().UTC()); err != nil {
+			return fmt.Errorf("写自动解绑审计失败: %w", err)
 		}
 	}
 
