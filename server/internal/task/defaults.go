@@ -130,6 +130,9 @@ const (
 	NameGeodataUpdate        = "geodata-update"
 	NameUsersReconcileEnable = "users-reconcile-enable"
 	NameRealityAudit         = "reality-audit"
+	// NameRealityFailover 是 REALITY 死目标自动切备用（Go 侧新增，PHP 没有）：
+	// 每 10 分钟探测启用 REALITY 入站的主目标，连续失败达阈值后切到第一个可用备用。
+	NameRealityFailover = "reality-failover"
 	// NameXrayCertificateSync 是「本机证书目录 → TLS 证书库」的同步（Go 侧新增，PHP 没有）。
 	NameXrayCertificateSync = "xray-certificates-sync"
 	// NameXrayCertificateRenew 是远程证书自动续签（Go 侧新增，PHP 没有）：
@@ -162,6 +165,8 @@ const (
 	// 这些既有每日任务之后，避开备份与全量巡检的 I/O 高峰。
 	SpecDaily0520     = "20 5 * * *"
 	SpecWeeklyMon0445 = "45 4 * * 1"
+	// SpecEveryTenMinutes 是 REALITY 目标探测的档位（每 10 分钟一轮）。
+	SpecEveryTenMinutes = "*/10 * * * *"
 )
 
 // DefaultJobs 复刻 console.php 的全部 Schedule 条目。
@@ -354,6 +359,14 @@ func DefaultJobs(d Deps) []Job {
 	jobs = append(jobs, Job{
 		Name: NameRealityAudit, Spec: SpecDaily0410, WithoutOverlap: true,
 		Run: func(ctx context.Context) error { return commands.Run(ctx, "xray:reality-audit", nil) },
+	})
+
+	// REALITY 死目标自动切备用：每 10 分钟探测一轮主目标（issue #174-A）。
+	// 连续失败达阈值后从 targetSpares 里挑第一个拨测通过的切换；主目标恢复后
+	// 是否自动切回由 site_configs 开关控制（默认关，带 30 分钟冷却）。
+	jobs = append(jobs, Job{
+		Name: NameRealityFailover, Spec: SpecEveryTenMinutes, WithoutOverlap: true,
+		Run: func(ctx context.Context) error { return commands.Run(ctx, "xray:reality-failover", nil) },
 	})
 
 	// 本机证书目录同步：每 6 小时，与面板机 crontab 里的 acme.sh --cron 同频。

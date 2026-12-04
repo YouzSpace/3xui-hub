@@ -12,6 +12,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"controlhub-server/internal/tgbot"
@@ -107,6 +108,15 @@ type CommandDeps struct {
 	// enable 开合 / 内容对不上删除重建 / 未知不动；只处理我们自己建的 ch_user_{id}。
 	// 为 nil 时该命令记日志并跳过（不影响其它调度）。
 	ReconcileNodes func(ctx context.Context, dry bool, maxWritesPerNode int) (ReconcileSummary, error)
+
+	// ProbeRealityTarget 是 REALITY 目标探测（xray:reality-failover 用）：
+	// 返回 nil 表示目标可用（当前实现是 TCP + TLS 握手）。为 nil 时用默认探测；
+	// 单测注入桩，避免真连外网。
+	ProbeRealityTarget func(dest string) error
+
+	// RealityFailoverState 是 REALITY 切换的跨轮次内存状态（失败计数 / 冷却）。
+	// 为 nil 时命令运行器自建；需要跨运行器共享（如测试多轮调用）时注入。
+	RealityFailoverState *realityFailoverStore
 }
 
 // ReconcileSummary 是对账命令需要的最小统计（刻意不引用 collector 的类型，避免包耦合）。
@@ -153,6 +163,10 @@ type commandRunner struct {
 	deps CommandDeps
 	logf func(format string, args ...any)
 	now  func() time.Time
+
+	// REALITY 切换的内存状态（惰性构造，见 commands_reality_failover.go）。
+	realityStateOnce sync.Once
+	realityState     *realityFailoverStore
 }
 
 // NewCommandRunner 构造真实命令运行器。
@@ -197,6 +211,8 @@ func (r *commandRunner) Run(ctx context.Context, command string, args map[string
 		return r.runUsersReconcileEnable(ctx, args)
 	case "xray:reality-audit":
 		return r.runXrayRealityAudit(ctx, args)
+	case "xray:reality-failover":
+		return r.runXrayRealityFailover(ctx, args)
 	default:
 		return fmt.Errorf("未知命令: %s", command)
 	}
