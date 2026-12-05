@@ -301,6 +301,20 @@ func (d *NodeDomain) buildInboundInput(c *gin.Context, node *NodeRecord, input m
 		in.ClientHost = &ch
 	}
 
+	// 对外端口（入口网关 / CDN 前置端口）：
+	//   - 不带字段 = 保持原值（老客户端 / 未改造的表单不受影响）；
+	//   - null / 0 = 清空 → 下发入站自己的 port（与升级前行为一致）；
+	//   - 1..65535 = 订阅链接下发这个端口，节点侧仍监听真实 port。
+	if raw, present := input["client_port"]; present {
+		in.ClientPortSet = true
+		if raw != nil {
+			if port := inputInt(raw); port > 0 {
+				v := port
+				in.ClientPort = &v
+			}
+		}
+	}
+
 	// 入站归属地区（#入站级分组）：
 	//   - 不带字段 = 保持原值（老客户端 / 未改造的表单不受影响）；
 	//   - null   = 清空 → 跟随节点地区；

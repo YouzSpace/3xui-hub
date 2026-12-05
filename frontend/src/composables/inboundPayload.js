@@ -52,6 +52,10 @@ export function buildInboundPayload(
     port: Number(form.value.port),
     listen: form.value.listen,
     client_host: String(form.value.client_host || '').trim(),
+    // 对外端口（入口网关 / CDN 前置端口）：全量提交，留空 = null = 沿用入站 port。
+    // 必须是 null 而不是 0：后端把 0 也当「清空」，但显式 null 语义更明确，
+    // 且「编辑时清空」能真的落空（不被旧值残留）。
+    client_port: form.value.client_port ? Number(form.value.client_port) : null,
     // 入站归属地区（#入站级分组）：null = 跟随节点（清空）；数字 = 归属该地区。
     // 全量提交（始终带字段），避免「编辑时清空」退化成「保持原值」。
     region_id: form.value.region_id ? Number(form.value.region_id) : null,

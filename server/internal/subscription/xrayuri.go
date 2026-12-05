@@ -66,6 +66,20 @@ func inboundLabel(node Node, inbound XrayInbound) string {
 	return node.Name + "-" + inbound.Tag
 }
 
+// subscriptionPort 选出该入站链接该用哪个端口。
+//
+// client_port（对外端口，入口网关映射端口 / CDN 前置端口）非 0 时用它；
+// 否则用入站自己的 port —— NULL / 0 = 升级前行为，逐字节不变。
+//
+// 为什么单独抽一个函数：链接的端口出现在 5 个协议分支里（vless / vmess / trojan /
+// hysteria / ss），任何一处漏改都会产出「地址是入口机、端口是落地机」的死链接。
+func subscriptionPort(inbound XrayInbound) int64 {
+	if inbound.ClientPort > 0 && inbound.ClientPort <= 65535 {
+		return inbound.ClientPort
+	}
+	return inbound.Port
+}
+
 // flowApplies 对应 flowApplies()：flow（xtls-rprx-vision）仅适用于 vless + tcp + reality/tls。
 func flowApplies(inbound XrayInbound) bool {
 	if inbound.Protocol != "vless" {
@@ -221,7 +235,7 @@ func xrayVlessURI(node Node, inbound XrayInbound, user *User, host string) strin
 		query += "&flow=" + xrayFlow
 	}
 
-	return "vless://" + user.UUID + "@" + xrayURIHostPort(host, inbound.Port) +
+	return "vless://" + user.UUID + "@" + xrayURIHostPort(host, subscriptionPort(inbound)) +
 		"?" + query + "#" + rawurlencode(inboundLabel(node, inbound))
 }
 
@@ -332,7 +346,7 @@ func xrayVmessURI(node Node, inbound XrayInbound, user *User, host string) strin
 		"v", "2",
 		"ps", inboundLabel(node, inbound),
 		"add", host,
-		"port", itoa(inbound.Port),
+		"port", itoa(subscriptionPort(inbound)),
 		"id", user.UUID,
 		"aid", "0",
 		"scy", "auto",
@@ -375,7 +389,7 @@ func xrayTrojanURI(node Node, inbound XrayInbound, user *User, host string) stri
 	// 只写 type 会让客户端按默认 path、空 serviceName 建流，服务端配了就必然握手失败。
 	query += xrayTransportQuery(network, stream)
 
-	return "trojan://" + user.UUID + "@" + xrayURIHostPort(host, inbound.Port) +
+	return "trojan://" + user.UUID + "@" + xrayURIHostPort(host, subscriptionPort(inbound)) +
 		"?" + query + "#" + rawurlencode(inboundLabel(node, inbound))
 }
 
@@ -406,7 +420,7 @@ func xrayHysteriaURI(node Node, inbound XrayInbound, user *User, host string) st
 		query += "&obfs=salamander&obfs-password=" + rawurlencode(password)
 	}
 
-	return "hysteria2://" + user.UUID + "@" + xrayURIHostPort(host, inbound.Port) +
+	return "hysteria2://" + user.UUID + "@" + xrayURIHostPort(host, subscriptionPort(inbound)) +
 		"/?" + query + "#" + rawurlencode(inboundLabel(node, inbound))
 }
 
@@ -436,10 +450,10 @@ func xraySSURI(node Node, inbound XrayInbound, user *User, host string) string {
 		clientPSK = ss2022.ClientKey(method, user.UUID)
 	}
 	if clientPSK == "" || password == "" {
-		return "ss://" + ss2022.UserInfo(method, password, "") + "@" + xrayURIHostPort(host, inbound.Port) +
+		return "ss://" + ss2022.UserInfo(method, password, "") + "@" + xrayURIHostPort(host, subscriptionPort(inbound)) +
 			"#" + rawurlencode(inboundLabel(node, inbound))
 	}
-	return "ss://" + ss2022.UserInfo(method, password, clientPSK) + "@" + xrayURIHostPort(host, inbound.Port) +
+	return "ss://" + ss2022.UserInfo(method, password, clientPSK) + "@" + xrayURIHostPort(host, subscriptionPort(inbound)) +
 		"#" + rawurlencode(inboundLabel(node, inbound))
 }
 
