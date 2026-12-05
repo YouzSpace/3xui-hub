@@ -11,7 +11,7 @@ func TestValidDomain(t *testing.T) {
 		domain string
 		want   bool
 	}{
-		{"qdian.sbs", true},
+		{"example.com", true},
 		{"a.io", true},
 		{"sub.example.co.uk", true},
 		{"my-host.example.com", true},
@@ -90,22 +90,22 @@ func TestDetectBTByNginxMarker(t *testing.T) {
 
 func TestCertFilesStandard(t *testing.T) {
 	env := Environment{Kind: KindStandard, CertDir: "/etc/nginx/ssl"}
-	full, key := env.CertFiles("qdian.sbs")
-	if full != "/etc/nginx/ssl/qdian.sbs.pem" {
+	full, key := env.CertFiles("example.com")
+	if full != "/etc/nginx/ssl/example.com.pem" {
 		t.Errorf("fullchain = %q", full)
 	}
-	if key != "/etc/nginx/ssl/qdian.sbs.key" {
+	if key != "/etc/nginx/ssl/example.com.key" {
 		t.Errorf("key = %q", key)
 	}
 }
 
 func TestCertFilesBT(t *testing.T) {
 	env := Environment{Kind: KindBT, CertDir: "/www/server/panel/vhost/cert"}
-	full, key := env.CertFiles("qdian.sbs")
-	if full != "/www/server/panel/vhost/cert/qdian.sbs/fullchain.pem" {
+	full, key := env.CertFiles("example.com")
+	if full != "/www/server/panel/vhost/cert/example.com/fullchain.pem" {
 		t.Errorf("fullchain = %q", full)
 	}
-	if key != "/www/server/panel/vhost/cert/qdian.sbs/privkey.pem" {
+	if key != "/www/server/panel/vhost/cert/example.com/privkey.pem" {
 		t.Errorf("key = %q", key)
 	}
 }

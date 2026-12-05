@@ -23,7 +23,7 @@ func TestApplyWritesTarget(t *testing.T) {
 	r := testRenderer(t)
 	target := r.Config.OwnConfPath()
 
-	res, err := r.Apply([]string{"qdian.sbs"}, fixedTime, func(string) error { return nil })
+	res, err := r.Apply([]string{"example.com"}, fixedTime, func(string) error { return nil })
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
@@ -34,7 +34,7 @@ func TestApplyWritesTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("目标应已写入: %v", err)
 	}
-	want, _ := r.RenderNginx([]string{"qdian.sbs"}, fixedTime)
+	want, _ := r.RenderNginx([]string{"example.com"}, fixedTime)
 	if string(got) != string(want) {
 		t.Errorf("落盘内容与渲染不一致")
 	}
@@ -51,7 +51,7 @@ func TestApplyKeepsTargetWhenTestFails(t *testing.T) {
 	}
 
 	boom := errors.New("nginx: configuration file test failed")
-	_, err := r.Apply([]string{"qdian.sbs"}, fixedTime, func(string) error { return boom })
+	_, err := r.Apply([]string{"example.com"}, fixedTime, func(string) error { return boom })
 	if err == nil {
 		t.Fatal("test 失败时 Apply 应返回错误")
 	}
@@ -72,18 +72,18 @@ func TestApplyKeepsTargetWhenTestFails(t *testing.T) {
 func TestApplyReportsSkipped(t *testing.T) {
 	r := testRenderer(t)
 	other := filepath.Join(r.Config.Env.ConfDir, "other.conf")
-	if err := os.WriteFile(other, []byte("server { server_name qdian.sbs; }\n"), 0o644); err != nil {
+	if err := os.WriteFile(other, []byte("server { server_name example.com; }\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	res, err := r.Apply([]string{"qdian.sbs", "free.example"}, fixedTime, func(string) error { return nil })
+	res, err := r.Apply([]string{"example.com", "free.example"}, fixedTime, func(string) error { return nil })
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
-	if len(res.Skipped) != 1 || res.Skipped[0] != "qdian.sbs" {
-		t.Errorf("Skipped = %v, want [qdian.sbs]", res.Skipped)
+	if len(res.Skipped) != 1 || res.Skipped[0] != "example.com" {
+		t.Errorf("Skipped = %v, want [example.com]", res.Skipped)
 	}
 	got, _ := os.ReadFile(res.Path)
-	if strings.Contains(string(got), "server_name qdian.sbs;") {
+	if strings.Contains(string(got), "server_name example.com;") {
 		t.Errorf("被占用域名不应写入")
 	}
 	if !strings.Contains(string(got), "server_name free.example;") {

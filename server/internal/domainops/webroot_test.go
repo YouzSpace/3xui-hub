@@ -13,7 +13,7 @@ func TestWebRootPresentWritesFile(t *testing.T) {
 	const token = "abcDEF123-_token"
 	const keyAuth = "keyAuth.value-xyz"
 
-	if err := p.Present("qdian.sbs", token, keyAuth); err != nil {
+	if err := p.Present("example.com", token, keyAuth); err != nil {
 		t.Fatalf("Present: %v", err)
 	}
 	file := filepath.Join(root, ".well-known", "acme-challenge", token)
@@ -40,10 +40,10 @@ func TestWebRootCleanUpRemovesFile(t *testing.T) {
 	root := t.TempDir()
 	p := NewWebRootProvider(root)
 	const token = "t0ken"
-	if err := p.Present("qdian.sbs", token, "auth"); err != nil {
+	if err := p.Present("example.com", token, "auth"); err != nil {
 		t.Fatalf("Present: %v", err)
 	}
-	if err := p.CleanUp("qdian.sbs", token, "auth"); err != nil {
+	if err := p.CleanUp("example.com", token, "auth"); err != nil {
 		t.Fatalf("CleanUp: %v", err)
 	}
 	file := filepath.Join(root, ".well-known", "acme-challenge", token)
@@ -51,7 +51,7 @@ func TestWebRootCleanUpRemovesFile(t *testing.T) {
 		t.Errorf("挑战文件应被删除，stat err=%v", err)
 	}
 	// 再删一次：幂等，不报错。
-	if err := p.CleanUp("qdian.sbs", token, "auth"); err != nil {
+	if err := p.CleanUp("example.com", token, "auth"); err != nil {
 		t.Errorf("重复 CleanUp 应幂等: %v", err)
 	}
 }
@@ -59,7 +59,7 @@ func TestWebRootCleanUpRemovesFile(t *testing.T) {
 func TestWebRootRejectsPathTraversalToken(t *testing.T) {
 	p := NewWebRootProvider(t.TempDir())
 	for _, tok := range []string{"", "../escape", "a/b", "a b", "a;b"} {
-		if err := p.Present("qdian.sbs", tok, "x"); err == nil {
+		if err := p.Present("example.com", tok, "x"); err == nil {
 			t.Errorf("token %q 应被拒绝", tok)
 		}
 	}

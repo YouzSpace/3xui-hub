@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// leafFixture 现场生成自签证书的 PEM（CN=qdian.sbs，NotAfter=2027-01-11T04:51:49Z）。
+// leafFixture 现场生成自签证书的 PEM（CN=example.com，NotAfter=2027-01-11T04:51:49Z）。
 // 不落盘、不入库：仓库禁止提交证书/私钥。
 func leafFixture(t *testing.T) []byte {
 	t.Helper()
@@ -24,8 +24,8 @@ func leafFixture(t *testing.T) []byte {
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(20261205),
-		Subject:      pkix.Name{CommonName: "qdian.sbs"},
-		DNSNames:     []string{"qdian.sbs"},
+		Subject:      pkix.Name{CommonName: "example.com"},
+		DNSNames:     []string{"example.com"},
 		NotBefore:    time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 		NotAfter:     time.Date(2027, 1, 11, 4, 51, 49, 0, time.UTC),
 	}
@@ -49,13 +49,13 @@ func TestCertStatusNone(t *testing.T) {
 
 func TestCertStatusOK(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "qdian.sbs.pem"), leafFixture(t), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "example.com.pem"), leafFixture(t), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	env := Environment{Kind: KindStandard, CertDir: filepath.ToSlash(dir)}
 	// 到期 2027-01-11，取 2026-12-05 评估（剩 >14 天）→ ok
 	now := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
-	st := env.CertStatusFor("qdian.sbs", now)
+	st := env.CertStatusFor("example.com", now)
 	if st.Status != SSLOK {
 		t.Errorf("Status = %q, want %q (err=%v)", st.Status, SSLOK, st.Err)
 	}
@@ -67,13 +67,13 @@ func TestCertStatusOK(t *testing.T) {
 
 func TestCertStatusExpiring(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "qdian.sbs.pem"), leafFixture(t), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "example.com.pem"), leafFixture(t), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	env := Environment{Kind: KindStandard, CertDir: filepath.ToSlash(dir)}
 	// 距到期 2027-01-11 只剩 5 天 → expiring
 	now := time.Date(2027, 1, 6, 12, 0, 0, 0, time.UTC)
-	st := env.CertStatusFor("qdian.sbs", now)
+	st := env.CertStatusFor("example.com", now)
 	if st.Status != SSLExpiring {
 		t.Errorf("Status = %q, want %q", st.Status, SSLExpiring)
 	}
@@ -97,18 +97,18 @@ func TestCertStatusFailedOnGarbage(t *testing.T) {
 func TestCertStatusBTPaths(t *testing.T) {
 	dir := t.TempDir()
 	leaf := leafFixture(t)
-	if err := os.MkdirAll(filepath.Join(dir, "qdian.sbs"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "example.com"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "qdian.sbs", "fullchain.pem"), leaf, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "example.com", "fullchain.pem"), leaf, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	env := Environment{Kind: KindBT, CertDir: filepath.ToSlash(dir)}
-	st := env.CertStatusFor("qdian.sbs", time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC))
+	st := env.CertStatusFor("example.com", time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC))
 	if st.Status != SSLOK {
 		t.Fatalf("Status = %q, want %q (err=%v)", st.Status, SSLOK, st.Err)
 	}
-	if st.Path != filepath.ToSlash(filepath.Join(dir, "qdian.sbs", "fullchain.pem")) {
+	if st.Path != filepath.ToSlash(filepath.Join(dir, "example.com", "fullchain.pem")) {
 		t.Errorf("Path = %q", st.Path)
 	}
 }

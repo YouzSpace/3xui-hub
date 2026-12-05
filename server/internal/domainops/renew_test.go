@@ -62,8 +62,8 @@ func TestRenewDueWindow(t *testing.T) {
 	}
 	for _, c := range cases {
 		dir := t.TempDir()
-		env := writeLeaf(t, dir, "qdian.sbs", c.notAfter)
-		st := env.CertStatusFor("qdian.sbs", now)
+		env := writeLeaf(t, dir, "example.com", c.notAfter)
+		st := env.CertStatusFor("example.com", now)
 		if got := RenewDue(st, now, RenewBeforeDaysDefault); got != c.wantRenew {
 			t.Errorf("%s: RenewDue = %v, want %v (status=%s notAfter=%s)",
 				c.name, got, c.wantRenew, st.Status, st.ExpiresAt)
