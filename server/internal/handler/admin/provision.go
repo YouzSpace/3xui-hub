@@ -4,7 +4,7 @@ import "fmt"
 
 // itoaUint / itoaInt / truncateRunes 是管理端各域共用的纯格式化辅助。
 //
-// 原文件（provision.go / upstream.go）承载代理商城的开号逻辑，该产品线已下线；
+// 原文件（provision.go）承载代理商城相关逻辑，该产品线已下线；
 // 这三个函数仍被用户域（clientEmail）、节点域（编号前缀）与订阅域（日志截断）使用，
 // 因此单独保留在这里。
 
