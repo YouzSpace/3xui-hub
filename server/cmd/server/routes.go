@@ -426,6 +426,30 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	// 前端静态服务：生产由 go:embed 打进二进制（-tags=embed），本地开发从磁盘读 dist。
 	// dist 为空（只有 .gitkeep 占位、前端没构建）时返回 nil，下面的 NoRoute 退回 API 口径 404。
 	frontend := web.FrontendServer()
+	// 站点元信息由服务端注入 index.html：后台「站点设置」里的标题/描述/关键词直接写进
+	// 返回的 HTML，浏览器首帧就是最终标题（不再先闪静态默认值再被 JS 改写），
+	// 爬虫不执行 JS 也能读到。DB 不可用（单测里 app.DB 为 nil）时不接管，退回静态默认值。
+	if frontend != nil && app.DB != nil {
+		web.SetSiteMetaProvider(func() web.SiteMeta {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			values, err := admin.NewSQLStore(app.DB).SiteConfigMany(ctx, []string{
+				"site_title", "site_subtitle", "site_description", "site_keywords",
+			})
+			if err != nil {
+				return web.SiteMeta{}
+			}
+			title := values["site_title"]
+			if sub := values["site_subtitle"]; sub != "" && title != "" {
+				title = title + " - " + sub
+			}
+			return web.SiteMeta{
+				Title:       title,
+				Description: values["site_description"],
+				Keywords:    values["site_keywords"],
+			}
+		})
+	}
 	// 静态资源分支的包装器只构造一次：它在 NoRoute 里按请求复用，
 	// 不必每次请求都重新包一层（闭包分配虽小，但每个扫描器请求都会走到）。
 	var staticFrontend http.Handler
