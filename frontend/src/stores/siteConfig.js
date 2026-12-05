@@ -33,17 +33,38 @@ export const useSiteConfigStore = defineStore('siteConfig', () => {
   const capEndpoint = computed(() => (captchaProvider.value === 'cap' ? String(config.value.cap_endpoint || '') : ''))
   const capSiteKey = computed(() => (captchaProvider.value === 'cap' ? String(config.value.cap_site_key || '') : ''))
 
+  // applySeo 把站点配置写进 <title> / meta description / keywords / og。
+  // index.html 里有静态兜底（爬虫不执行 JS 时读到的是那份），这里用后台配置覆盖。
+  function applySeo() {
+    const c = config.value
+    const fullTitle = c.site_title
+      ? (c.site_subtitle ? `${c.site_title} - ${c.site_subtitle}` : c.site_title)
+      : ''
+    if (fullTitle) document.title = fullTitle
+
+    const setMeta = (attr, key, val) => {
+      if (!val) return
+      let el = document.head.querySelector(`meta[${attr}="${key}"]`)
+      if (!el) {
+        el = document.createElement('meta')
+        el.setAttribute(attr, key)
+        document.head.appendChild(el)
+      }
+      el.setAttribute('content', val)
+    }
+    setMeta('name', 'description', c.site_description)
+    setMeta('name', 'keywords', c.site_keywords)
+    setMeta('property', 'og:title', fullTitle || c.site_title)
+    setMeta('property', 'og:description', c.site_description)
+  }
+
   async function fetch() {
     if (loaded.value) return
     try {
       const res = await userApi.siteConfig()
       if (res) {
         config.value = { ...config.value, ...res }
-        if (res.site_title) {
-          document.title = res.site_subtitle
-            ? `${res.site_title} - ${res.site_subtitle}`
-            : res.site_title
-        }
+        applySeo()
         let link = document.querySelector("link[rel~='icon']")
         if (res.site_favicon) {
           if (!link) {
@@ -68,10 +89,8 @@ export const useSiteConfigStore = defineStore('siteConfig', () => {
 
   async function updateConfig(newConfig) {
     config.value = { ...config.value, ...newConfig }
-    if (newConfig.site_title !== undefined) {
-      document.title = newConfig.site_subtitle
-        ? `${newConfig.site_title} - ${newConfig.site_subtitle}`
-        : newConfig.site_title
+    if (newConfig.site_title !== undefined || newConfig.site_description !== undefined || newConfig.site_keywords !== undefined) {
+      applySeo()
     }
     if (newConfig.site_favicon !== undefined) {
       let link = document.querySelector("link[rel~='icon']")
