@@ -1,10 +1,19 @@
+<div align="center">
+
 # ControlHub
 
 多面板代理管理平台
 
 在一个面板里管理 Xray 节点、用户套餐、订单支付与订阅分发：节点一键部署与自动运维、按套餐自动开号、多格式订阅输出、余额与优惠码、域名证书自动签发续期。
 
+[![Version][version-shield]][version-url]
+[![License][license-shield]][license-url]
+[![Go][go-shield]][go-url]
+[![Vue][vue-shield]][vue-url]
+
 [界面预览](#界面预览) · [功能](#功能) · [安装](#安装) · [下载](https://github.com/YouzSpace/3xui-hub/releases) · [常见问题](#常见问题)
+
+</div>
 
 ## 功能
 
@@ -94,3 +103,13 @@ MIT License，见 [LICENSE](LICENSE)。
 ## 免责声明
 
 本项目仅供个人学习与研究使用，仅限合法、合规用途。使用者须确保其使用行为符合所在国家或地区的法律法规，并自行承担使用本项目带来的一切风险。
+
+<!-- 徽章定义 -->
+[version-shield]: https://img.shields.io/badge/version-3.8.1-blue
+[version-url]: https://github.com/YouzSpace/3xui-hub/releases
+[license-shield]: https://img.shields.io/badge/license-MIT-green
+[license-url]: #许可
+[go-shield]: https://img.shields.io/badge/Go-1.26-00ADD8
+[go-url]: https://go.dev
+[vue-shield]: https://img.shields.io/badge/Vue-3-4FC08D
+[vue-url]: https://vuejs.org
