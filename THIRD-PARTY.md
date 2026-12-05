@@ -10,7 +10,6 @@
   （正交投影、陆地点阵渲染、拖拽 / 点击交互与在线脉冲动画），已按本项目组件体系
   重写封装为 `frontend/src/components/admin/NodeGlobe.vue` 与 `frontend/src/utils/globe.js`，
   配色改为本项目设计 token。
-- **许可全文**：<https://github.com/biliblihuorong/komari-theme-aero/blob/main/LICENSE>
 
 ## 地图数据
 
