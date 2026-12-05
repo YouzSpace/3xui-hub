@@ -193,6 +193,9 @@ type XrayInboundRecord struct {
 	Listen   string
 	// ClientHost 是订阅链接里给客户端用的地址（CDN 域名等）；空 = 用节点地址。
 	ClientHost        *string
+	// ClientPort 是订阅链接里给客户端用的端口（入口网关 / CDN 前置端口）。
+	// nil = 沿用入站自己的 Port（老数据与升级前行为完全一致）。
+	ClientPort        *int64
 	Settings          []byte // JSON
 	StreamSettings    []byte // JSON
 	Sniffing          []byte // JSON
@@ -262,6 +265,10 @@ type XrayInboundInput struct {
 	Listen      string
 	// ClientHost 是订阅链接里给客户端用的地址（CDN 域名等）；空 = 用节点地址。
 	ClientHost        *string
+	// ClientPort 是订阅链接里给客户端用的端口（入口网关 / CDN 前置端口）；
+	// nil = 沿用入站 Port。ClientPortSet=false 表示本次请求没带该字段（编辑时保持原值）。
+	ClientPort        *int64
+	ClientPortSet     bool
 	Settings          []byte
 	StreamSettings    []byte
 	Sniffing          []byte

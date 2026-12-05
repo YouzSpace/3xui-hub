@@ -30,6 +30,16 @@ export function shareHostOf(ib, node) {
   return String(node?.host || '').trim()
 }
 
+/**
+ * 客户端实际连接的端口：入站填了「对外端口」就用它，否则用入站自己的端口。
+ * 与后端 subscription/xrayuri.go 的 subscriptionPort 同口径（0 / 空 = 回落）。
+ */
+export function sharePortOf(ib) {
+  const custom = Number(ib?.client_port) || 0
+  if (custom > 0 && custom <= 65535) return custom
+  return Number(ib?.port) || 0
+}
+
 /** 安全层的展示值：reality / tls / none。 */
 export const shareSecurityOf = (ib) => ib?.security || 'none'
 
@@ -51,7 +61,7 @@ export const shareSecurityOf = (ib) => ib?.security || 'none'
 export function shareInfoOf(ib, node) {
   const protocol = String(ib?.protocol || '')
   const host = shareHostOf(ib, node)
-  const port = Number(ib?.port) || 0
+  const port = sharePortOf(ib)
   const security = shareSecurityOf(ib)
   const network = String(ib?.network || 'tcp')
   const name = [ib?.__nodeName || node?.name, ib?.remark || ib?.tag].filter(Boolean).join('-')

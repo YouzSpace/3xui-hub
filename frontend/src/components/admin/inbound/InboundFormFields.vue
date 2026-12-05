@@ -148,11 +148,18 @@ const currentPresetKey = computed(() => {
 <p class="an-hint">IPv6 用节点填的 IPv6 地址；自定义只换订阅里的地址，绑定不变（CDN 用）</p>
 <template v-if="customAddress">
   <label class="an-field">
-    <span>客户端连接地址（CDN 域名 / 另一个 IP；端口仍是本入站端口）</span>
+    <span>客户端连接地址（CDN 域名 / 另一个 IP）</span>
     <Input v-model="form.client_host" mono placeholder="如 cdn.example.com" />
   </label>
   <p class="an-hint">客户端连这个地址，回源连节点</p>
 </template>
+<label class="an-field">
+  <span>对外端口（可选，留空 = 用上面的入站端口）</span>
+  <Input v-model.number="form.client_port" type="number" placeholder="如 30001" />
+</label>
+<p class="an-hint">
+  用于入口网关 / CDN 前置端口：订阅链接下发这个端口，节点侧仍监听上面的真实端口
+</p>
 <label class="an-field">
   <span>标识 tag（留空自动生成，同节点内唯一；仅字母/数字/下划线/连字符）</span>
   <Input v-model="form.tag" placeholder="如 vless-reality" />
