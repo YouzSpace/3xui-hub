@@ -105,7 +105,7 @@ MIT License，见 [LICENSE](LICENSE)。
 本项目仅供个人学习与研究使用，仅限合法、合规用途。使用者须确保其使用行为符合所在国家或地区的法律法规，并自行承担使用本项目带来的一切风险。
 
 <!-- 徽章定义 -->
-[version-shield]: https://img.shields.io/badge/version-3.8.3-blue
+[version-shield]: https://img.shields.io/badge/version-3.8.4-blue
 [version-url]: https://github.com/YouzSpace/3xui-hub/releases
 [license-shield]: https://img.shields.io/badge/license-MIT-green
 [license-url]: #许可
