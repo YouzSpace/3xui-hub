@@ -202,7 +202,7 @@ func (s *nodeSQLStore) UserIDsWithPlanByProtocols(ctx context.Context, protocols
 
 // ---- xray 入站 ----
 
-const xrayInboundColumns = `id, node_id, region_id, client_targets, tag, remark, protocol, port, listen, client_host, settings, stream_settings,
+const xrayInboundColumns = `id, node_id, region_id, client_targets, tag, remark, protocol, port, listen, client_host, client_port, settings, stream_settings,
 	sniffing, reality_private_key, salamander_password, enabled, sort, created_at, updated_at`
 
 func (s *nodeSQLStore) scanXrayInbound(row interface{ Scan(...any) error }) (*XrayInboundRecord, error) {
@@ -215,11 +215,12 @@ func (s *nodeSQLStore) scanXrayInboundExtra(row interface{ Scan(...any) error },
 	var ib XrayInboundRecord
 	var remark, clientHost, settings, stream, sniffing, privateKey, salamander sql.NullString
 	var clientTargets sql.NullString
+	var clientPort sql.NullInt64
 	var regionID sql.NullInt64
 	var enabled int
 	var createdAt, updatedAt sql.NullTime
 	dest := []any{&ib.ID, &ib.NodeID, &regionID, &clientTargets, &ib.Tag, &remark, &ib.Protocol, &ib.Port, &ib.Listen,
-		&clientHost, &settings, &stream, &sniffing, &privateKey, &salamander, &enabled, &ib.Sort, &createdAt, &updatedAt}
+		&clientHost, &clientPort, &settings, &stream, &sniffing, &privateKey, &salamander, &enabled, &ib.Sort, &createdAt, &updatedAt}
 	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -231,6 +232,10 @@ func (s *nodeSQLStore) scanXrayInboundExtra(row interface{ Scan(...any) error },
 	ib.ClientTargets = decodeClientTargets(clientTargets.String)
 	ib.Remark = nullStrPtr(remark)
 	ib.ClientHost = nullStrPtr(clientHost)
+	if clientPort.Valid {
+		v := clientPort.Int64
+		ib.ClientPort = &v
+	}
 	ib.Settings = rawBytesOf(settings)
 	ib.StreamSettings = rawBytesOf(stream)
 	ib.Sniffing = rawBytesOf(sniffing)
@@ -422,7 +427,7 @@ func (s *nodeSQLStore) AllXrayInboundsPage(ctx context.Context, q XrayInboundPag
 // inboundNodeColumns 是跨节点分页的整段 SELECT 列表（入站列 + 节点名/在线/中转标记）。
 // 入站列必须与 xrayInboundColumns 顺序一致（scanXrayInboundExtra 按同一顺序扫描）。
 const inboundNodeColumns = `i.id, i.node_id, i.region_id, i.client_targets, i.tag, i.remark, i.protocol,
-	i.port, i.listen, i.client_host, i.settings, i.stream_settings, i.sniffing, i.reality_private_key,
+	i.port, i.listen, i.client_host, i.client_port, i.settings, i.stream_settings, i.sniffing, i.reality_private_key,
 	i.salamander_password, i.enabled, i.sort, i.created_at, i.updated_at,
 	n.name, (n.status = 'online'), ` +
 	`EXISTS (SELECT 1 FROM xray_outbounds o WHERE o.enabled = 1
@@ -741,11 +746,11 @@ func (s *nodeSQLStore) CreateXrayInbound(ctx context.Context, in XrayInboundInpu
 	}
 
 	res, err := s.db.ExecContext(ctx,
-		"INSERT INTO xray_inbounds (node_id, region_id, client_targets, tag, remark, protocol, port, listen, client_host, settings, stream_settings, "+
+		"INSERT INTO xray_inbounds (node_id, region_id, client_targets, tag, remark, protocol, port, listen, client_host, client_port, settings, stream_settings, "+
 			"sniffing, reality_private_key, salamander_password, enabled, sort, created_at, updated_at) "+
-			"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		in.NodeID, nullableUint(in.RegionID), encodeClientTargets(in.ClientTargets), in.Tag, nullStrValue(in.Remark), in.Protocol, in.Port, in.Listen,
-		nullStrValue(in.ClientHost),
+		nullStrValue(in.ClientHost), nullableInt(in.ClientPort),
 		jsonTextValue(in.Settings), jsonTextValue(in.StreamSettings), jsonTextValue(in.Sniffing),
 		nullStrValue(encryptedKey), nullStrValue(encryptedSalamander), enabled, sortVal, now, now)
 	if err != nil {
@@ -764,6 +769,12 @@ func (s *nodeSQLStore) UpdateXrayInbound(ctx context.Context, id uint64, in Xray
 	args := []any{in.Tag, nullStrValue(in.Remark), in.Protocol, in.Port, in.Listen,
 		nullStrValue(in.ClientHost),
 		jsonTextValue(in.Settings), jsonTextValue(in.StreamSettings), jsonTextValue(in.Sniffing)}
+
+	// 对外端口（入口网关 / CDN 前置端口）：没带字段 = 保持原值；带了 null = 清空（回落入站 port）。
+	if in.ClientPortSet {
+		sets = append(sets, "client_port = ?")
+		args = append(args, nullableInt(in.ClientPort))
+	}
 
 	if in.RealityKeySet {
 		encryptedKey, err := s.encryptOptional(in.RealityPrivateKey)

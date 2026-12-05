@@ -82,6 +82,7 @@ func (d *NodeDomain) renderData(c *gin.Context, node *NodeRecord) (*xray.Data, e
 			Protocol:          ib.Protocol,
 			Port:              ib.Port,
 			Listen:            ib.Listen,
+			ClientPort:        clientPortOf(ib.ClientPort),
 			Settings:          json.RawMessage(ib.Settings),
 			StreamSettings:    json.RawMessage(ib.StreamSettings),
 			Sniffing:          json.RawMessage(ib.Sniffing),

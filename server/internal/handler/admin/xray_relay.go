@@ -192,6 +192,7 @@ func toXrayInbound(ib *XrayInboundRecord) xray.Inbound {
 		Protocol:          ib.Protocol,
 		Port:              ib.Port,
 		Listen:            ib.Listen,
+		ClientPort:        clientPortOf(ib.ClientPort),
 		Settings:          ib.Settings,
 		StreamSettings:    ib.StreamSettings,
 		Sniffing:          ib.Sniffing,

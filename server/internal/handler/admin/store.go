@@ -34,6 +34,17 @@ func nullableInt(v *int64) any {
 	return *v
 }
 
+// clientPortOf 把「对外端口」的可选值转成驱动层的 int64（nil → 0 = 用入站 port）。
+//
+// 驱动层用 0 表示「没设」，与 subscription.XrayInbound.ClientPort 同一口径：
+// 订阅链接渲染只认 0 / 非 0，不在两处各写一套「空值」语义。
+func clientPortOf(v *int64) int64 {
+	if v == nil {
+		return 0
+	}
+	return *v
+}
+
 // phpFloatOf 把 decimal 字符串按 PHP 的 (float) 输出。
 //
 // decimal 只有 2 位小数，float64 表达无损；输出用最短往返表示，与 PHP 的

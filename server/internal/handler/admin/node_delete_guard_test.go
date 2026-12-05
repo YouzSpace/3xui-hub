@@ -133,6 +133,7 @@ var region24DDL = []string{
 		port int unsigned NOT NULL,
 		listen varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '0.0.0.0',
 		client_host varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+		client_port int unsigned DEFAULT NULL,
 		settings json DEFAULT NULL,
 		stream_settings json DEFAULT NULL,
 		sniffing json DEFAULT NULL,

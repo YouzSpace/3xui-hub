@@ -51,6 +51,8 @@ func presentXrayInbound(ib *XrayInboundRecord, userCounts map[string]int64) *jsO
 		"port", ib.Port,
 		"listen", ib.Listen,
 		"client_host", nullableStr(ib.ClientHost),
+		// 对外端口（入口网关 / CDN 前置端口）：null = 下发入站自己的 port。
+		"client_port", nullableInt(ib.ClientPort),
 		"network", network,
 		"security", jsonDefaultString(stream, "none", "security"),
 		"sniffing", sniffing,
