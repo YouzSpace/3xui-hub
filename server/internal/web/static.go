@@ -10,6 +10,7 @@ package web
 
 import (
 	"bytes"
+	"html"
 	"io/fs"
 	"net/http"
 	"path"
@@ -92,6 +93,81 @@ func isFile(fsys fs.FS, name string) bool {
 	return err == nil && !info.IsDir()
 }
 
+// SiteMeta 是服务端注入 index.html <head> 的站点元信息。
+//
+// 三个字段来自后台「站点设置」，由调用方（main）通过 SetSiteMetaProvider 接入。
+// 为空时保留 index.html 里的静态默认值 —— 静态那套是给「配置还没填」和
+// 「DB 不可用」兜底的，两者不会互相打架。
+type SiteMeta struct {
+	Title       string
+	Description string
+	Keywords    string
+}
+
+// siteMetaProvider 由 SetSiteMetaProvider 注入；nil 表示不接管（用静态默认值）。
+var siteMetaProvider func() SiteMeta
+
+// SetSiteMetaProvider 注入站点元信息来源（生产环境接 site_configs 表）。
+//
+// 之所以在服务端做而不是等前端 JS 拿 /api/site-config 再改 document.title：
+// 那样首帧一定是 index.html 里的静态标题，等请求回来才换成后台标题，用户会看到
+// 标题闪一下；爬虫更糟，多数不执行 JS，只认服务端返回的 HTML。在这里直接替换，
+// 用户和爬虫看到的是同一份。
+func SetSiteMetaProvider(fn func() SiteMeta) { siteMetaProvider = fn }
+
+// applySiteMeta 用后台配置替换 index.html 的 title 与三个 meta。
+// 任一字段为空就跳过对应替换，避免把静态默认值清掉。
+func applySiteMeta(index []byte, meta SiteMeta) []byte {
+	if meta.Title == "" && meta.Description == "" && meta.Keywords == "" {
+		return index
+	}
+	s := string(index)
+	if meta.Title != "" {
+		s = replaceInner(s, "<title>", "</title>", html.EscapeString(meta.Title))
+		s = replaceMetaContent(s, "property", "og:title", meta.Title)
+	}
+	if meta.Description != "" {
+		s = replaceMetaContent(s, "name", "description", meta.Description)
+		s = replaceMetaContent(s, "property", "og:description", meta.Description)
+	}
+	if meta.Keywords != "" {
+		s = replaceMetaContent(s, "name", "keywords", meta.Keywords)
+	}
+	return []byte(s)
+}
+
+// replaceInner 把 open...close 之间的内容换成 value（value 需已转义）。
+// 找不到标签就原样返回：自定义构建的 index.html 可能没有这些标签，不能因此报错。
+func replaceInner(s, open, close, value string) string {
+	i := strings.Index(s, open)
+	if i < 0 {
+		return s
+	}
+	start := i + len(open)
+	j := strings.Index(s[start:], close)
+	if j < 0 {
+		return s
+	}
+	return s[:start] + value + s[start+j:]
+}
+
+// replaceMetaContent 改 <meta {attr}="{key}" content="..."> 的 content 值。
+// 只认「属性在前、content 在后」这一种写法 —— index.html 由本仓库维护，格式固定；
+// 顺序不匹配就跳过（等价于用静态默认值），不会把页面改坏。
+func replaceMetaContent(s, attr, key, value string) string {
+	prefix := `<meta ` + attr + `="` + key + `" content="`
+	i := strings.Index(s, prefix)
+	if i < 0 {
+		return s
+	}
+	start := i + len(prefix)
+	j := strings.Index(s[start:], `"`)
+	if j < 0 {
+		return s
+	}
+	return s[:start] + html.EscapeString(value) + s[start+j:]
+}
+
 // serveIndex 输出 index.html。ServeContent 顺带处理 HEAD / Range / 条件请求；
 // 零值 modtime 表示不生成 Last-Modified，配合 Cache-Control: no-cache 每次都会重新校验。
 //
@@ -100,7 +176,13 @@ func isFile(fsys fs.FS, name string) bool {
 // 每次请求现算（不缓存 HTML）：保存新路径后刷新页面就拿到新值。
 // CSP 目前是 Report-Only，内联脚本不会被拦；将来若收紧为强制 CSP，需给这段脚本发 nonce。
 func serveIndex(w http.ResponseWriter, r *http.Request, index []byte) {
-	body := injectAdminPath(index, httpx.GetAdminPath())
+	body := index
+	// 站点元信息先替换（title / description / keywords / og），再注入管理端路径。
+	// 顺序无所谓 —— 两处插入点不同，但先做 meta 更贴近「原始 HTML 已有 head 结构」的语义。
+	if siteMetaProvider != nil {
+		body = applySiteMeta(body, siteMetaProvider())
+	}
+	body = injectAdminPath(body, httpx.GetAdminPath())
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	http.ServeContent(w, r, "index.html", time.Time{}, bytes.NewReader(body))
