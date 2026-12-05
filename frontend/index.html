@@ -10,7 +10,14 @@
          控制台就会多一条无意义的 404。data:, 是空 URI，浏览器不会发请求；
          siteConfig store 拿到站点配置后会把这个 link 的 href 换成真实 favicon。 -->
     <link rel="icon" href="data:," />
-    <title></title>
+    <title>ControlHub</title>
+    <!-- 默认 SEO 元信息：真实站点配置由 siteConfig store 在运行时覆盖。
+         写在这里是因为爬虫/SEO 工具多数不执行 JS，只读服务端返回的 HTML。 -->
+    <meta name="description" content="自托管的代理服务运营面板：节点、用户、套餐、订单与订阅管理" />
+    <meta name="keywords" content="代理管理,订阅,节点,套餐,订单" />
+    <meta property="og:title" content="ControlHub" />
+    <meta property="og:description" content="自托管的代理服务运营面板：节点、用户、套餐、订单与订阅管理" />
+    <meta property="og:type" content="website" />
     <script>
       // 预置主题类，避免页面加载闪烁（默认亮色）
       (function () {
