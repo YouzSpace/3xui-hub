@@ -131,9 +131,25 @@ func applySiteMeta(index []byte, meta SiteMeta) []byte {
 		s = replaceMetaContent(s, "property", "og:description", meta.Description)
 	}
 	if meta.Keywords != "" {
-		s = replaceMetaContent(s, "name", "keywords", meta.Keywords)
+		// 静态 index.html 里刻意不写 keywords（避免编造用户没配置的关键词），
+		// 所以这里要区分「有标签就替换」和「没标签就插入」。
+		if strings.Contains(s, `name="keywords"`) {
+			s = replaceMetaContent(s, "name", "keywords", meta.Keywords)
+		} else {
+			s = insertHeadSnippet(s, `<meta name="keywords" content="`+html.EscapeString(meta.Keywords)+`" />`)
+		}
 	}
 	return []byte(s)
+}
+
+// insertHeadSnippet 在 </head> 前插入一段 HTML；找不到 </head> 时原样返回。
+func insertHeadSnippet(s, snippet string) string {
+	const marker = "</head>"
+	i := strings.Index(s, marker)
+	if i < 0 {
+		return s
+	}
+	return s[:i] + snippet + s[i:]
 }
 
 // replaceInner 把 open...close 之间的内容换成 value（value 需已转义）。
@@ -182,24 +198,34 @@ func serveIndex(w http.ResponseWriter, r *http.Request, index []byte) {
 	if siteMetaProvider != nil {
 		body = applySiteMeta(body, siteMetaProvider())
 	}
-	body = injectAdminPath(body, httpx.GetAdminPath())
+	body = injectAdminPath(body, httpx.GetAdminPath(), r.URL.Path)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	http.ServeContent(w, r, "index.html", time.Time{}, bytes.NewReader(body))
 }
 
-// injectAdminPath 把当前管理端路径作为 window.__ADMIN_PATH__ 注入 index.html。
+// injectAdminPath 只有在**请求路径本身就在后台路径下**时才注入
+// window.__ADMIN_PATH__（安全改造 · 任务 C）。
+//
+// 为什么不无脑注入到每一份 index.html：注入值就是自定义后台路径，只要写进公开页面
+// （首页 /、用户端 /login 等），任何人 view-source 或 curl 就能读到，改路径防扫描的
+// 意义就没了。首页不需要这个值——首页的「登录」是用户端登录（/login），后台登录是
+// 独立的 /{adminPath}/login，由用户直接访问；用户访问后台时路径已在 URL 里，注入
+// 只是把它交给前端路由用。
 //
 // 插在 </head> 之前；找不到 </head>（自定义构建/异常 dist）时原样返回，
 // 不能让「注入失败」把整站搞成白屏 —— 前端 adminPath.js 有默认值 admin 兜底。
 // 路径本身已过 ValidateAdminPath（小写字母/数字/连字符），不含引号，直接拼进字符串安全。
-func injectAdminPath(index []byte, adminPath string) []byte {
+func injectAdminPath(index []byte, adminPath string, reqPath string) []byte {
+	if adminPath == "" {
+		return index
+	}
+	if !isUnderAdminPath(reqPath, adminPath) {
+		return index
+	}
 	const marker = "</head>"
 	pos := bytes.Index(index, []byte(marker))
 	if pos < 0 {
-		return index
-	}
-	if adminPath == "" {
 		return index
 	}
 	snippet := `<script>window.__ADMIN_PATH__="` + adminPath + `";</script>`
@@ -208,4 +234,13 @@ func injectAdminPath(index []byte, adminPath string) []byte {
 	out = append(out, []byte(snippet)...)
 	out = append(out, index[pos:]...)
 	return out
+}
+
+// isUnderAdminPath 报告 reqPath 是否落在 /{adminPath} 之下（含自身）。
+// 比较带边界，避免 adminPath=panel 时把 /panelx 误判成后台路径。
+func isUnderAdminPath(reqPath, adminPath string) bool {
+	if reqPath == "/"+adminPath {
+		return true
+	}
+	return strings.HasPrefix(reqPath, "/"+adminPath+"/")
 }
