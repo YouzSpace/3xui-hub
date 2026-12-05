@@ -3,7 +3,7 @@ package admin
 // 本文件保留管理端各域共用的 SQL 参数转换辅助：
 // nullable* 把 Go 的可选值转成 database/sql 可接受的 NULL/值，
 // phpFloatOf 复刻 PHP 浮点序列化口径（与 phpjson.go 的 phpFloat 配套）。
-// 代理商城（proxy-store / proxy-ops / upstream-upstream）已下线，
+// 代理商城（proxy-store / proxy-ops）已下线，
 // 原文件里的商品/规格 Handler 一并移除。
 
 // ptrStringOrNil 把输入值转成 *string（null → nil，其余按 PHP (string)）。

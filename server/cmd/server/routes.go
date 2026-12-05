@@ -133,7 +133,7 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	// 管理端 Store 在支付设置 / Telegram / 备份 / 调度四个域间共享（都是 site_configs 读写）。
 	adminStore := admin.NewSQLStore(db)
 	// 管理端剩余路由（教程 / 优惠码 / 站点配置）仍走 admin.Handler.Register。
-	// 代理商城与 Upstream 上游产品线已下线，对应的 handler 与路由已整体移除。
+	// 代理商城相关产品线已下线，对应的 handler 与路由已整体移除。
 	adminHandler := admin.New(admin.Deps{
 		Store:  adminStore,
 		Logger: logger,
@@ -238,7 +238,7 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	// 限流配置读写（GET/PUT /admin-api/rate-limits，安全改造 2026-12，契约 1.5）。
 	admin.NewRateLimitDomain(admin.NewSQLStore(db)).Register(adminGroup)
 
-	// 教程 / 优惠码 / 站点配置（代理商城与 Upstream 上游已下线，不再挂载）。
+	// 教程 / 优惠码 / 站点配置（代理商城相关接口已下线，不再挂载）。
 	adminHandler.Register(adminGroup)
 
 	// 对外 API 的后台管理（平台列表 / 对接方 / 余额 / 订单 / 文档）

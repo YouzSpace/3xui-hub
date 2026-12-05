@@ -25,7 +25,7 @@ func (h *Handler) NoRouteHandler() gin.HandlerFunc {
 
 // Register 把管理端剩余路由挂到给定分组。
 //
-// 代理商城（proxy-store / proxy-ops）与 Upstream 上游（upstream/upstream）产品线已下线，
+// 代理商城（proxy-store / proxy-ops）相关产品线已下线，
 // 这三段路由连同其 handler 一起移除，这里只保留教程 / 优惠码 / 站点配置。
 // 调用方负责挂 AdminAuth 中间件与 /admin-api 前缀；这里只声明相对路径，
 // 便于测试与 cmd/server/routes.go 各自组合。
@@ -67,7 +67,7 @@ func (h *Handler) Register(r gin.IRouter) {
 
 // Handler 持有管理端商店域所需的依赖。
 //
-// 代理商城下线后，Store 接口与 Upstream 上游客户端一并移除；
+// 代理商城下线后，Store 接口与上游客户端一并移除；
 // 这里只保留各管理域共用的响应/参数辅助。
 type Handler struct {
 	store *sqlStore
