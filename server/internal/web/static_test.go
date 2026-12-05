@@ -71,9 +71,10 @@ func TestApplySiteMeta_AllEmptyReturnsOriginal(t *testing.T) {
 }
 
 // TestApplySiteMeta_MissingTagsDoNotPanic 标签不存在时保持原样，不能崩（自定义构建的 dist）。
+// keywords 是例外：静态 index.html 刻意不含它，缺了就插入（单独在下面覆盖）。
 func TestApplySiteMeta_MissingTagsDoNotPanic(t *testing.T) {
 	bare := []byte(`<!doctype html><html><head></head><body></body></html>`)
-	got := string(applySiteMeta(bare, SiteMeta{Title: "标题", Description: "描述", Keywords: "词"}))
+	got := string(applySiteMeta(bare, SiteMeta{Title: "标题", Description: "描述"}))
 	if got != string(bare) {
 		t.Errorf("没有对应标签时应当原样返回\n实际:\n%s", got)
 	}
@@ -107,5 +108,68 @@ func TestApplySiteMeta_OnlyFirstMatch(t *testing.T) {
 	}
 	if !strings.Contains(got, "<title>b</title>") {
 		t.Errorf("第二处不该被改动:\n%s", got)
+	}
+}
+
+// ── 管理端路径注入 ──
+
+// TestInjectAdminPath_PublicPagesGetNothing 公开页面不得暴露后台路径。
+// 自定义后台路径防的就是「抓首页就知道路径」，所以首页 / 用户端登录 / 落地页都不能带。
+func TestInjectAdminPath_PublicPagesGetNothing(t *testing.T) {
+	for _, p := range []string{"/", "/login", "/register", "/pricing", "/help/faq"} {
+		got := string(injectAdminPath([]byte(testIndex), "qdian", p))
+		if strings.Contains(got, "__ADMIN_PATH__") {
+			t.Errorf("%s 不应注入后台路径，实际:\n%s", p, got)
+		}
+	}
+}
+
+// TestInjectAdminPath_AdminPathsGetScript 访问后台路径时注入，前端路由才能拼对前缀。
+func TestInjectAdminPath_AdminPathsGetScript(t *testing.T) {
+	for _, p := range []string{"/qdian", "/qdian/login", "/qdian/dashboard", "/qdian/users/12"} {
+		got := string(injectAdminPath([]byte(testIndex), "qdian", p))
+		if !strings.Contains(got, `<script>window.__ADMIN_PATH__="qdian";</script>`) {
+			t.Errorf("%s 应当注入后台路径，实际:\n%s", p, got)
+		}
+	}
+}
+
+// TestInjectAdminPath_BoundaryNotConfused 前缀相似但不是后台路径的不能误判。
+func TestInjectAdminPath_BoundaryNotConfused(t *testing.T) {
+	for _, p := range []string{"/panelx", "/panelx/login", "/panels", "/ad" } {
+		got := string(injectAdminPath([]byte(testIndex), "panel", p))
+		if strings.Contains(got, "__ADMIN_PATH__") {
+			t.Errorf("%s 不是 /panel 之下，不该注入，实际:\n%s", p, got)
+		}
+	}
+}
+
+// TestInjectAdminPath_EmptyPathNoOp adminPath 为空时保持原样。
+func TestInjectAdminPath_EmptyPathNoOp(t *testing.T) {
+	got := string(injectAdminPath([]byte(testIndex), "", "/dashboard"))
+	if got != testIndex {
+		t.Errorf("空路径不该改动 HTML，实际:\n%s", got)
+	}
+}
+
+// TestApplySiteMeta_InsertsKeywordsWhenMissing 静态 index.html 不含 keywords 时，
+// 后台填了要插入（而不是像替换那样找不到就放弃）。
+func TestApplySiteMeta_InsertsKeywordsWhenMissing(t *testing.T) {
+	noKw := []byte(`<html><head><title>ControlHub</title></head><body></body></html>`)
+	got := string(applySiteMeta(noKw, SiteMeta{Keywords: "甲,乙"}))
+	if !strings.Contains(got, `<meta name="keywords" content="甲,乙" />`) {
+		t.Errorf("keywords 未插入，实际:\n%s", got)
+	}
+	if !strings.Contains(got, "</head>") {
+		t.Errorf("插入时把 </head> 弄丢了:\n%s", got)
+	}
+}
+
+// TestApplySiteMeta_NoKeywordsNoMeta 后台没填 keywords 时，HTML 里也不该凭空出现。
+func TestApplySiteMeta_NoKeywordsNoMeta(t *testing.T) {
+	noKw := []byte(`<html><head><title>ControlHub</title></head><body></body></html>`)
+	got := string(applySiteMeta(noKw, SiteMeta{Title: "有标题"}))
+	if strings.Contains(got, "keywords") {
+		t.Errorf("后台没配 keywords 却出现了标签:\n%s", got)
 	}
 }
