@@ -37,6 +37,8 @@ export const emptyForm = () => ({
   listen: '0.0.0.0',
   // 客户端连接地址（可选）：填了订阅链接就用它（CDN 域名等），端口仍用本入站端口
   client_host: '',
+  // 对外端口（可选）：入口网关映射端口 / CDN 前置端口；留空 = 用本入站端口
+  client_port: '',
   // 入站归属地区（#入站级分组）：null = 跟随节点地区（老数据行为）
   region_id: null,
   // 下发客户端（issue #152）：**先选客户端，再在交集里挑协议**。
@@ -202,6 +204,8 @@ export const formFromInbound = (ib) => ({
   port: ib.port,
   listen: ib.listen || '0.0.0.0',
   client_host: ib.client_host || '',
+  // 对外端口：null / 缺省 = 沿用入站 port（老数据回填成空串，行为不变）
+  client_port: ib.client_port ?? '',
   // 入站归属地区：null/缺省都当「跟随节点地区」
   region_id: ib.region_id ?? null,
   // 下发客户端（issue #152）：空数组 = 公共组（老数据回填成空数组，行为不变）

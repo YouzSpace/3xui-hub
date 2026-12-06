@@ -65,6 +65,7 @@ var ibPageDDL = []string{
 		port int unsigned NOT NULL,
 		listen varchar(64) NOT NULL DEFAULT '0.0.0.0',
 		client_host varchar(255) DEFAULT NULL,
+		client_port int unsigned DEFAULT NULL,
 		settings json DEFAULT NULL,
 		stream_settings json DEFAULT NULL,
 		sniffing json DEFAULT NULL,
