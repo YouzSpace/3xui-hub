@@ -263,6 +263,7 @@ func renderInbound(d *Data, ib Inbound, key []byte, withStream bool) (phpjson.Ob
 		return nil, err
 	}
 	settings := phpval.ToObject(settingsVal)
+	settings = ensureShadowsocksUDP(ib, settings)
 
 	clients, hasClients, err := clientsFor(d, ib)
 	if err != nil {
@@ -346,6 +347,30 @@ func defaultSniffing() phpjson.Object {
 		{Key: "enabled", Value: true},
 		{Key: "destOverride", Value: phpjson.Array{"http", "tls", "quic"}},
 	}
+}
+
+// ensureShadowsocksUDP 给 shadowsocks 入站补上 network="tcp,udp"（存量数据兜底）。
+//
+// 为什么必须在渲染层做：新建/编辑入站时 protocol/shadowsocks 的 buildInbound 已经会写
+// 这个键，但**已落库的历史行没有**。xray 的 NetworkList.Build() 在字段缺省（nil）时
+// 只返回 [TCP]（infra/conf/common.go），于是老库升级后入站仍然只监听 TCP：UDP 报文
+// 到了内核没有对应 socket、被静默丢弃。典型症状是纯 TCP 应用正常（Telegram、直连 IP），
+// 而设备上所有 DNS（UDP 53）全挂 —— 浏览器报「找不到 DNS」，用户以为代理没连上。
+//
+// 渲染层兜底而不是写一次性 UPDATE：面板重启即自动生效、无需人工跑 SQL（CLAUDE.md
+// 硬规矩 4「老用户升级全自动」），且对没升级的旧库也立刻见效。
+// 只在 shadowsocks 且缺少该键时补，已有的（含管理员手填 network）一律不动。
+func ensureShadowsocksUDP(ib Inbound, settings phpjson.Object) phpjson.Object {
+	if ib.Protocol != "shadowsocks" {
+		return settings
+	}
+	if v, ok := settings.Get("network"); ok && phpval.String(v) != "" {
+		return settings
+	}
+	out := settings.Clone()
+	// tcp,udp 是 xray 认的逗号串（NetworkList.UnmarshalJSON 走字符串分支）。
+	out.Set("network", "tcp,udp")
+	return out
 }
 
 // mustGet 复刻 `$x['k'] ?? null` 里「键不存在」的语义。
