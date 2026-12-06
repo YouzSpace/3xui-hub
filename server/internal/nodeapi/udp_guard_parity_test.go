@@ -217,3 +217,89 @@ func TestOutboundCarriesUDP(t *testing.T) {
 		}
 	}
 }
+
+// ssInboundSettingsOf 从完整渲染输出里取出唯一那条入站的 settings 原始 JSON。
+func ssInboundSettingsOf(t *testing.T, body []byte) string {
+	t.Helper()
+	var top struct {
+		Inbounds []struct {
+			Tag      string          `json:"tag"`
+			Settings json.RawMessage `json:"settings"`
+		} `json:"inbounds"`
+	}
+	if err := json.Unmarshal(body, &top); err != nil {
+		t.Fatalf("解析渲染输出失败: %v\n%s", err, body)
+	}
+	if len(top.Inbounds) != 1 {
+		t.Fatalf("期望 1 条入站，实际 %d 条", len(top.Inbounds))
+	}
+	return string(top.Inbounds[0].Settings)
+}
+
+// TestShadowsocksUDPParityNodeapiVsDriver 入站 settings 的 UDP 补齐必须两端一致。
+//
+// 为什么需要这条：nodeapi/render.go 与 driver/xray/config.go 是**两份平行的渲染
+// 实现**，节点实际下发走 nodeapi（handler.go:351），driver 那份是另一条路径。
+// 2026-12-06 的真实事故就是只改了 driver 那份 —— 测试全绿、二进制部署上去，
+// 节点 config.json 里依然没有 network，UDP 照样挂，最后是在线上节点上才发现的。
+//
+// 已有的 udp_guard_parity_test.go 只对拍 routing.rules（出站 UDP 护栏），
+// 入站 settings 这块没有任何自动对拍，所以这个漏洞一直没被发现。本用例补上。
+//
+// 断言两条：
+//  1. 两端对同一份「历史旧数据」（settings 里没有 network）都必须补出 tcp,udp；
+//  2. 两端产出的 settings 必须逐字节相等（防止只改一边导致行为分叉）。
+func TestShadowsocksUDPParityNodeapiVsDriver(t *testing.T) {
+	methods := []string{
+		"2022-blake3-aes-256-gcm",
+		"2022-blake3-aes-128-gcm",
+		"aes-256-gcm",
+		"chacha20-ietf-poly1305",
+	}
+	for _, method := range methods {
+		t.Run(method, func(t *testing.T) {
+			// 历史旧数据的真实形状：只有 method + password。
+			legacy := `{"method":"` + method + `","password":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="}`
+			stream := `{"network":"tcp","security":"none"}`
+
+			nodeData := &nodeapi.RenderData{
+				Node: nodeapi.RenderNode{ID: 1, Name: "T", Host: "t.example.com", DriverType: "xray"},
+				Inbounds: []nodeapi.RenderInbound{{
+					ID: 1, Tag: "ss", Protocol: "shadowsocks", Port: 2097, Listen: "0.0.0.0",
+					Settings: json.RawMessage(legacy), StreamSettings: json.RawMessage(stream),
+				}},
+			}
+			driverData := &xray.Data{
+				Node: xray.Node{ID: 1, Name: "T", Host: "t.example.com", DriverType: "xray"},
+				Inbounds: []xray.Inbound{{
+					ID: 1, Tag: "ss", Protocol: "shadowsocks", Port: 2097, Listen: "0.0.0.0",
+					Settings: json.RawMessage(legacy), StreamSettings: json.RawMessage(stream),
+				}},
+			}
+
+			nodeBody, err := nodeapi.RenderJSON(nodeData, nil)
+			if err != nil {
+				t.Fatalf("nodeapi 渲染失败: %v", err)
+			}
+			driverBody, err := xray.RenderJSON(driverData, nil)
+			if err != nil {
+				t.Fatalf("driver 渲染失败: %v", err)
+			}
+
+			nodeSettings := ssInboundSettingsOf(t, nodeBody)
+			driverSettings := ssInboundSettingsOf(t, driverBody)
+
+			if !bytes.Contains([]byte(nodeSettings), []byte(`"network":"tcp,udp"`)) {
+				t.Fatalf("%s: nodeapi（节点实际下发链路）没补 network，UDP 会被内核静默丢弃\n%s", method, nodeSettings)
+			}
+			if !bytes.Contains([]byte(driverSettings), []byte(`"network":"tcp,udp"`)) {
+				t.Fatalf("%s: driver/xray 没补 network\n%s", method, driverSettings)
+			}
+			if nodeSettings != driverSettings {
+				t.Fatalf("%s: 两份实现的 settings 不一致（只改了一边）\n nodeapi: %s\n driver:  %s",
+					method, nodeSettings, driverSettings)
+			}
+		})
+	}
+}
+

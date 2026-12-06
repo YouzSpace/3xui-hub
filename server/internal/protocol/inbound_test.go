@@ -78,3 +78,37 @@ func TestBuildInboundSocksRequiresAuth(t *testing.T) {
 		t.Fatalf("失败文案不符：%q", *failed)
 	}
 }
+
+// ssPSK 是 32 字节的合法 SS-2022 服务端 PSK（aes-256-gcm 要求正好 32 字节）。
+const ssPSK = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+
+// TestBuildInboundShadowsocksAlwaysEnablesUDP 锁定 SS 入站必须带 network="tcp,udp"。
+//
+// 背景：xray 的 NetworkList.Build() 在 network 字段缺省（nil）时只返回 [TCP]
+// （infra/conf/common.go），即「不写这个键 = 入站只监听 TCP」。UDP 报文到内核后
+// 没有对应 socket，被静默丢弃，表现为纯 TCP 应用（Telegram、直连 IP）正常、
+// 而所有 DNS（UDP 53）全挂 —— 正是「浏览器报找不到 DNS、TG 却正常」的成因。
+// 这个断言防止以后有人把 network 键优化掉。
+func TestBuildInboundShadowsocksAlwaysEnablesUDP(t *testing.T) {
+	for _, method := range []string{"2022-blake3-aes-256-gcm", "2022-blake3-aes-128-gcm", "aes-256-gcm"} {
+		t.Run(method, func(t *testing.T) {
+			in := map[string]string{"ss_method": method, "ss_password": ssPSK}
+			if method == "2022-blake3-aes-128-gcm" {
+				// aes-128 要 16 字节 PSK，否则会走「现场生成」分支（测试里生成必然失败）。
+				in["ss_password"] = "AAECAwQFBgcICQoLDA0ODw=="
+			}
+			ctx, _ := newCtx(in, map[string]string{"method": "2022-blake3-aes-256-gcm"})
+			out, ok, handled := p.BuildInboundSettings("shadowsocks", ctx)
+			if !handled || !ok {
+				t.Fatalf("%s 应 handled 且 ok，got handled=%v ok=%v", method, handled, ok)
+			}
+			got := string(p.Encode(out))
+			if !strings.Contains(got, `"network":"tcp,udp"`) {
+				t.Fatalf("%s 入站缺少 network=tcp,udp（UDP 会被内核静默丢弃，DNS 全挂）：%s", method, got)
+			}
+			if !strings.Contains(got, `"method":"`+method+`"`) {
+				t.Fatalf("%s 入站 method 不符：%s", method, got)
+			}
+		})
+	}
+}
