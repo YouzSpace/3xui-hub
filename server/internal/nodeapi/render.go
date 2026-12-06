@@ -259,6 +259,37 @@ func renderInbounds(d *RenderData, key []byte) (Array, error) {
 	return out, nil
 }
 
+// ensureShadowsocksUDP 给 shadowsocks 入站补上 network="tcp,udp"（存量数据兜底）。
+//
+// 为什么必须在渲染层做：新建/编辑入站时 protocol/shadowsocks 的 buildInbound 已经会
+// 写这个键，但**已落库的历史行没有**。xray 的 NetworkList.Build() 在字段缺省（nil）时
+// 只返回 [TCP]（xray-core infra/conf/common.go），于是入站**只监听 TCP**：UDP 报文到了
+// 内核没有对应的 socket，被静默丢弃 —— 不报错、不留日志。
+//
+// 典型症状极误导：纯 TCP 应用完全正常（Telegram、直接填 IP 的 App），但设备上所有 DNS
+// （UDP 53）全挂，浏览器报「找不到 DNS」，看起来像代理没连上。谁的 DNS 走隧道谁就挂：
+// v2rayNG 默认不开本地 DNS，DNS 包会被塞进隧道 → 全挂；PC 系统代理与 FlClash（内置
+// DNS 自己解析）只发 TCP → 完全正常。
+//
+// 渲染层兜底而不是写一次性 UPDATE：面板重启即自动生效，老库升级不用跑 SQL。
+// 只对 shadowsocks 且缺该键时补；管理员显式写过的值（含刻意只开 tcp）一律不动。
+//
+// ⚠️ 注意：driver/xray/render 里有一份**平行实现**（xray/config.go 的同名函数），
+// 两边都要改。udp_guard_parity_test.go 对拍的是 routing 护栏，入站 settings 这块
+// 没有自动对拍，所以容易漏 —— 改这里时务必同步那边。
+func ensureShadowsocksUDP(ib RenderInbound, settings Object) Object {
+	if ib.Protocol != "shadowsocks" {
+		return settings
+	}
+	if v, ok := settings.Get("network"); ok && stringOf(v) != "" {
+		return settings
+	}
+	out := settings.Clone()
+	// tcp,udp 是 xray 认的逗号串（NetworkList.UnmarshalJSON 走字符串分支）。
+	out.Set("network", "tcp,udp")
+	return out
+}
+
 func renderInbound(d *RenderData, ib RenderInbound, key []byte, withStream bool) (Object, error) {
 	settingsVal, err := ParseJSON(ib.Settings)
 	if err != nil {
@@ -268,6 +299,7 @@ func renderInbound(d *RenderData, ib RenderInbound, key []byte, withStream bool)
 	if settings == nil {
 		settings = Object{}
 	}
+	settings = ensureShadowsocksUDP(ib, settings)
 
 	clients, hasClients, err := clientsFor(d, ib)
 	if err != nil {
