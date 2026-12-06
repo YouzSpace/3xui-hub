@@ -165,6 +165,11 @@ func protocolCases() []protocolCase {
 	in["ws_host"] = "cdn.example.com"
 	cases = append(cases, protocolCase{name: "vless-tls-ws", input: in})
 
+	// 对外端口（入口网关 / CDN 前置端口）：入站仍监听 8443，订阅下发 30001。
+	in = inboundInput("vless")
+	in["client_port"] = 30001
+	cases = append(cases, protocolCase{name: "vless-client-port", input: in})
+
 	in = inboundInput("vless")
 	in["network"] = "xhttp"
 	in["xhttp_path"] = "/xhttp"
@@ -474,6 +479,7 @@ func runProtocolCase(t *testing.T, d *NodeDomain, tc protocolCase) string {
 	fmt.Fprintf(&out, "reality_private_key=%s\n", ptrText(in.RealityPrivateKey))
 	fmt.Fprintf(&out, "salamander_password=%s\n", ptrText(in.SalamanderPassword))
 	fmt.Fprintf(&out, "client_host=%s\n", ptrText(in.ClientHost))
+	fmt.Fprintf(&out, "client_port=%s\n", ptrInt(in.ClientPort))
 
 	// 回显：模拟落库后的一行（id / 创建时间是库给的，这里固定）。
 	createdAt := time.Date(2026, 11, 20, 10, 30, 0, 0, time.UTC)
@@ -486,6 +492,7 @@ func runProtocolCase(t *testing.T, d *NodeDomain, tc protocolCase) string {
 		Port:               in.Port,
 		Listen:             in.Listen,
 		ClientHost:         in.ClientHost,
+		ClientPort:         in.ClientPort,
 		Settings:           in.Settings,
 		StreamSettings:     in.StreamSettings,
 		Sniffing:           in.Sniffing,
@@ -561,4 +568,12 @@ func ptrText(s *string) string {
 		return "<nil>"
 	}
 	return *s
+}
+
+// ptrInt 把可选整数渲染成快照文本。
+func ptrInt(v *int64) string {
+	if v == nil {
+		return "<nil>"
+	}
+	return itoaInt64(*v)
 }

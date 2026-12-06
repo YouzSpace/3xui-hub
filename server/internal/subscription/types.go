@@ -120,6 +120,10 @@ type XrayInbound struct {
 	// ClientHost 是「客户端连接地址」覆盖（CDN 域名 / 另一个地址）；
 	// 非空时订阅链接的地址用它，端口仍用本入站端口。
 	ClientHost     string
+	// ClientPort 是「客户端连接端口」覆盖（入口网关映射端口 / CDN 前置端口）。
+	// 0 = 用本入站 Port（老数据与升级前行为完全一致）；非 0 = 链接下发该端口，
+	// 节点侧仍监听真实 Port。
+	ClientPort     int64
 	// ClientTargets 是下发客户端（issue #152）：["xray","clash","singbox"] 的子集。
 	// **空 = 公共组 = 三个客户端都发**（老数据、未分组入站的行为完全不变）。
 	ClientTargets  []string

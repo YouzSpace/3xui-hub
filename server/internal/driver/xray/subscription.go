@@ -56,6 +56,7 @@ func SubscriptionURIs(node Node, inbounds []Inbound, user User) []string {
 			Remark:         remark,
 			Protocol:       ib.Protocol,
 			Port:           ib.Port,
+			ClientPort:     ib.ClientPort,
 			Settings:       string(ib.Settings),
 			StreamSettings: string(ib.StreamSettings),
 		}

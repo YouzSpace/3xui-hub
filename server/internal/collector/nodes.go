@@ -185,7 +185,7 @@ func (s *xraySource) UserByID(ctx context.Context, id int64) (*xray.UserRecord, 
 // EnabledInbounds 对齐 XrayInbound::enabledFor(): enabled=1 ORDER BY sort, id。
 func (s *xraySource) EnabledInbounds(ctx context.Context, nodeID int64) ([]xray.Inbound, error) {
 	rows, err := s.c.db.QueryContext(ctx,
-		"SELECT id, tag, remark, protocol, port, listen, settings, stream_settings, sniffing, reality_private_key "+
+		"SELECT id, tag, remark, protocol, port, listen, client_port, settings, stream_settings, sniffing, reality_private_key "+
 			"FROM xray_inbounds WHERE node_id = ? AND enabled = 1 ORDER BY sort, id", nodeID)
 	if err != nil {
 		return nil, fmt.Errorf("查询 xray 入站失败: %w", err)
@@ -199,10 +199,14 @@ func (s *xraySource) EnabledInbounds(ctx context.Context, nodeID int64) ([]xray.
 			remark, settings, stream sql.NullString
 			sniff                    sql.NullString
 			realityPrivateKey        sql.NullString
+			clientPort               sql.NullInt64
 		)
-		if err := rows.Scan(&ib.ID, &ib.Tag, &remark, &ib.Protocol, &ib.Port, &ib.Listen,
+		if err := rows.Scan(&ib.ID, &ib.Tag, &remark, &ib.Protocol, &ib.Port, &ib.Listen, &clientPort,
 			&settings, &stream, &sniff, &realityPrivateKey); err != nil {
 			return nil, fmt.Errorf("读取 xray 入站失败: %w", err)
+		}
+		if clientPort.Valid {
+			ib.ClientPort = clientPort.Int64
 		}
 		if remark.Valid {
 			v := remark.String

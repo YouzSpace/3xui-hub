@@ -95,6 +95,9 @@ type Inbound struct {
 	Protocol          string
 	Port              int64
 	Listen            string
+	// ClientPort 是订阅链接里给客户端用的端口（入口网关 / CDN 前置端口）；
+	// 0 = 用 Port（老数据与升级前行为完全一致）。
+	ClientPort        int64
 	Settings          json.RawMessage
 	StreamSettings    json.RawMessage
 	Sniffing          json.RawMessage

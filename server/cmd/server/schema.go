@@ -274,6 +274,12 @@ func ensureSchema(db *sql.DB) error {
 		// client_host：某些入站要走 CDN（客户端连 CDN 域名，回源才连节点地址），
 		// 订阅链接里的地址需要按入站覆盖节点地址；空 = 维持原行为。
 		{"xray_inbounds", "client_host", "varchar(255) COLLATE utf8mb4_unicode_ci"},
+		// client_port：订阅链接里给客户端用的端口（入口网关 / CDN 前置端口）。
+		// NULL = 沿用入站自己的 port（老数据与升级前行为完全一致）；有值 = 下发该端口，
+		// 节点侧仍监听真实 port。与 client_host 配对，解决「地址能改、端口不能改」
+		// 导致「入口机:映射端口」下发不出去的问题。
+		{"xray_inbounds", "client_port", "int unsigned DEFAULT NULL COMMENT '订阅链接里给客户端用的端口，NULL=用入站 port'"},
+
 		// 入站级分组（3.1.0）：NULL = 跟随节点地区（老数据行为完全不变），
 		// 非 NULL = 该入站属于这个地区；订阅按 COALESCE(入站, 节点) 过滤。
 		{"xray_inbounds", "region_id", "bigint unsigned DEFAULT NULL COMMENT '归属地区 id，NULL=跟随节点地区'"},
