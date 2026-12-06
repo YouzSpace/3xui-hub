@@ -53,6 +53,7 @@ func (p *dujiaoPlatform) ping(c *gin.Context, svc *Service) {
 		siteName = "ControlHub"
 	}
 	writeJSON(c, gin.H{
+		"ok":               true,
 		"site_name":        siteName,
 		"protocol_version": "1.0",
 		"user_id":          client.ID,
@@ -61,9 +62,27 @@ func (p *dujiaoPlatform) ping(c *gin.Context, svc *Service) {
 	})
 }
 
-// categories 我们不支持分类，明确回 supported=false（对方会退化到平铺）。
+// categories 商品分类。
+//
+// 对方要求每个商品有分类，返回空列表时导入会报
+// "upstream product has no category, select a local category manually"。
+// 我们所有商品都是套餐，统一归到一个虚拟分类「套餐」，
+// 对方勾了「自动创建本地同名分类」就会按 slug=plans 建一次，之后复用。
 func (p *dujiaoPlatform) categories(c *gin.Context, svc *Service) {
-	writeJSON(c, gin.H{"supported": false, "categories": []any{}})
+	writeJSON(c, gin.H{
+		"ok":        true,
+		"supported": true,
+		"categories": []gin.H{
+			{
+				"id":         1,
+				"parent_id":  0,
+				"slug":       "plans",
+				"name":       gin.H{"zh-CN": "套餐"},
+				"icon":       "",
+				"sort_order": 0,
+			},
+		},
+	})
 }
 
 // listProducts 商品列表。
@@ -126,7 +145,7 @@ func (p *dujiaoPlatform) getProduct(c *gin.Context, svc *Service) {
 		p.abortService(c, err)
 		return
 	}
-	writeJSON(c, dujiaoProduct(*item))
+	writeJSON(c, gin.H{"ok": true, "product": dujiaoProduct(*item)})
 }
 
 // createOrder 下单。
@@ -200,10 +219,11 @@ func (p *dujiaoPlatform) getOrder(c *gin.Context, svc *Service) {
 			"status":  "delivered",
 			"payload": buildDeliveryPayload(o.Delivery),
 			"delivery_data": gin.H{
-				"email":       o.Delivery.Email,
-				"login_url":   o.Delivery.LoginURL,
-				"expired_at":  o.Delivery.ExpiredAt,
-				"is_new_user": o.Delivery.IsNewUser,
+				"email":            o.Delivery.Email,
+				"login_url":        o.Delivery.LoginURL,
+				"subscription_url": o.Delivery.SubscriptionURL,
+				"expired_at":       o.Delivery.ExpiredAt,
+				"is_new_user":      o.Delivery.IsNewUser,
 			},
 		}
 	}
@@ -282,14 +302,16 @@ func dujiaoProduct(it Product) gin.H {
 		"original_price":   listPrice,
 		"currency":         "CNY",
 		"fulfillment_type": "auto",
-		// 下单前必须拿到买家邮箱：同一邮箱续费，新邮箱建号
+		// 下单前必须拿到买家邮箱：同一邮箱续费，新邮箱建号。
+		// label/placeholder 必须是多语言 map（{"zh-CN": "..."}）——对方
+		// parseLocaleTextMapStrict 只认 map，纯字符串会判「表单配置不合法」。
 		"manual_form_schema": gin.H{
 			"fields": []gin.H{
-				{"key": "email", "label": "邮箱（续费请填上次的同一个）", "type": "email", "required": true},
+				{"key": "email", "label": gin.H{"zh-CN": "邮箱（续费请填上次的同一个）"}, "type": "email", "required": true},
 			},
 		},
 		"is_active":   it.IsActive,
-		"category_id": 0,
+		"category_id": 1, // 统一归到 categories 里的「套餐」分类，导入才能自动建本地分类
 		"skus": []gin.H{
 			{
 				"id":             it.ID, // SKU 与套餐一一对应
@@ -348,6 +370,9 @@ func buildDeliveryPayload(d *Delivery) string {
 		return ""
 	}
 	var b strings.Builder
+	if d.SubscriptionURL != "" {
+		b.WriteString("订阅链接：" + d.SubscriptionURL + "\n")
+	}
 	b.WriteString("登录地址：" + d.LoginURL + "\n")
 	b.WriteString("账号：" + d.Email + "\n")
 	if d.Password != "" {

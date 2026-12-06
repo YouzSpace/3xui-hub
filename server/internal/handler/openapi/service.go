@@ -252,11 +252,12 @@ type OrderResult struct {
 
 // Delivery 交付给买家的账号信息。
 type Delivery struct {
-	Email     string
-	Password  string // 只在首次开通时返回一次；续费时为空
-	LoginURL  string
-	ExpiredAt string
-	IsNewUser bool
+	Email           string `json:"email"`
+	Password        string `json:"password,omitempty"` // 只在首次开通时返回一次；续费时为空
+	LoginURL        string `json:"login_url"`
+	SubscriptionURL string `json:"subscription_url,omitempty"` // 订阅链接（买家导入客户端用）
+	ExpiredAt       string `json:"expired_at,omitempty"`
+	IsNewUser       bool   `json:"is_new_user"`
 }
 
 // GetOrder 查单个订单（必须属于该对接方）。
@@ -293,12 +294,14 @@ func (s *Service) GetOrder(ctx context.Context, client *Client, orderID uint64) 
 		r.PaidAt = &paid.Time
 	}
 
-	// 交付信息：查单时下游要能看到账号和到期时间。
-	// 密码只在「下单那一次」的响应里给（等于一次性），这里不重复暴露。
-	if r.Email != "" {
+	// 交付信息：查单时下游要能看到账号、订阅链接和到期时间。
+	// 优先读下单时存下的快照（含密码、is_new_user），没有快照才按当前用户重算。
+	if d := s.loadDelivery(ctx, orderID); d != nil {
+		r.Delivery = d
+	} else if r.Email != "" {
 		var userID uint64
 		if err := s.db.QueryRowContext(ctx,
-			"SELECT user_id FROM orders WHERE id = ?", orderID).Scan(&userID); err == nil {
+			"SELECT COALESCE(user_id,0) FROM orders WHERE id = ?", orderID).Scan(&userID); err == nil && userID > 0 {
 			if d := s.buildDelivery(ctx, userID, r.Email, "", false); d != nil {
 				r.Delivery = d
 			}

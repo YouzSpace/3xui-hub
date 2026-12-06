@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
@@ -18,6 +19,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+
+	lcrypto "controlhub-server/internal/crypto"
 
 	"controlhub-server/internal/handler/api"
 )
@@ -114,6 +117,17 @@ func (s *Service) CreateOrder(ctx context.Context, client *Client, req CreateOrd
 			s.logger.Printf("openapi: 退款失败（需人工处理）client=%d order=%s amount=%d err=%v",
 				client.ID, orderNo, amount, rerr)
 		}
+		// 唯一索引撞车 = 同一个下游订单号的另一个请求已经建好单了。
+		// 这次的钱刚退回去，把已存在的那一单原样返回，下游看到的应该是成功而不是 500。
+		if isDuplicateKeyErr(err) && strings.TrimSpace(req.ApiOrderNo) != "" {
+			if existing, ferr := s.store.FindOrderByApiNo(ctx, client.ID, req.ApiOrderNo); ferr == nil && existing > 0 {
+				if o, gerr := s.GetOrder(ctx, client, existing); gerr == nil {
+					s.logger.Printf("openapi: 并发同号撞车，返回已存在订单 client=%d api_order_no=%s order=%d",
+						client.ID, req.ApiOrderNo, existing)
+					return &CreateOrderResult{Order: o}, nil
+				}
+			}
+		}
 		return nil, err
 	}
 
@@ -149,7 +163,55 @@ func (s *Service) CreateOrder(ctx context.Context, client *Client, req CreateOrd
 
 	delivery := s.buildDelivery(ctx, userID, email, plainPassword, isNewUser)
 	order.Delivery = delivery
+	// 存快照：下游轮询查单（getOrder）时拿得到密码、订阅链接和 is_new_user。
+	s.saveDelivery(ctx, orderID, delivery)
 	return &CreateOrderResult{Order: order, Delivery: delivery}, nil
+}
+
+// saveDelivery 把交付信息加密后存到订单行。
+// 下游一般「下单时拿不到交付内容，靠轮询 getOrder」，所以必须落库，
+// 否则第二次查单重建 delivery 时密码和 is_new_user 就丢了。
+func (s *Service) saveDelivery(ctx context.Context, orderID uint64, d *Delivery) {
+	if d == nil || orderID == 0 || len(s.appKey) == 0 {
+		return
+	}
+	raw, err := json.Marshal(d)
+	if err != nil {
+		return
+	}
+	enc, err := lcrypto.EncryptString(string(raw), s.appKey)
+	if err != nil {
+		s.logger.Printf("openapi: 加密交付信息失败 order=%d err=%v", orderID, err)
+		return
+	}
+	if _, err := s.db.ExecContext(ctx,
+		"UPDATE orders SET delivery_enc = ?, updated_at = NOW() WHERE id = ?", enc, orderID); err != nil {
+		s.logger.Printf("openapi: 保存交付信息失败 order=%d err=%v", orderID, err)
+	}
+}
+
+// loadDelivery 读订单里存的交付快照，没有或解不开返回 nil。
+func (s *Service) loadDelivery(ctx context.Context, orderID uint64) *Delivery {
+	if orderID == 0 || len(s.appKey) == 0 {
+		return nil
+	}
+	var enc sql.NullString
+	if err := s.db.QueryRowContext(ctx,
+		"SELECT COALESCE(delivery_enc,'') FROM orders WHERE id = ?", orderID).Scan(&enc); err != nil || enc.String == "" {
+		return nil
+	}
+	plain, err := lcrypto.DecryptString(enc.String, s.appKey)
+	if err != nil {
+		return nil
+	}
+	var d Delivery
+	if err := json.Unmarshal([]byte(plain), &d); err != nil {
+		return nil
+	}
+	if d.Email == "" {
+		return nil
+	}
+	return &d
 }
 
 // failOrder 开通失败时把订单标 failed 并把钱退回对接方余额。
@@ -284,6 +346,12 @@ func (s *Service) buildDelivery(ctx context.Context, userID uint64, email, plain
 	}
 	if base := s.siteBaseURL(ctx); base != "" {
 		d.LoginURL = base
+		// 订阅链接：买家拿到就能直接导入客户端，这是交付里最有用的东西。
+		var token string
+		if err := s.db.QueryRowContext(ctx,
+			"SELECT COALESCE(token,'') FROM users WHERE id = ?", userID).Scan(&token); err == nil && token != "" {
+			d.SubscriptionURL = strings.TrimRight(base, "/") + "/api/sub/" + token
+		}
 	}
 	return d
 }
@@ -333,6 +401,18 @@ func randInt(max int) int {
 		return int(time.Now().UnixNano() % int64(max))
 	}
 	return int(n.Int64())
+}
+
+// isDuplicateKeyErr 判断是否唯一键冲突（MySQL 1062 Duplicate entry）。
+//
+// 下单靠 (api_client_id, api_order_no) 的唯一索引兜幂等：并发同号时第二个
+// 请求会在写库这一步被拒，此时应当返回已存在的那一单，而不是抛 500。
+func isDuplicateKeyErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "duplicate entry") || strings.Contains(msg, "error 1062")
 }
 
 func randomHex(n int) string {

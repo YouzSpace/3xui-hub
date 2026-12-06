@@ -69,8 +69,16 @@ func TestClaimSignatureRejectsReplay(t *testing.T) {
 	if !claimSignature(sig, now) {
 		t.Fatal("第一次应该放行")
 	}
-	if claimSignature(sig, now) {
-		t.Fatal("同一签名第二次必须拒绝（防重放）")
+	// 同一秒内的重复签名是客户端并发（对方刷新列表会并发打同一接口），必须放行
+	if !claimSignature(sig, now) {
+		t.Fatal("同一秒的重复签名应视为并发放行")
+	}
+	if !claimSignature(sig, now.Add(1500*time.Millisecond)) {
+		t.Fatal("2 秒内的重复签名应视为并发放行")
+	}
+	// 超过并发窗口再出现同一个签名 = 重放，必须拒绝
+	if claimSignature(sig, now.Add(3*time.Second)) {
+		t.Fatal("超过窗口的重复签名必须拒绝（防重放）")
 	}
 	// 过期后（超过 2×60 秒）清理，可以再次出现（旧签名已不在表里）
 	if !claimSignature("another-sig", now.Add(5*time.Minute)) {

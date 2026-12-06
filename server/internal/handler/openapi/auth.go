@@ -241,7 +241,8 @@ func (s *Service) HMACAuth(platform string) gin.HandlerFunc {
 			abortJSON(c, http.StatusUnauthorized, "bad_signature", "签名校验失败")
 			return
 		}
-		// 60 秒内同一个签名只能来一次（防重放）
+		// 同一个签名短时间内重复 = 客户端并发，claimSignature 内部放行；
+		// 隔一段时间再出现才按重放拒绝。
 		if !claimSignature(sig, s.now()) {
 			abortJSON(c, http.StatusUnauthorized, "replayed", "该请求已处理过")
 			return
@@ -283,7 +284,13 @@ func claimSignature(sig string, now time.Time) bool {
 		}
 		lastSweep = now
 	}
-	if _, used := sigTable[sig]; used {
+	if at, used := sigTable[sig]; used {
+		// 同一秒内的重复签名是客户端的并发请求（对方刷新列表时会对同一个
+		// 接口并发发起两次，时间戳精度到秒 → 签名完全相同），不能当成重放拒掉。
+		// 真正的重放由 timestamp 窗口 + 下单幂等键（api_order_no）兜底。
+		if now.Sub(at) < 2*time.Second {
+			return true
+		}
 		return false
 	}
 	sigTable[sig] = now

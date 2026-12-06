@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 )
 
 // ensureSchema 启动时做增量建表 / 加列（全部幂等，老用户升级不用手跑 SQL）。
@@ -349,6 +350,9 @@ func ensureSchema(db *sql.DB) error {
 		{"orders", "api_client_id", "bigint unsigned NOT NULL DEFAULT 0 COMMENT 'API 对接方 id，0=面板自营'"},
 		// 下游自己的订单号，幂等键：同一个号重复提交直接返回原订单，不重复扣款。
 		{"orders", "api_order_no", "varchar(64) DEFAULT NULL COMMENT '下游订单号（幂等键）'"},
+		// 交付信息快照（APP_KEY 加密的 JSON）：下游靠轮询 getOrder 拿交付内容，
+		// 而密码和 is_new_user 只有下单那一次能生成，必须落库，不能每次重建。
+		{"orders", "delivery_enc", "text NULL COMMENT '交付信息快照（加密 JSON），getOrder 复用'"},
 		// 用户发验证码 / 找回密码的审计（任务 D）：只记「发给了谁」，不落明文邮箱。
 		// to_email 存掩码，to_email_hash 存 HMAC-SHA256(小写 trim 后的邮箱, APP_KEY)，
 		// 同一收件人可跨记录比对，但库被拖走也无法还原邮箱。ip 记发起请求的直连地址。
@@ -392,8 +396,23 @@ func ensureSchema(db *sql.DB) error {
 		{"xray_inbounds", "idx_xray_inbounds_region", "(`region_id`)"},
 		// 批次号（#地区功能-10）：撤销按 batch_id 取整批记录，历史列表也可能按它筛。
 		{"user_node_migrations", "idx_batch", "(`batch_id`)"},
+		// 幂等键：并发同号请求只能落一单。应用层是「先查后建」，两个请求同时
+		// 通过检查会各扣一次钱、各写一单；唯一索引把第二个挡在写库这一步。
+		// api_order_no 为 NULL（面板自营单）不受唯一约束影响。
+		{"orders", "orders_api_client_order_no_uniq", "UNIQUE (`api_client_id`,`api_order_no`)"},
 		// 独占 socks 池（#地区功能-17）：每次下单都是「在池子里找一条未售出的」，
 		// 没有这个索引就是全表扫 + 拿不到行锁。
+	}
+	// 老库可能存在重复 api_order_no（应用层竞态留下的），直接建唯一索引会
+	// 失败并阻断启动。先把后到的那几单的幂等键置空（订单本身保留），再建索引。
+	if _, err := db.Exec(
+		"UPDATE orders o JOIN (" +
+			"SELECT api_client_id, api_order_no, MIN(id) AS keep_id FROM orders " +
+			"WHERE api_order_no IS NOT NULL AND api_order_no <> '' " +
+			"GROUP BY api_client_id, api_order_no HAVING COUNT(*) > 1" +
+			") d ON d.api_client_id = o.api_client_id AND d.api_order_no = o.api_order_no " +
+			"SET o.api_order_no = NULL WHERE o.id <> d.keep_id"); err != nil {
+		return fmt.Errorf("清理重复下游订单号失败: %w", err)
 	}
 	for _, idx := range indexes {
 		if err := ensureIndex(db, idx.table, idx.name, idx.definition); err != nil {
@@ -420,7 +439,13 @@ func ensureIndex(db *sql.DB, table, index, columns string) error {
 	if n > 0 {
 		return nil
 	}
-	if _, err := db.Exec("ALTER TABLE `" + table + "` ADD INDEX `" + index + "` " + columns); err != nil {
+	// definition 以 "UNIQUE " 开头时建唯一索引（幂等键这类要靠库兜底的场景）。
+	unique := ""
+	if strings.HasPrefix(columns, "UNIQUE ") {
+		unique = "UNIQUE "
+		columns = strings.TrimPrefix(columns, "UNIQUE ")
+	}
+	if _, err := db.Exec("ALTER TABLE `" + table + "` ADD " + unique + "INDEX `" + index + "` " + columns); err != nil {
 		return fmt.Errorf("增量加索引 %s.%s 失败: %w", table, index, err)
 	}
 	return nil
