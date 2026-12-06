@@ -114,8 +114,46 @@ async function mountTurnstile() {
   })
 }
 
+// ALTCHA 已拿到的 payload，只在这里记一份：props.modelValue 要等父组件重渲染才更新，
+// 同一个 tick 里读它还是旧值，用它做「要不要补验」的判断会重复验证。
+let altchaPayload = ''
+// 已经挂过 statechange 的元素。元素被 v-if 重建后身份会变，据此决定是否重挂。
+let altchaBoundEl = null
+
+/**
+ * ALTCHA 状态回调。只认「已验证」和「出错」，其余状态（unverified / verifying / expired）
+ * 一律把 token 清空 —— 留着旧 payload 提交上去会被后端判过期/重放。
+ */
+function onAltchaState(ev) {
+  const detail = ev.detail || {}
+  if (detail.state === 'verified' && detail.payload) {
+    altchaPayload = detail.payload
+    emit('update:modelValue', detail.payload)
+    emit('verified')
+    return
+  }
+  altchaPayload = ''
+  emit('update:modelValue', '')
+  if (detail.state === 'error') {
+    emit('error', { provider: 'altcha', reason: 'verify-error' })
+  }
+}
+
 /** ALTCHA v3：官方 Web Component（PBKDF2），challenge 从本服务拉。 */
 async function mountAltcha() {
+  await nextTick()
+  if (!widgetEl.value) return
+  // 监听必须抢在脚本加载之前挂上。时序：/vendor/altcha.js 一执行就 customElements.define，
+  // 页面里的 <altcha-widget> 当场升级，auto=onload 在 10ms 后开始验，验完只派发一次
+  // statechange（状态没再变化就不重发）。
+  // 原实现把 addEventListener 放在「脚本 + 中文 i18n」两个 await 之后：i18n 是独立的一次
+  // 网络请求，慢一个 RTT（首访、弱网、跨境）就会让验证先跑完 —— 事件在没人监听时发完，
+  // token 永远空着，界面表现为「widget 自己显示已验证，按钮却卡在『验证中…』」，
+  // 刷新一次（两个 vendor 脚本进缓存，i18n 那趟塌成 0ms）才恢复正常。
+  if (altchaBoundEl !== widgetEl.value) {
+    widgetEl.value.addEventListener('statechange', onAltchaState)
+    altchaBoundEl = widgetEl.value
+  }
   // 脚本随面板一起分发（public/vendor/altcha.js → 打进二进制），
   // 不从 CDN 拉：国内访问 jsdelivr 经常连不上，一挂整个验证就没了，
   // 而这套方案的全部意义就是「不依赖第三方」。
@@ -130,19 +168,12 @@ async function mountAltcha() {
   await loadScriptOnce('/vendor/altcha-zh-cn.js').catch(() => {})
   await nextTick()
   if (!widgetEl.value) return
-  // 属性（challenge / auto / language）都写在模板上：
-  // auto=onload 只在元素插入 DOM 的那一刻被读到，事后 setAttribute 不生效，
-  // 结果就是永远停在「点击才开始」的待验证状态。
-  widgetEl.value.addEventListener('statechange', (ev) => {
-    const detail = ev.detail || {}
-    if (detail.state === 'verified' && detail.payload) {
-      emit('update:modelValue', detail.payload)
-      emit('verified')
-    } else if (detail.state === 'error') {
-      emit('update:modelValue', '')
-      emit('error', { provider: 'altcha', reason: 'verify-error' })
-    }
-  })
+  // 兜底：重新挂载（切主题、provider 变更后又切回）时元素可能已经是 verified，
+  // 而 teardown 已经把 token 清空，statechange 只在状态「变化」时派发，不会再补一次。
+  // 不主动 verify 就会稳定卡成「已验证 + 验证中…」。
+  if (!altchaPayload && widgetEl.value.getState?.() === 'verified') {
+    widgetEl.value.verify?.()
+  }
 }
 
 /** 普通脚本加载一次（用于 i18n 这类不注册自定义元素的文件）。 */
@@ -270,6 +301,7 @@ function teardown() {
     window.turnstile.remove(turnstileWidgetId)
     turnstileWidgetId = null
   }
+  altchaPayload = ''
   emit('update:modelValue', '')
 }
 
@@ -294,6 +326,7 @@ async function mountCurrent() {
 
 /** 提交失败后调用：token 已消耗，必须换新的。 */
 function reset() {
+  altchaPayload = ''
   emit('update:modelValue', '')
   if (activeProvider.value === 'turnstile' && window.turnstile && turnstileWidgetId !== null) {
     window.turnstile.reset(turnstileWidgetId)
