@@ -84,7 +84,7 @@ func newHopCleanupDomain(store *hopCleanupStore) *NodeDomain {
 }
 
 func hopTestNode(agentVersion string) *NodeRecord {
-	node := &NodeRecord{ID: 42, Name: "MYKL1", Host: "node4.example.com", DriverType: "xray"}
+	node := &NodeRecord{ID: 42, Name: "MYKL1", Host: "mykl1.example.com", DriverType: "xray"}
 	if agentVersion != "" {
 		node.DriverConfigRaw = []byte(`{"agent_version":"` + agentVersion + `"}`)
 	}

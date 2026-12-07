@@ -19,7 +19,7 @@ func TestXrayVlessURIAddsFlowOnTCPWithTLSOrReality(t *testing.T) {
 		wantFlow bool
 	}{
 		{
-			// 线上那台：vless + tcp + TLS（node3.example.com:9943）
+			// 线上那台：vless + tcp + TLS（us1.example.com:9943）
 			name:     "tcp+tls",
 			stream:   `{"network":"tcp","security":"tls","tlsSettings":{"serverName":"us1.example.com"}}`,
 			wantFlow: true,

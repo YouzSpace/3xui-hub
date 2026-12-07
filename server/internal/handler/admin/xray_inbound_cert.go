@@ -144,8 +144,8 @@ func pickCertForHysteria(certs []XrayCertificate, sni, nodeHost string, now time
 	// 知道该用哪个域名却一张都不匹配 → 拒绝兜底，让调用方报错。
 	//
 	// 这里**故意不做「到期最晚的一张」兜底**：证书域名不匹配时客户端按 SNI 握手必失败，
-	// 面板却显示建站成功，比直接报错危险得多。线上真踩过：给 KR01 建 HY2 时库里没有
-	// node1.example.com，兜底挑了 node2.example.com，入站看着正常、实际连不上。
+	// 面板却显示建站成功，比直接报错危险得多。线上真踩过：给某台节点建 HY2 时库里没有
+	// 它的域名，兜底挑了另一个域名，入站看着正常、实际连不上。
 	if sni != "" || host != "" {
 		return 0, len(live), material
 	}

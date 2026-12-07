@@ -460,7 +460,7 @@ const toggleInbound = (proto, id) => {
   }
 }
 
-// 解析面板地址（如 https://jp3.example.com:40924/admin-path/）
+// 解析面板地址（如 https://panel.example.com:40924/admin-path/）
 // 自动拆出 scheme/host/port/web_base_path，拆不出的留空让用户手填。
 const parsePanelUrl = () => {
   const raw = panelUrl.value.trim()
