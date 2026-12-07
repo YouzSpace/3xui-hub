@@ -9,6 +9,8 @@
 #   controlhub-server-linux-amd64
 #   controlhub-server-linux-arm64
 #   controlhub-agent-linux-64
+#   controlhub-<version>-linux-amd64.tar.gz   （部署整包，新装/升级用）
+#   controlhub-<version>-linux-arm64.tar.gz
 #   checksums.txt
 # ============================================================
 version: 2
@@ -65,7 +67,8 @@ builds:
       # 用 index .Env 而不是 .Env.AGENT_VERSION：后者在变量缺失时模板直接报错。
       - '{{ if index .Env "AGENT_VERSION" }}-X main.agentVersion={{ index .Env "AGENT_VERSION" }}{{ end }}'
 
-# 不做 tar.gz：用户服务器直接 wget 裸二进制，脚本按上面那些固定名字拼 URL。
+# server / agent 仍出裸二进制（用户服务器直接 wget，脚本按上面那些固定名字拼 URL）；
+# 另出一份部署整包 tar.gz：装完不再 clone 仓库，包内自带后端二进制、3hub、建表 SQL 与节点资产。
 archives:
   - id: server-binary
     ids:
@@ -80,6 +83,44 @@ archives:
       - binary
     # agent 只有一个架构，名字沿用历史的「linux-64」（不是 linux-amd64）
     name_template: controlhub-agent-linux-64
+
+  # 部署整包：一个架构一个包，包名 controlhub-<ver>-linux-<arch>.tar.gz。
+  # 包内路径固定（install.sh / 3hub 按这些路径解压）：
+  #   controlhub-server / 3hub / schema/*.sql / assets/{manifest.json,node-install.sh,node-agent.sh}
+  # 脚本要能直接执行，3hub 与 node-*.sh 必须 0755。
+  - id: server-bundle
+    ids:
+      - server
+    formats:
+      - tar.gz
+    name_template: controlhub-{{ .Version }}-linux-{{ .Arch }}
+    # build 产物 server 二进制由 goreleaser 自动放进包根（controlhub-server）；
+    # 其余仓库文件按固定路径补齐，脚本类 0755。
+    files:
+      - src: 3hub
+        dst: 3hub
+        info:
+          mode: 0755
+      - src: server/schema/schema.sql
+        dst: schema/schema.sql
+        info:
+          mode: 0644
+      - src: server/schema/seed.sql
+        dst: schema/seed.sql
+        info:
+          mode: 0644
+      - src: assets/manifest.json
+        dst: assets/manifest.json
+        info:
+          mode: 0644
+      - src: assets/node-install.sh
+        dst: assets/node-install.sh
+        info:
+          mode: 0755
+      - src: assets/node-agent.sh
+        dst: assets/node-agent.sh
+        info:
+          mode: 0755
 
 checksum:
   name_template: checksums.txt

@@ -34,6 +34,9 @@ server/node_modules/
 # 临时诊断/备份产物，一律不进仓库
 sub_diag/
 
+# goreleaser 本地构建产物（dist/，只用于发版前验证，不入库）
+/dist/
+
 # 临时 worktree（并行任务隔离用，任务结束即删）
 .worktrees/
 

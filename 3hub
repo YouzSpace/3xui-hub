@@ -8,8 +8,12 @@ VERSION="1.0.0"
 # 行为与写死时完全一致。
 INSTALL_DIR="${INSTALL_DIR:-/www/wwwroot/3xui-hub}"
 # 运行时环境文件（Go 后端读仓库根 .env；install.sh 生成、3hub 改 APP_URL 都落这里）
+# 先记录调用方是否显式覆盖：update 走 tar 包新布局时，未显式覆盖就改用 shared/.env，
+# 其它 16 个命令仍按 INSTALL_DIR 计算，保持原行为。
+_HUB_ENV_FILE_EXPLICIT="${ENV_FILE:+1}"
 ENV_FILE="${ENV_FILE:-${INSTALL_DIR}/.env}"
 # systemd 单元路径（HUB_SYSTEMD_UNIT 仅供离线验证覆盖，正常部署不设置）
+_HUB_UNIT_EXPLICIT="${HUB_SYSTEMD_UNIT:+1}"
 HUB_SYSTEMD_UNIT="${HUB_SYSTEMD_UNIT:-/etc/systemd/system/controlhub.service}"
 # ACME HTTP-01 挑战目录：全机统一 /var/www/acme（与现有 nginx 各站点一致）。
 #
@@ -18,7 +22,8 @@ HUB_SYSTEMD_UNIT="${HUB_SYSTEMD_UNIT:-/etc/systemd/system/controlhub.service}"
 # 否则续期会在证书到期时静默失败。
 ACME_WEBROOT="/var/www/acme"
 # 数据库备份目录：3hub backup 与 Go 调度器同一个落点（env BACKUP_DIR 可覆盖）
-BACKUP_DIR="/var/backups/3xui-hub"
+_HUB_BACKUP_EXPLICIT="${BACKUP_DIR:+1}"
+BACKUP_DIR="${BACKUP_DIR:-/var/backups/3xui-hub}"
 
 # 颜色
 RED='\033[0;31m'
@@ -29,7 +34,20 @@ CYAN='\033[0;36m'
 NC='\033[0m'
 
 # 检查安装
+#
+# 两种布局的判定物不同，先让 deploy_layout_init 认布局（它会把 INSTALL_DIR 指向
+# current 软链、ENV_FILE 指向 shared/.env）：
+#   - 新布局（tar 包：releases/<ver>/ + current）：包里没有 server/go.mod，
+#     只能确认 current 软链在、且当前版本的二进制可执行；
+#   - 旧源码树：保持原判据（server/go.mod）。
 check_install() {
+    if deploy_layout_init; then
+        if [ ! -L "$CURRENT_LINK" ] || [ ! -x "$CURRENT_LINK/controlhub-server" ]; then
+            echo -e "${RED}错误: 3xui-hub 未安装或安装目录不正确（current 软链或后端二进制缺失）${NC}"
+            exit 1
+        fi
+        return 0
+    fi
     if [ ! -f "$INSTALL_DIR/server/go.mod" ]; then
         echo -e "${RED}错误: 3xui-hub 未安装或安装目录不正确${NC}"
         exit 1
@@ -590,9 +608,9 @@ migrate_listen_addr() {
 
     systemctl daemon-reload >/dev/null 2>&1 \
         || echo -e "${YELLOW}⚠ systemctl daemon-reload 失败，请手工执行${NC}"
-    systemctl restart controlhub >/dev/null 2>&1 \
-        || echo -e "${YELLOW}⚠ controlhub 重启失败，请运行: journalctl -u controlhub${NC}"
-    echo "controlhub.service: LISTEN_ADDR 已改为 127.0.0.1:${old_port}（仅本机监听）"
+    systemctl restart "${HUB_SERVICE:-controlhub}" >/dev/null 2>&1 \
+        || echo -e "${YELLOW}⚠ ${HUB_SERVICE:-controlhub} 重启失败，请运行: journalctl -u ${HUB_SERVICE:-controlhub}${NC}"
+    echo "${HUB_SERVICE:-controlhub}.service: LISTEN_ADDR 已改为 127.0.0.1:${old_port}（仅本机监听）"
     return 0
 }
 
@@ -808,20 +826,35 @@ show_help() {
 
 # 查看状态
 cmd_status() {
+    # 先认布局：新布局下 INSTALL_DIR 会被指向 current 软链，后端二进制与版本名都在那儿；
+    # 旧源码树则保持 INSTALL_DIR/server 的旧路径。
+    local layout bin deployed
+    if deploy_layout_init; then
+        layout="tar 包（releases/ + current）"
+        bin="$CURRENT_LINK/controlhub-server"
+    else
+        layout="源码树"
+        bin="$INSTALL_DIR/server/controlhub-server"
+    fi
     check_install
-    cd "$INSTALL_DIR"
+    cd "$INSTALL_DIR" || true
 
     echo -e "${CYAN}=== 系统状态 ===${NC}"
     echo ""
 
     # 版本
-    echo -e "版本:      ${GREEN}${VERSION}${NC}"
-
-    # 后端版本：读二进制 --version 自报（最准），二进制读不到时回退 package.json
-    BACKEND_VER=$("$INSTALL_DIR/server/controlhub-server" --version 2>/dev/null | head -1)
-    if [ -z "$BACKEND_VER" ]; then
-        BACKEND_VER=$(grep -oE '"version"[[:space:]]*:[[:space:]]*"[^"]+"' "$INSTALL_DIR/frontend/package.json" 2>/dev/null | head -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+    echo -e "版本:      ${GREEN}${VERSION}${NC}（3hub 命令本身）"
+    echo -e "布局:      ${GREEN}${layout}${NC}"
+    # 当前部署版本：新布局是 current 指向的 releases/<ver> 目录名；
+    # 旧源码树没有 releases/，退回 git tag / package.json（current_tag）。
+    deployed=$(deployed_version)
+    if [ -z "$deployed" ]; then
+        deployed=$(current_tag)
     fi
+    echo -e "当前版本:  ${GREEN}${deployed:+v}${deployed:-未知}${NC}"
+
+    # 后端版本：读二进制 --version 自报（最准）；布局里没有 package.json，不再回退
+    BACKEND_VER=$("$bin" --version 2>/dev/null | head -1)
     echo -e "后端版本:  ${GREEN}${BACKEND_VER:-未知}${NC}"
     echo -e "监听端口:  ${GREEN}127.0.0.1:$(hub_listen_port)${NC}（改端口: 3hub port <新端口>）"
 
@@ -1020,11 +1053,10 @@ _update_rollback() {
     fetch_backend_binary 2>/dev/null \
         || echo -e "${YELLOW}Go 二进制下载失败，请重新运行 3hub update${NC}"
 
-    systemctl restart controlhub 2>/dev/null || true
+    systemctl restart "${HUB_SERVICE:-controlhub}" 2>/dev/null || true
 
     # CLI 退回旧版本，与刚 reset 下来的源码保持一致（否则命令行仍是新版逻辑）
-    cp "$INSTALL_DIR/3hub" /usr/local/bin/3hub 2>/dev/null || true
-    chmod +x /usr/local/bin/3hub 2>/dev/null || true
+    _install_cli_from "$INSTALL_DIR"
 
     SHORT=$(git -C "$INSTALL_DIR" rev-parse --short HEAD 2>/dev/null)
     echo -e "${GREEN}已回滚到 ${SHORT}。${NC}数据库未自动回滚（迁移通常是加表加列，旧代码兼容）；最近数据库备份在 ${BACKUP_DIR}/"
@@ -1072,7 +1104,7 @@ fetch_backend_binary() {
             fi
         fi
         chmod +x "$TMP"
-        systemctl stop controlhub 2>/dev/null || true
+        systemctl stop "${HUB_SERVICE:-controlhub}" 2>/dev/null || true
         mv -f "$TMP" "${INSTALL_DIR}/server/controlhub-server"
         return 0
     done
@@ -1080,73 +1112,751 @@ fetch_backend_binary() {
     return 1
 }
 
-# 更新系统（两段式：第一段只换代码，随后 exec 重新执行刚落盘的新脚本）
+# ── tar 包部署布局（update 用）──────────────────────────────────────────────
 #
-# 为什么分两段：bash 启动时把脚本读进内存，git reset 换掉盘上代码后本进程仍跑旧函数，
-# 本次新增/修改的自愈逻辑当次一定不生效 —— 历史上靠「逐个改成子进程调用」绕，
-# 漏一个就要用户跑两次 update。两段式从结构上消灭这个坑。
-cmd_update() {
-    check_install
-    cd "$INSTALL_DIR"
+# 与 install.sh 同款：
+#   <root>/releases/<ver>/  解压产物（controlhub-server、3hub、schema/、assets/）
+#   <root>/current          -> releases/<ver>
+#   <root>/shared/.env、shared/assets/、shared/storage/
+# 环境变量与 install.sh 对齐：CONTROLHUB_ROOT / CONTROLHUB_INSTANCE 决定根与实例后缀。
+_systemd_service() {
+    printf 'controlhub%s' "${INSTANCE:+-${INSTANCE}}"
+}
 
-    echo -e "${CYAN}更新中...${NC}"
+# 检出部署布局参数。
+#
+# 返回 0 = 版本目录布局（releases/ + current）；返回 1 = 纯旧源码树。
+# 根目录来源（优先序）：
+#   1) CONTROLHUB_ROOT（与 install.sh 同名）
+#   2) INSTALL_DIR 是 current 软链 / 其上一级已有 releases/（新版 install.sh 装的机器）
+#   3) $INSTALL_DIR/.deploy-layout 第一行是 tar（本任务为迁移预留的交接标记）
+# 都不是 → 旧源码树：保持全部旧路径语义，update 先走 _migrate_legacy_to_tar 原地迁移。
+deploy_layout_init() {
+    local root="" svc self_dir
 
-    # 第一段：只换代码（清理本地 merge 提交）
-    git fetch origin 2>/dev/null
+    INSTANCE="${CONTROLHUB_INSTANCE:-${INSTANCE:-}}"
+    svc=$(_systemd_service)
 
-    # 落 reset 之前先记快照：reset 之后本地就没有旧 commit 的可见引用了。
-    # 失败也只当保险没买上，照样往下升级（_update_snapshot 恒返回 0）。
-    local SNAP="${BACKUP_DIR}/prev-commit-$(date +%Y%m%d%H%M%S).txt"
-    _update_snapshot "$SNAP"
+    # 实例级 unit / 备份目录：旧主实例沿用历史名字，旁路实例带后缀，避免串台
+    if [ -z "$_HUB_UNIT_EXPLICIT" ] && [ -n "$INSTANCE" ]; then
+        HUB_SYSTEMD_UNIT="/etc/systemd/system/${svc}.service"
+    fi
+    if [ -z "$_HUB_BACKUP_EXPLICIT" ] && [ -n "$INSTANCE" ]; then
+        BACKUP_DIR="/var/backups/3xui-hub-${INSTANCE}"
+    fi
+    HUB_SERVICE="$svc"
 
-    # reset 失败时下面什么都没换，代码仍是旧的，直接退出即可 —— 不需要也不该回滚
-    if ! git reset --hard origin/main 2>&1; then
-        echo -e "${RED}代码更新失败（git reset 未成功），请检查网络后重试${NC}"
+    # 正在执行的 3hub 自身位置：优先于 INSTALL_DIR 的默认值。
+    # 旁路实例的 CLI 装在自己 root 的 bin/ 下，用它判断布局，避免把主实例源码树
+    # （INSTALL_DIR 的默认值）当成"本实例"去 git reset。
+    self_dir=$(dirname "$(readlink -f "${BASH_SOURCE[0]:-$0}" 2>/dev/null || printf '%s' "$0")")
+
+    if [ -n "${CONTROLHUB_ROOT:-}" ]; then
+        # 显式指定的根无条件采用：新布局根就是安装目录本身（原地迁移后
+        # /www/wwwroot/3xui-hub/{releases,current,shared}）。这里不能再要求
+        # <root>/releases 已存在 —— 待迁移的目录还没有 releases/，而部署/离线验证
+        # 正是靠 CONTROLHUB_ROOT 把操作钉在这个目录上（否则会落到 INSTALL_DIR 默认值，
+        # 测试打到生产）。旧源码树不会因为这个分支被误判：调用方拿到根后仍按
+        # releases/ 是否已存在区分迁移分支，且 INSTALL_DIR 默认值不会带这个变量。
+        root="$CONTROLHUB_ROOT"
+    elif [ "$(basename "$self_dir")" = "bin" ] \
+        && [ -L "$(dirname "$self_dir")/current" ]; then
+        # 旁路实例：<root>/bin/3hub + <root>/current -> releases/<ver>
+        root=$(dirname "$self_dir")
+    elif [ ! -d "$INSTALL_DIR" ] && [ -L /opt/controlhub/current ]; then
+        # 新版 install.sh 主实例默认装 /opt/controlhub；旧 INSTALL_DIR 只是默认值，不存在即按新布局
+        root="/opt/controlhub"
+    elif [ -L "$INSTALL_DIR" ] || [ -d "$(dirname "$INSTALL_DIR")/releases" ]; then
+        # INSTALL_DIR 就是 current 软链 / 其父目录已有 releases/（新版 install.sh 布局）
+        root=$(dirname "$INSTALL_DIR")
+    elif [ -d "${INSTALL_DIR}/releases" ] && [ -d "${INSTALL_DIR}/shared" ]; then
+        # INSTALL_DIR 直接是安装根（/opt/controlhub 这类）
+        root="$INSTALL_DIR"
+    elif [ -f "$INSTALL_DIR/.deploy-layout" ] \
+        && [ "$(head -n 1 "$INSTALL_DIR/.deploy-layout" 2>/dev/null)" = "tar" ]; then
+        # 原地布局：新布局根就是安装目录本身（旧代码取上一级，与新 install.sh 语义不一致）
+        root="$INSTALL_DIR"
+    fi
+
+    if [ -z "$root" ]; then
+        # 旧源码树：RELEASES_DIR 只用于判定（不存在），其余路径保持原值。
+        # 旁路实例的 ROOT_DIR 仍要有值（CLI 落点 _install_cli_from 会用到），
+        # 但安装目录语义不变 —— 不能把 INSTALL_DIR 改成 current。
+        ROOT_DIR=$(dirname "$self_dir")
+        RELEASES_DIR="${INSTALL_DIR}/releases"
+        CURRENT_LINK=""
         return 1
     fi
 
-    # 第二段：exec 重新执行刚落盘的新脚本（本进程被替换，exit 码即新脚本退出码）。
-    # 此后包括本次新加的自愈在内，全部是新代码，天然当次生效、无需再「记得绕」。
-    # 快照路径经环境变量传给 phase2：exec 继承环境，这是两段之间唯一的传参通道。
-    HUB_UPDATE_SNAPSHOT="$SNAP" exec bash "$INSTALL_DIR/3hub" __update-phase2
+    ROOT_DIR="$root"
+    RELEASES_DIR="${ROOT_DIR}/releases"
+    CURRENT_LINK="${ROOT_DIR}/current"
+    SHARED_DIR="${ROOT_DIR}/shared"
+    ASSET_DIR="${SHARED_DIR}/assets"
+    STORAGE_DIR="${SHARED_DIR}/storage"
+    INSTALL_DIR="$CURRENT_LINK"
+
+    if [ -z "$_HUB_ENV_FILE_EXPLICIT" ]; then
+        ENV_FILE="${SHARED_DIR}/.env"
+    fi
+    if [ -z "$_HUB_UNIT_EXPLICIT" ]; then
+        HUB_SYSTEMD_UNIT="/etc/systemd/system/${svc}.service"
+    fi
+    return 0
 }
 
-# 更新后半段（内部命令；由 cmd_update 第一段 exec 进入，执行时一定是刚落盘的代码）
-cmd_update_phase2() {
-    check_install
-    cd "$INSTALL_DIR"
+# 已安装版本：current 指向的 releases 目录名（无安装时为空）
+deployed_version() {
+    local v=""
+    if [ -L "$CURRENT_LINK" ]; then
+        v=$(readlink -f "$CURRENT_LINK" 2>/dev/null | xargs -r basename 2>/dev/null)
+    elif [ -d "$CURRENT_LINK" ]; then
+        v=$(basename "$CURRENT_LINK")
+    fi
+    printf '%s' "$v"
+}
 
+# 目标版本：CONTROLHUB_VERSION 显式指定优先；否则问 GitHub releases/latest。
+# 复用 install.sh 的 API 口径（tag_name 去 v），但在这里独立实现，免得 3hub 依赖源码树。
+latest_release_version() {
+    local api="https://api.github.com/repos/YouzSpace/3xui-hub/releases/latest" json tag
+    json=$(curl -fsSL --connect-timeout 10 --max-time 30 \
+        -H 'Accept: application/vnd.github+json' "$api" 2>/dev/null) || return 1
+    tag=$(printf '%s' "$json" \
+        | grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"v?[0-9]+\.[0-9]+\.[0-9]+"' \
+        | head -1 | grep -oE '"v?[0-9]+\.[0-9]+\.[0-9]+"' | tr -d '"')
+    [ -n "$tag" ] || return 1
+    printf '%s\n' "${tag#v}"
+}
+
+# 下载部署整包并校验（sha256）。成功回显 "ver arch pkg"，失败返回 1。
+#
+# 参数：$1 = 临时文件路径（调用方负责清理）
+# 版本来源：CONTROLHUB_VERSION → releases/latest；架构 uname -m。
+# 下载源：CONTROLHUB_BUNDLE_URL 单源，否则 GitHub Release → gh-proxy → ghfast.top。
+# 校验：CONTROLHUB_CHECKSUMS_URL 显式给；否则与包同 tag 的 checksums.txt。
+# 这一条是硬门槛：包内是后端二进制，镜像站第三方中转，坏包绝不能解压。
+download_deploy_bundle() {
+    local tmp="$1" ver arch pkg url sum_url="" sum_file urls ok="" expect actual
+
+    ver="${CONTROLHUB_VERSION:-}"
+    ver="${ver#v}"
+    [ -n "$ver" ] || ver=$(latest_release_version) || {
+        echo -e "${RED}无法确定最新版本（GitHub API 不通）；可设置 CONTROLHUB_VERSION=x.y.z${NC}" >&2
+        return 1
+    }
+    ver="${ver#v}"
+
+    case "$(uname -m)" in
+        x86_64|amd64) arch="amd64" ;;
+        aarch64|arm64) arch="arm64" ;;
+        *) echo -e "${RED}不支持的架构: $(uname -m)${NC}" >&2; return 1 ;;
+    esac
+
+    pkg="controlhub-${ver}-linux-${arch}.tar.gz"
+    if [ -n "${CONTROLHUB_BUNDLE_URL:-}" ]; then
+        urls=("${CONTROLHUB_BUNDLE_URL}")
+    else
+        local rel="https://github.com/YouzSpace/3xui-hub/releases/download/v${ver}/${pkg}"
+        urls=("$rel" "https://gh-proxy.com/${rel}" "https://ghfast.top/${rel}")
+    fi
+
+    for url in "${urls[@]}"; do
+        # 本地文件（离线验证 / 自建镜像）直接 cp；curl 不认裸路径，只认 file://
+        if [ -f "$url" ]; then
+            echo -e "${CYAN}使用本地安装包 ${url}${NC}" >&2
+            cp -f "$url" "$tmp" 2>/dev/null && { ok="1"; break; }
+            echo -e "${YELLOW}本地包复制失败，尝试下一个源...${NC}" >&2
+            continue
+        fi
+        echo -e "${CYAN}下载 ${url}${NC}" >&2
+        if curl -fL --connect-timeout 15 --max-time 300 -o "$tmp" "$url" 2>/dev/null; then
+            ok="1"; break
+        fi
+        echo -e "${YELLOW}下载失败，尝试下一个源...${NC}" >&2
+    done
+    [ -n "$ok" ] || { echo -e "${RED}安装包下载失败（已尝试 ${#urls[@]} 个源）${NC}" >&2; return 1; }
+
+    if [ -n "${CONTROLHUB_CHECKSUMS_URL:-}" ]; then
+        sum_url="${CONTROLHUB_CHECKSUMS_URL}"
+    elif [ -z "${CONTROLHUB_BUNDLE_URL:-}" ]; then
+        sum_url="https://github.com/YouzSpace/3xui-hub/releases/download/v${ver}/checksums.txt"
+    fi
+
+    # 自带校验文件时必须取到且一致；本地包无校验文件才跳过（离线验证场景）。
+    sum_file="/tmp/.controlhub-checksums.$$"
+    if [ -n "$sum_url" ] && curl -fsSL --connect-timeout 10 --max-time 60 -o "$sum_file" "$sum_url" 2>/dev/null; then
+        expect=$(tr -d '\r' < "$sum_file" 2>/dev/null | awk -v p="$pkg" '$2 == p {print $1}' | head -1)
+        actual=$(sha256sum "$tmp" 2>/dev/null | awk '{print $1}')
+        rm -f "$sum_file"
+        if [ -z "$expect" ]; then
+            echo -e "${RED}checksums.txt 中没有 ${pkg}，拒绝安装${NC}" >&2; return 1
+        fi
+        if [ "$expect" != "$actual" ]; then
+            echo -e "${RED}安装包校验失败（期望 ${expect}，实际 ${actual}），已中止${NC}" >&2; return 1
+        fi
+        echo -e "${GREEN}安装包 sha256 校验通过${NC}" >&2
+    elif [ -z "${CONTROLHUB_BUNDLE_URL:-}" ]; then
+        # 官方源却拿不到 checksums.txt = 无法证明包完整，不能装
+        echo -e "${RED}未取到 checksums.txt，无法校验安装包，已中止${NC}" >&2; return 1
+    else
+        echo -e "${YELLOW}本地包未提供校验文件，跳过 sha256 校验${NC}" >&2
+    fi
+
+    printf '%s %s %s\n' "$ver" "$arch" "$pkg"
+    return 0
+}
+
+# 解压安装包到临时目录并校验必需文件；成功回显临时目录路径。
+# 失败时清掉临时目录并返回 1 —— 半截解压绝不能流到 current。
+extract_deploy_bundle() {
+    local pkg_file="$1" tmp_rel="$2"
+    rm -rf "$tmp_rel"
+    mkdir -p "$tmp_rel"
+    # --no-same-owner：包内 uid/gid 来自 CI runner，解压后必须归 root
+    if ! tar --no-same-owner -xzf "$pkg_file" -C "$tmp_rel" 2>/dev/null; then
+        rm -rf "$tmp_rel"
+        echo -e "${RED}安装包解压失败（包损坏或截断）${NC}" >&2
+        return 1
+    fi
+    if [ ! -x "$tmp_rel/controlhub-server" ] && [ ! -f "$tmp_rel/controlhub-server" ]; then
+        rm -rf "$tmp_rel"; echo -e "${RED}安装包内容不完整（缺 controlhub-server）${NC}" >&2; return 1
+    fi
+    [ -f "$tmp_rel/3hub" ] || { rm -rf "$tmp_rel"; echo -e "${RED}安装包内容不完整（缺 3hub）${NC}" >&2; return 1; }
+    [ -f "$tmp_rel/schema/schema.sql" ] || { rm -rf "$tmp_rel"; echo -e "${RED}安装包内容不完整（缺 schema/schema.sql）${NC}" >&2; return 1; }
+    chmod +x "$tmp_rel/controlhub-server" "$tmp_rel/3hub" 2>/dev/null || true
+    printf '%s\n' "$tmp_rel"
+    return 0
+}
+
+# 健康检查：systemd 单元 active 且 /api/ping 返回 200。
+#
+# 只轮询「进程在但还没开始监听」这一小段（后端启动 + 自动迁移通常 <5s），
+# 不在这里等 Restart=always 的自动重拉。测试判死后立刻返回：继续空转只会让
+# systemd 把 StartLimitBurst 配额烧光，回滚时连旧版本都拉不起来。
+_health_check() {
+    local svc="${1:-${HUB_SERVICE:-$(_systemd_service)}}" port i=0 max="${2:-20}"
+    port=$(hub_listen_port)
+    while [ "$i" -lt "$max" ]; do
+        # 只有明确 failed 才提前退出；activating 只是启动中，继续等
+        if [ "$(systemctl is-failed "$svc" 2>/dev/null)" = "failed" ]; then
+            return 1
+        fi
+        if systemctl is-active --quiet "$svc" 2>/dev/null \
+            && [ "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 3 "http://127.0.0.1:${port}/api/ping" 2>/dev/null)" = "200" ]; then
+            return 0
+        fi
+        i=$((i + 1)); sleep 1
+    done
+    return 1
+}
+
+# 重写 systemd 单元指向新布局（绝对路径 env 全指 shared/）。
+# 先备份原单元；任一必需项缺失时不动原单元，返回 1。
+_write_deploy_unit() {
+    local svc="${1:-${HUB_SERVICE:-$(_systemd_service)}}" unit port old_port desc
+    # HUB_SYSTEMD_UNIT 已由 deploy_layout_init 收敛到 {svc}.service（正常部署取值与下面
+    # 拼出的路径完全一致）；显式覆盖时（离线验证）写调用方指定的那份单元。
+    unit="${HUB_SYSTEMD_UNIT:-/etc/systemd/system/${svc}.service}"
+    port=$(hub_listen_port)
+    desc="ControlHub Go 后端（面板 API + 定时调度 + 节点 WS 通道）${INSTANCE:+（实例 ${INSTANCE}）}"
+    if [ -f "$unit" ] && [ ! -f "${unit}.pre-tar" ]; then
+        cp -f "$unit" "${unit}.pre-tar" 2>/dev/null || true
+    fi
+    cat > "$unit" << EOF
+[Unit]
+Description=${desc}
+After=network.target mysqld.service mariadb.service mysql.service
+# 拉起失败上限：端口被占这类持续性错误 5 次内就停手，而不是每 3 秒重拉、日志刷几百遍
+# 同一条错把根因埋掉（restart 计数器 60 秒内不清零）。
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=root
+# current 是软链：升级只换链接，进程下次启动就跑到新版本目录
+WorkingDirectory=${CURRENT_LINK}
+Environment=CONFIG_ENV=${ENV_FILE}
+# 节点资产 / geo 全指 shared/：面板运行时会往这里下载缓存，不能随版本目录被替换
+Environment=NODE_ASSET_ROOT=${ASSET_DIR}
+Environment=NODE_GEO_ROOT=${ASSET_DIR}/geo
+Environment=GEODATA_DIR=${ASSET_DIR}/geo
+# 数据库备份落点（Go 调度器按 BACKUP_DIR 读；与 3hub backup 同一处）
+Environment=BACKUP_DIR=${BACKUP_DIR}
+# 只听本机：nginx 与本服务同机，反代走 127.0.0.1:${port}（沿用迁移前的端口）。
+Environment=LISTEN_ADDR=127.0.0.1:${port}
+ExecStart=${CURRENT_LINK}/controlhub-server
+Restart=always
+RestartSec=3
+TimeoutStopSec=20
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    systemctl enable "$svc" 2>/dev/null || true
+    return 0
+}
+
+# 切换 current 到指定版本目录并重启服务 + 健康检查。
+# 失败时由调用方决定是否切回；本函数只报告事实。
+# 把单元彻底停下来并清掉 systemd 的启动失败计数。
+#
+# 为什么要这么久：Restart=always 的单元进程退出后，systemd 会排一个自动重启
+# 任务（3 秒后）。此时直接 stop 常常来不及取消那个 job —— 之后仍会反复拉起
+# 旧的可执行文件并把 StartLimitBurst 配额烧光，导致回滚 start 被
+# "Start request repeated too quickly" 拒绝。所以必须：stop → 确认稳定在
+# inactive/failed（连续两次观察）→ reset-failed → 返回。
+# 切换期间临时放宽启动限速（drop-in），让 stop/start 不被 StartLimitBurst 拒绝。
+# 结束后 remove，不改变用户 unit 的长期行为。
+#
+# 关键：健康检查/回滚期间必须同时把 Restart 置 no。否则 `systemctl stop` 之后
+# systemd 会立刻按 Restart=always 排一个 3s 后的自动重启，旧/坏版本反复拉起，
+# 既拖慢回滚，又会把 StartLimitBurst 配额烧光（"Start request repeated too
+# quickly"），让回滚的 start 被拒绝。
+_update_ratelimit_dropin() {
+    local svc="$1" op="${2:-add}" d
+    # 不能写在同一行 local 里：同一 local 语句中的 $svc 在赋值前展开，会得到空串
+    d="/etc/systemd/system/${svc}.service.d"
+    if [ "$op" = "remove" ]; then
+        [ -f "$d/90-controlhub-update.conf" ] && rm -f "$d/90-controlhub-update.conf"
+        rmdir "$d" 2>/dev/null || true
+        systemctl daemon-reload 2>/dev/null || true
+        return 0
+    fi
+    mkdir -p "$d" 2>/dev/null || return 1
+    cat > "$d/90-controlhub-update.conf" <<'EOF'
+# 3hub update 切换版本期间：放宽启动限速 + 暂停自动重启；切换完成后立即删除。
+[Unit]
+StartLimitIntervalSec=0
+[Service]
+Restart=no
+EOF
+    systemctl daemon-reload 2>/dev/null || true
+}
+
+_stop_service_hard() {
+    local svc="$1" i=0 quiet=0 st
+    _update_ratelimit_dropin "$svc" add
+    while [ "$i" -lt 40 ]; do
+        systemctl stop "$svc" 2>/dev/null || true
+        st=$(systemctl is-active "$svc" 2>/dev/null)
+        case "$st" in
+            inactive|failed) quiet=$((quiet + 1)) ;;
+            *) quiet=0 ;;
+        esac
+        [ "$quiet" -ge 3 ] && break
+        i=$((i + 1)); sleep 0.5
+    done
+    systemctl reset-failed "$svc" 2>/dev/null || true
+    return 0
+}
+
+_switch_current() {
+    local ver="$1" svc="${2:-${HUB_SERVICE:-$(_systemd_service)}}" rc
+    ln -sfn "releases/${ver}" "$CURRENT_LINK" || return 1
+    _stop_service_hard "$svc"
+    systemctl start "$svc" 2>/dev/null || true
+    _health_check "$svc" 20
+    rc=$?
+    # 先保证服务稳定在 active（再给一次限速窗口），然后才撤掉临时放宽。
+    # 若切换后紧接着又进入下一次切换（回滚），drop-in 仍会在下一次 add 时重建。
+    if [ "$rc" -eq 0 ]; then
+        _update_ratelimit_dropin "$svc" remove
+    fi
+    return $rc
+}
+
+# 更新系统（两段式）
+#
+# 第一段：只做「把新版的 3hub 落到磁盘」。tar 包布局下就是把新版包解压进
+# releases/<ver>/ 并校验，然后 exec 该目录里的 3hub 执行第二段；旧源码树布局
+# （二进制在 server/controlhub-server 的机器）下保持原来的 git reset。
+#
+# 为什么要 exec：bash 启动时把脚本读进内存，换掉盘上代码后本进程仍跑旧函数，
+# 本次新增/修改的逻辑当次一定不生效。exec 之后跑的一定是刚落地的新脚本。
+cmd_update() {
+    local ver="${CONTROLHUB_VERSION:-}" cur pkg_file stage_bin svc unit info
+
+    # 显式覆盖优先；否则按 root/releases 或 .deploy-layout 判定。
+    deploy_layout_init || true
+    svc="${HUB_SERVICE:-$(_systemd_service)}"
+    unit="${HUB_SYSTEMD_UNIT}"
+
+    echo -e "${CYAN}更新中...${NC}"
+
+    # 旧源码树（没有 releases/，也没有 .deploy-layout 交接标记）：先原地迁移到新布局，
+    # 成功后本进程的布局变量已切到 releases/current/shared，继续按新布局升级。
+    # 迁移失败则本次 update 中止，机器保持旧结构（旧文件一个都不删）。
+    if [ ! -d "$RELEASES_DIR" ] \
+        && [ "$(head -n 1 "${INSTALL_DIR}/.deploy-layout" 2>/dev/null)" != "tar" ]; then
+        _migrate_legacy_to_tar || return $?
+        # 迁移函数重写过 unit / 实例级路径，这里重新取一次再交给 phase2
+        svc="${HUB_SERVICE:-$(_systemd_service)}"
+        unit="${HUB_SYSTEMD_UNIT}"
+    fi
+
+    [ -d "$RELEASES_DIR" ] || mkdir -p "$RELEASES_DIR"
+    cur=$(deployed_version)
+    echo -e "当前版本:  ${GREEN}${cur:-未知}${NC}"
+
+    pkg_file="/tmp/controlhub-bundle.$$.tar.gz"
+    info=$(download_deploy_bundle "$pkg_file") || { rm -f "$pkg_file"; return 1; }
+    ver=$(printf '%s\n' "$info" | awk '{print $1}')
+    echo -e "目标版本:  ${GREEN}v${ver}${NC}"
+
+    if [ "$ver" = "$cur" ] && [ -x "${RELEASES_DIR}/${ver}/controlhub-server" ]; then
+        # 版本相同且目录完整：只保证 current 指向它、CLI 是这一份（幂等）
+        rm -f "$pkg_file"
+        echo -e "${YELLOW}当前已是 v${ver}，仅校验布局并重载 CLI${NC}"
+        _install_cli_from "${RELEASES_DIR}/${ver}"
+        echo -e "${GREEN}更新完成！${NC}"
+        return 0
+    fi
+
+    # 解压到临时目录、验完再整体改名：半截解压不会被 current 指到
+    local dest="${RELEASES_DIR}/${ver}"
+    local tmp_rel="${RELEASES_DIR}/.${ver}.tmp.$$"
+    if ! extract_deploy_bundle "$pkg_file" "$tmp_rel" >/dev/null; then
+        rm -f "$pkg_file"
+        echo -e "${RED}升级中止：安装包解压失败，current 未改动（仍是 ${cur:-原版本}）${NC}"
+        return 1
+    fi
+    rm -f "$pkg_file"
+
+    # 包内后端二进制必须可执行；-x 还不行就是包本身有问题
+    if [ ! -x "${tmp_rel}/controlhub-server" ]; then
+        rm -rf "$tmp_rel"
+        echo -e "${RED}升级中止：安装包里 controlhub-server 不可执行，current 未改动${NC}"
+        return 1
+    fi
+    rm -rf "$dest"
+    mv "$tmp_rel" "$dest"
+
+    # 暂存新 3hub：exec 后由新脚本继续（新版的 unit 模板/健康检查才生效）。
+    # 放 /tmp 而不是安装根：阶段文件由 phase2 自己删，放 /tmp 即便漏删也不污染安装目录。
+    stage_bin="/tmp/.3hub.stage.$$"
+    cp -f "${dest}/3hub" "$stage_bin" || { rm -f "$stage_bin"; return 1; }
+    chmod +x "$stage_bin"
+
+    # 第二段：exec 刚落地的新脚本，通过环境变量交接布局参数（这是两段间唯一通道）
+    HUB_UPDATE_STAGE_VERSION="$ver" \
+    HUB_UPDATE_PREV_VERSION="${cur}" \
+    HUB_UPDATE_ROOT="$ROOT_DIR" \
+    HUB_UPDATE_INSTANCE="$INSTANCE" \
+    HUB_UPDATE_ENV_FILE="$ENV_FILE" \
+    HUB_UPDATE_UNIT="$unit" \
+    HUB_UPDATE_SERVICE="$svc" \
+    HUB_UPDATE_BACKUP_DIR="$BACKUP_DIR" \
+    HUB_UPDATE_STAGE_BIN="$stage_bin" \
+        exec bash "$stage_bin" __update-phase2
+}
+
+# 旧源码树 → tar 布局的原地迁移（cmd_update 在旧布局分支调用）。
+#
+# 只做「就地建新目录 + 全部 cp」，不动旧文件：任何一步失败都能立刻退回旧布局
+# （旧二进制、旧 unit 还在原处），旧目录留给人工作回退与核对。
+#
+# 产物：
+#   $ROOT_DIR/releases/<ver>/   二进制 + 3hub + schema/ + assets/（从旧源码树拷）
+#   $ROOT_DIR/shared/.env       ← $INSTALL_DIR/.env
+#   $ROOT_DIR/shared/{assets,storage}/
+#   $INSTALL_DIR/.deploy-layout ← "tar"（交接标记）
+#   新布局根 = $INSTALL_DIR 本身（原地改造，不往上一级建目录）
+#
+# 迁移前后的保险：
+#   - mysqldump（库名取自 .env 的 DB_DSN，缺省 controlhub）与 tar(.env + assets + storage)
+#     落到 $BACKUP_DIR/pre-migrate-<ts>.*
+#   - unit 原文件由 _write_deploy_unit 备份成 <unit>.pre-tar
+# 失败：删 current 软链、还原 <unit>.pre-tar、把服务拉回旧二进制，返回 1。
+_migrate_legacy_to_tar() {
+    local src root ts ver bin_src svc unit old_port rc=0 f
+    local env_src db_name dsn
+    svc="${HUB_SERVICE:-$(_systemd_service)}"
+    unit="${HUB_SYSTEMD_UNIT:-/etc/systemd/system/${svc}.service}"
+    ts=$(date +%Y%m%d%H%M%S)
+
+    # 旧布局的安装根：源码树就是安装根。两种入口都要认 ——
+    #   - cmd_update 在 deploy_layout_init 之前调用：INSTALL_DIR 仍是源码根；
+    #   - 调用方先跑过 deploy_layout_init / 上一轮迁移留下 .deploy-layout：INSTALL_DIR
+    #     已被改写成 <root>/current，此时退回它的上一级。
+    src="$INSTALL_DIR"
+    if [ "$(basename "$src")" = "current" ] || [ -L "$src" ]; then
+        src=$(dirname "$src")
+    fi
+    # .env：显式 ENV_FILE 优先；旧布局的默认是 <src>/.env。
+    # 调用方先跑过 deploy_layout_init 时 ENV_FILE 已被改成 <root>/shared/.env（迁移前
+    # 还不存在），这里按「文件真的在」回落到源码树的 .env，否则迁移会误判安装不完整。
+    env_src="${ENV_FILE}"
+    [ -n "$env_src" ] && [ -f "$env_src" ] || env_src="${src}/.env"
+
+    # 迁移过程中会把 INSTALL_DIR / ENV_FILE 切到新布局，先把旧值留下的局部变量
+    # 固定住，避免中途被改写（下面的本地变量都不再依赖这两个全局）。
+    # 原地改造：新布局根就是安装目录本身（/www/wwwroot/3xui-hub/
+    # {releases,current,shared}），不是它的上一级 —— 旧源码树的 .git/server/frontend
+    # 与该实例的 current 同处一层，回退与人工核对都在同一个目录里完成。
+    root="$src"
+    bin_src="${src}/server/controlhub-server"
+
+    # 库名：DB_DSN 的 ")/<库名>?" 优先；没有 DB_DSN 就用 DB_DATABASE（install.sh 生成的 .env 用这个）；都取不到才回退 controlhub。
+    # 原先写死 controlhub 会让带实例后缀的库（controlhub_xxx）漏备份，迁移就没了回退点。
+    db_name=""
+    if [ -f "$env_src" ]; then
+        dsn=$(grep -E '^[[:space:]]*DB_DSN=' "$env_src" 2>/dev/null | head -1 \
+            | sed -E 's/^[[:space:]]*DB_DSN=//')
+        dsn=$(printf '%s' "$dsn" | sed -E "s/^[\"']//; s/[\"']$//")
+        db_name=$(printf '%s\n' "$dsn" | sed -nE 's/.*\)\/([^?]*)(\?.*)?$/\1/p')
+        if [ -z "$db_name" ]; then
+            db_name=$(grep -E '^[[:space:]]*DB_DATABASE=' "$env_src" 2>/dev/null | head -1 \
+                | cut -d= -f2- | sed -E "s/^[\"']//; s/[\"']$//")
+        fi
+    fi
+    [ -n "$db_name" ] || db_name="controlhub"
+
+    echo -e "${CYAN}检测到旧源码树布局，开始迁移到 releases/ + current + shared/ ...${NC}"
+    echo -e "  安装目录: ${src}"
+    echo -e "  新布局根: ${root}"
+
+    # 1) 必需项：缺任何一样都说明这不是「能跑的旧安装」，不动它
+    if [ ! -f "$bin_src" ] || [ ! -f "${src}/3hub" ] || [ ! -f "$env_src" ]; then
+        echo -e "${RED}迁移中止：旧安装不完整（需要 server/controlhub-server、3hub、.env）${NC}"
+        return 1
+    fi
+
+    # 2) 备份：数据库 + 运行时数据（.env / assets / storage）。失败即中止 ——
+    #    迁移要换 unit、切链接，没有回退点的迁移不能做。
+    mkdir -p "$BACKUP_DIR" || { echo -e "${RED}迁移中止：无法创建备份目录 ${BACKUP_DIR}${NC}"; return 1; }
+    echo -e "${CYAN}备份数据库与运行时数据到 ${BACKUP_DIR}/pre-migrate-${ts}.* ...${NC}"
+    if ! mysqldump -u root "$db_name" 2>/dev/null | gzip > "${BACKUP_DIR}/pre-migrate-${ts}.sql.gz"; then
+        rm -f "${BACKUP_DIR}/pre-migrate-${ts}.sql.gz"
+        echo -e "${RED}迁移中止：mysqldump 失败（没有数据库回退点）${NC}"
+        return 1
+    fi
+    local -a arc=()
+    [ -f "${src}/.env" ] && arc+=(".env")
+    [ -e "${src}/assets" ] && arc+=("assets")
+    [ -e "${src}/storage" ] && arc+=("storage")
+    if ! tar -czf "${BACKUP_DIR}/pre-migrate-${ts}.tar.gz" -C "$src" "${arc[@]}" 2>/dev/null; then
+        rm -f "${BACKUP_DIR}/pre-migrate-${ts}.tar.gz"
+        echo -e "${RED}迁移中止：运行时数据打包失败${NC}"
+        return 1
+    fi
+
+    # 3) 目标版本：--version / CONTROLHUB_VERSION 优先，不然问一次 Release API，
+    #    再不行用 legacy-<日期>（只影响目录名，不影响后面 update 换版本）。
+    ver="${CONTROLHUB_VERSION:-}"
+    ver="${ver#v}"
+    if [ -z "$ver" ]; then
+        ver=$(latest_release_version 2>/dev/null) || ver=""
+    fi
+    [ -n "$ver" ] || ver="legacy-$(date +%Y%m%d)"
+    ver="${ver#v}"
+
+    # 4) 建目录 + 拷文件（cp 不 mv：旧文件留作回退）。
+    #    内联写入 <unit>.pre-tar（路径修好才生效）：让失败回退阶段的「还原旧 unit」
+    #    真正可用，也保证此前的迁移失败不会留下只有新 unit、没有旧 unit 的状态。
+    cp -f "$unit" "${unit}.pre-tar" 2>/dev/null \
+        || { echo -e "${RED}迁移中止：无法备份 systemd 单元 ${unit}${NC}"; return 1; }
+    ROOT_DIR="$root"
+    RELEASES_DIR="${ROOT_DIR}/releases"
+    CURRENT_LINK="${ROOT_DIR}/current"
+    SHARED_DIR="${ROOT_DIR}/shared"
+    ASSET_DIR="${SHARED_DIR}/assets"
+    STORAGE_DIR="${SHARED_DIR}/storage"
+    mkdir -p "${RELEASES_DIR}/${ver}" "$SHARED_DIR" "${ASSET_DIR}/geo" "${ASSET_DIR}/node-bin" "$STORAGE_DIR" \
+        || { echo -e "${RED}迁移中止：新布局目录创建失败${NC}"; return 1; }
+
+    cp -f "$bin_src" "${RELEASES_DIR}/${ver}/" \
+        && cp -f "${src}/3hub" "${RELEASES_DIR}/${ver}/" \
+        && chmod +x "${RELEASES_DIR}/${ver}/controlhub-server" "${RELEASES_DIR}/${ver}/3hub" || {
+        echo -e "${RED}迁移中止：二进制/3hub 复制失败${NC}"; return 1; }
+    # schema/：旧源码树 server/schema；个别机器可能被挪到根 schema/
+    if [ -d "${src}/server/schema" ]; then
+        cp -R "${src}/server/schema" "${RELEASES_DIR}/${ver}/" || rc=1
+    elif [ -d "${src}/schema" ]; then
+        cp -R "${src}/schema" "${RELEASES_DIR}/${ver}/" || rc=1
+    fi
+    [ "$rc" -eq 0 ] || { echo -e "${RED}迁移中止：schema 复制失败${NC}"; return 1; }
+    # 包内 assets 只是「默认值」：运行时资产在 shared/assets，shared 缺才补
+    if [ -d "${src}/assets" ]; then
+        cp -R "${src}/assets" "${RELEASES_DIR}/${ver}/" || true
+        for f in manifest.json node-install.sh node-agent.sh; do
+            if [ -f "${src}/assets/${f}" ] && [ ! -f "${ASSET_DIR}/${f}" ]; then
+                cp -f "${src}/assets/${f}" "${ASSET_DIR}/${f}" && \
+                    chmod +x "${ASSET_DIR}/${f}" 2>/dev/null || true
+            fi
+        done
+    fi
+    # .env 只放 shared/：--preserve 保留 640 权限语义（cp -p 在部分文件系统上会告警，忽略）
+    cp -f "$env_src" "${SHARED_DIR}/.env" 2>/dev/null \
+        && chmod 640 "${SHARED_DIR}/.env" 2>/dev/null || true
+    [ -f "${SHARED_DIR}/.env" ] || { echo -e "${RED}迁移中止：.env 复制失败${NC}"; return 1; }
+
+    # unit 里的端口沿用迁移前那台机器的实际监听地址（不能写死 8080）
+    old_port=$(unit_listen_port "$unit")
+    [ -n "$old_port" ] || old_port=$(grep -oE '^LISTEN_ADDR=[^[:space:]]*' "$env_src" 2>/dev/null \
+        | head -1 | sed -E 's/^LISTEN_ADDR=//; s/^.*://')
+    case "$old_port" in '' | *[!0-9]*) old_port="8080" ;; esac
+    HUB_LISTEN_PORT="$old_port"
+
+    # 5) 交接标记 + 新 unit + 切 current。标记先写：后面任一步失败，清理时一并删掉。
+    printf 'tar\n' > "${src}/.deploy-layout" || rc=1
+    [ "$rc" -eq 0 ] || { echo -e "${RED}迁移中止：无法写入 ${src}/.deploy-layout${NC}"; return 1; }
+    INSTALL_DIR="$CURRENT_LINK"
+    ENV_FILE="${SHARED_DIR}/.env"
+
+    if ! _write_deploy_unit "$svc"; then
+        echo -e "${RED}迁移失败：systemd 单元写入失败${NC}"
+        _migrate_legacy_rollback "$src" "$root" "$svc" "$unit" "$bin_src" "$ts" "$ver"
+        return 1
+    fi
+
+    echo -e "${CYAN}切换 current -> releases/${ver} 并重启 ...${NC}"
+    if _switch_current "$ver" "$svc"; then
+        _install_cli_from "$CURRENT_LINK"
+        echo -e "${GREEN}迁移完成：新布局在 ${root}（releases/${ver} + current + shared/）${NC}"
+        echo -e "  备份：${BACKUP_DIR}/pre-migrate-${ts}.sql.gz、pre-migrate-${ts}.tar.gz"
+        echo -e "  旧目录 ${src} 已保留（.git、server/、frontend/ 可人工删除）"
+        return 0
+    fi
+
+    echo -e "${RED}迁移失败：新布局服务未通过健康检查${NC}"
+    journalctl -u "$svc" -n 15 --no-pager 2>/dev/null || true
+    _migrate_legacy_rollback "$src" "$root" "$svc" "$unit" "$bin_src" "$ts" "$ver"
+    return 1
+}
+
+# 迁移失败的回退：删 current、还原迁移前的 unit、把服务拉回旧二进制。
+# 旧目录与旧 .env 全程没动过，所以这里只需撤掉新布局的「入口」。
+#
+# current 链接、<unit>.pre-tar 与 releases/<ver> 都是本次迁移刚创建的（进入迁移分支时
+# releases/ 还不存在）：回退时一并清掉，让机器停在「原封不动的旧布局」，
+# 而不是留下一个可能指向半成品的 current。pre-migrate-* 备份保留 —— 迁移失败时
+# 它正是最该留下的东西。
+_migrate_legacy_rollback() {
+    local src="$1" root="$2" svc="$3" unit="$4" bin_src="$5" ts="$6" ver="$7"
+    rm -f "${root}/current" 2>/dev/null || true
+    [ -n "$ver" ] && rm -rf "${root}/releases/${ver}" 2>/dev/null || true
+    rmdir "${root}/releases" 2>/dev/null || true
+    # 交接标记也要撤：留着它会骗过下次 update 的布局判定（以为已是新布局，跳过迁移）
+    rm -f "${src}/.deploy-layout" 2>/dev/null || true
+    if [ -f "${unit}.pre-tar" ]; then
+        cp -f "${unit}.pre-tar" "$unit" 2>/dev/null || true
+        rm -f "${unit}.pre-tar" 2>/dev/null || true
+    fi
+    systemctl daemon-reload 2>/dev/null || true
+    systemctl reset-failed "$svc" 2>/dev/null || true
+    systemctl restart "$svc" 2>/dev/null || true
+    _update_ratelimit_dropin "$svc" remove
+    echo -e "  备份仍在：${BACKUP_DIR}/pre-migrate-${ts}.sql.gz、pre-migrate-${ts}.tar.gz"
+    if [ -x "$bin_src" ]; then
+        echo -e "${YELLOW}已回退到旧布局：${src}（二进制 ${bin_src}）${NC}"
+    else
+        echo -e "${RED}已回退 unit，但旧二进制不存在，请人工检查: journalctl -u ${svc}${NC}"
+    fi
+}
+
+# 旧源码树布局的 update 已由 _migrate_legacy_to_tar 取代（cmd_update 迁移成功后
+# 继续走 tar 布局流程），原「git reset 换代码」实现随源码树部署一起退出。
+
+# 把 release 目录里的 3hub 装到命令行位置（与 install.sh 同一规则）。
+_install_cli_from() {
+    local rel="${1:-$CURRENT_LINK}" d
+    # 目录不存在（没有任何可安装的 3hub）时静默跳过
+    [ -f "${rel}/3hub" ] || return 0
+    if [ -n "$INSTANCE" ]; then
+        # 旁路实例装在自己 root 的 bin/ 下，绝不覆盖主实例的 /usr/local/bin/3hub。
+        # ROOT_DIR 缺失时用旁路 CLI 自身目录兜底（旧源码树分支也能正确落位）。
+        d="${HUB_BIN_DIR:-${ROOT_DIR:-$(dirname "$(readlink -f "${BASH_SOURCE[0]:-$0}")")}/bin}"
+    else
+        d="${HUB_BIN_DIR:-/usr/local/bin}"
+    fi
+    mkdir -p "$d" 2>/dev/null || true
+    cp -f "${rel}/3hub" "${d}/3hub" 2>/dev/null || true
+    chmod +x "${d}/3hub" 2>/dev/null || true
+}
+
+# 更新后半段（内部命令；由 cmd_update 第一段 exec 进入）。
+#
+# 布局 A（tar 包，HUB_UPDATE_STAGE_VERSION 存在）：包已解压到 releases/<ver>，
+#   这里只负责 切链接 → 重启 → 健康检查 → 失败切回 → nginx 收敛 → 装 CLI。
+# 布局 B（旧源码树，HUB_UPDATE_SNAPSHOT 存在）：沿用原来的「换二进制 + 迁移 unit」流程。
+cmd_update_phase2() {
+    # 第一段通过环境变量传入布局参数（exec 继承环境，这是两段间唯一通道）。
+    if [ -n "${HUB_UPDATE_ROOT:-}" ]; then
+        ROOT_DIR="$HUB_UPDATE_ROOT"
+        INSTANCE="$HUB_UPDATE_INSTANCE"
+        RELEASES_DIR="${ROOT_DIR}/releases"
+        CURRENT_LINK="${ROOT_DIR}/current"
+        SHARED_DIR="${ROOT_DIR}/shared"
+        ASSET_DIR="${SHARED_DIR}/assets"
+        STORAGE_DIR="${SHARED_DIR}/storage"
+        ENV_FILE="$HUB_UPDATE_ENV_FILE"
+        HUB_SYSTEMD_UNIT="$HUB_UPDATE_UNIT"
+        BACKUP_DIR="$HUB_UPDATE_BACKUP_DIR"
+    fi
+    if [ -n "${HUB_UPDATE_SERVICE:-}" ]; then
+        HUB_SERVICE="$HUB_UPDATE_SERVICE"
+    else
+        HUB_SERVICE="$(_systemd_service)"
+    fi
+
+    if [ -n "${HUB_UPDATE_STAGE_VERSION:-}" ]; then
+        _update_commit_stage
+        # 阶段脚本使命结束：无论成败都清掉，避免 /tmp 堆积
+        [ -n "${HUB_UPDATE_STAGE_BIN:-}" ] && rm -f "$HUB_UPDATE_STAGE_BIN"
+        return $?
+    fi
+
+    # ── 布局 B：旧源码树 ──
     local SNAP="${HUB_UPDATE_SNAPSHOT:-}"
 
-    # 下载预编译 Go 二进制（版本号读 package.json，与 release tag 对齐，免编译）
     echo -e "${CYAN}下载 Go 后端二进制...${NC}"
     if ! fetch_backend_binary; then
         _update_rollback "$SNAP"
         return 1
     fi
 
-    # 老机器的 .env 在 backend/ 下（PHP 时代位置），Go 后端读仓库根 .env。
-    # 放在二进制下完之后搬：下载最长 300s，先搬走的话老服务中途被拉起会找不到配置。
-    # 随后把 systemd 单元的 CONFIG_ENV 也改过来。两步都幂等，新机器直接跳过。
+    # 老机器的 .env 在 backend/ 下（PHP 时代位置）—— 搬到根 .env（幂等）
     if [ ! -f "${ENV_FILE}" ] && [ -f "${INSTALL_DIR}/backend/.env" ]; then
         mv -f "${INSTALL_DIR}/backend/.env" "${ENV_FILE}"
         echo -e "${CYAN}环境文件已迁移: backend/.env → .env${NC}"
     fi
 
-    # 幂等确保 controlhub.service 存在（老 PHP 机器升级时该 unit 缺失，restart 会找不到）。
-    # 已存在则不覆盖（保留用户可能改过的 RestartSec 等）。
-    if [ ! -f /etc/systemd/system/controlhub.service ]; then
-        echo -e "${CYAN}创建 controlhub.service（老机器升级缺失）...${NC}"
-        # 端口跟随现有配置：unit 这时还不存在，hub_listen_port 会读 .env 里已配置的
-        # LISTEN_ADDR，都没有才落到 8080。写死 8080 会把老机器 .env 的自定义端口冲掉。
-        local HUB_PORT
-        HUB_PORT=$(hub_listen_port)
-        cat > /etc/systemd/system/controlhub.service << EOF
+    _ensure_legacy_unit "$HUB_SERVICE"
+    _legacy_env_fixups "$HUB_SERVICE"
+
+    ensure_redis
+    systemctl restart "$HUB_SERVICE" 2>/dev/null || true
+    sleep 1
+    if ! systemctl is-active --quiet "$HUB_SERVICE"; then
+        echo -e "${RED}Go 后端服务启动失败，请运行: journalctl -u ${HUB_SERVICE}${NC}"
+        _update_rollback "$SNAP"
+        return 1
+    fi
+
+    _post_update_converge
+    _install_cli_from "$INSTALL_DIR"
+    cleanup_legacy_domain_helper
+    check_agents_after_update
+    echo -e "${GREEN}更新完成！${NC}"
+}
+
+# 旧源码树布局：unit 缺失时补一份（老 PHP 机器升级时没有 controlhub.service）。
+# 端口沿用 .env 已配置的 LISTEN_ADDR，不能写死 8080。
+_ensure_legacy_unit() {
+    local svc="$1" HUB_PORT
+    [ -f "/etc/systemd/system/${svc}.service" ] && return 0
+    echo -e "${CYAN}创建 ${svc}.service（老机器升级缺失）...${NC}"
+    HUB_PORT=$(hub_listen_port)
+    cat > "/etc/systemd/system/${svc}.service" << EOF
 [Unit]
 Description=ControlHub Go 后端（面板 API + 定时调度 + 节点 WS 通道）
 After=network.target mysqld.service mariadb.service mysql.service
 Wants=network-online.target
-# 与 install.sh 的模板保持一致：端口被占这类持续性错误 5 次内停手，不无限重拉刷日志
 StartLimitIntervalSec=60
 StartLimitBurst=5
 
@@ -1155,9 +1865,6 @@ Type=simple
 User=root
 WorkingDirectory=${INSTALL_DIR}/server
 Environment=CONFIG_ENV=${ENV_FILE}
-# 只听本机：nginx 与本服务同机，反代走 127.0.0.1:${HUB_PORT}（沿用 .env 已配置的端口）。
-# 写成 :${HUB_PORT} 等于把端口暴露到公网，攻击者可绕过 nginx 直连并自带 X-Forwarded-For 伪造来源 IP。
-# 确有必要对外直连时再显式改成 0.0.0.0:${HUB_PORT}（注意此时务必同时设置 TRUSTED_PROXIES）。
 Environment=LISTEN_ADDR=127.0.0.1:${HUB_PORT}
 ExecStart=${INSTALL_DIR}/server/controlhub-server
 Restart=always
@@ -1169,69 +1876,110 @@ StandardError=journal
 [Install]
 WantedBy=multi-user.target
 EOF
-        systemctl daemon-reload
-        systemctl enable controlhub 2>/dev/null || true
-    fi
+    systemctl daemon-reload
+    systemctl enable "$svc" 2>/dev/null || true
+}
 
-    # 老机器已有 unit 里 CONFIG_ENV 还指 backend/.env（文件已搬到根）—— 就地改掉，
-    # 否则重启后后端找不到 .env，APP_KEY 校验失败直接起不来。
-    # 幂等：已经是根 .env 时不改、不 reload。
-    if [ -f /etc/systemd/system/controlhub.service ] \
-        && grep -q 'backend/\.env' /etc/systemd/system/controlhub.service 2>/dev/null; then
-        sed -i 's|backend/\.env|.env|g' /etc/systemd/system/controlhub.service
+# 旧源码树布局的 .env 补充（幂等）：unit 里的 CONFIG_ENV 指回 backend/.env 时改成根 .env；
+# 缺 REDIS_ADDR 时补一行。
+_legacy_env_fixups() {
+    local unit="/etc/systemd/system/${1}.service"
+    if [ -f "$unit" ] && grep -q 'backend/\.env' "$unit" 2>/dev/null; then
+        sed -i 's|backend/\.env|.env|g' "$unit"
         systemctl daemon-reload
-        echo -e "${CYAN}controlhub.service: CONFIG_ENV 已切到根 .env${NC}"
+        echo -e "${CYAN}${1}.service: CONFIG_ENV 已切到根 .env${NC}"
     fi
-
-    # 老机器 .env 里没有 REDIS_ADDR：补一行（幂等；后端有默认值，写出来只为可发现）。
     if [ -f "${ENV_FILE}" ] && ! grep -q '^REDIS_ADDR=' "${ENV_FILE}" 2>/dev/null; then
         printf '\n# Redis（地区功能的调度分配锁 / 节点负载缓存）；不装则调度降级为进程内锁\nREDIS_ADDR=127.0.0.1:6379\n' >> "${ENV_FILE}"
         echo -e "${CYAN}.env 已补充 REDIS_ADDR=127.0.0.1:6379${NC}"
     fi
+}
 
-    # 重启 Go 后端服务（单进程：HTTP + scheduler + WS 内置）。
-    # 先确保 Redis 在位：分配锁优先走 Redis，缺了只会降级为进程内锁（单实例仍可用）。
-    ensure_redis
-    systemctl restart controlhub 2>/dev/null || true
-    sleep 1
-    if ! systemctl is-active --quiet controlhub; then
-        echo -e "${RED}Go 后端服务启动失败，请运行: journalctl -u controlhub${NC}"
-        _update_rollback "$SNAP"
+# 布局 A 的收尾：切 current + 重启 + 健康检查；失败切回上一版并重启。
+_update_commit_stage() {
+    local ver="$HUB_UPDATE_STAGE_VERSION" prev="$HUB_UPDATE_PREV_VERSION" svc="$HUB_SERVICE" f
+
+    # 1) 运行时共享目录在位（.env / assets / storage 属于 shared，不在包里）
+    mkdir -p "$ASSET_DIR/geo" "$ASSET_DIR/node-bin" "$STORAGE_DIR" 2>/dev/null || true
+    # 包里的默认资产只在 shared 缺文件时补：运行时会往 shared 下载缓存，绝不能反向覆盖
+    for f in manifest.json node-install.sh node-agent.sh; do
+        if [ -f "${RELEASES_DIR}/${ver}/assets/${f}" ] && [ ! -f "${ASSET_DIR}/${f}" ]; then
+            cp -f "${RELEASES_DIR}/${ver}/assets/${f}" "${ASSET_DIR}/${f}" && \
+                chmod +x "${ASSET_DIR}/${f}" 2>/dev/null || true
+        fi
+    done
+
+    # 2) 旧机器：.env 还在安装目录 / 部署根时先搬到 shared/.env（幂等）。
+    #    必须放在「缺 .env 就退出」之前：否则 ENV_FILE 尚不存在时直接 return，
+    #    搬迁分支永远走不到（原顺序下这里是死代码）。
+    #    两个候选：INSTALL_DIR（旧语义=源码根）/ ROOT_DIR（根上留了 .env 的半迁移机器）。
+    if [ ! -f "$ENV_FILE" ]; then
+        local src_env
+        for src_env in "${INSTALL_DIR}/.env" "${ROOT_DIR}/.env"; do
+            [ -f "$src_env" ] || continue
+            mkdir -p "$SHARED_DIR"
+            if cp -f "$src_env" "$ENV_FILE" 2>/dev/null; then
+                echo -e "${CYAN}环境文件已迁移到 ${ENV_FILE}（来源 ${src_env}）${NC}"
+                break
+            fi
+        done
+    fi
+
+    # 3) 没有 .env 时绝不能重启（APP_KEY 缺失会起不来）：直接保持原状退出
+    if [ ! -f "$ENV_FILE" ]; then
+        echo -e "${RED}缺少 ${ENV_FILE}，为避免服务起不来，本次不切换版本${NC}"
         return 1
     fi
 
-    # nginx 受管配置收敛到规范模板（纯反代；前端已 go:embed 进二进制）
-    # 幂等：内容一致不写；写前备份，nginx -t 不过自动回滚。
+    # 4) unit 收敛到新布局（绝对路径 env 全指 shared）；写失败则不切 current
+    if ! _write_deploy_unit "$svc"; then
+        echo -e "${RED}systemd 单元写入失败，current 未切换${NC}"
+        return 1
+    fi
+
+    echo -e "${CYAN}切换 current -> releases/${ver} ...${NC}"
+    if _switch_current "$ver" "$svc"; then
+        _install_cli_from "$CURRENT_LINK"
+        _post_update_converge
+        cleanup_legacy_domain_helper
+        check_agents_after_update
+        echo -e "${GREEN}更新完成！已切到 v${ver}${NC}"
+        return 0
+    fi
+
+    # 5) 失败回滚：链接切回上一版 + 重启 + 再验一次
+    echo -e "${RED}新版本 v${ver} 启动/健康检查失败${NC}"
+    journalctl -u "$svc" -n 15 --no-pager 2>/dev/null || true
+    if [ -n "$prev" ] && [ -d "${RELEASES_DIR}/${prev}" ]; then
+        echo -e "${CYAN}回滚到 v${prev} ...${NC}"
+        if _switch_current "$prev" "$svc"; then
+            echo -e "${YELLOW}已切回 v${prev} 且服务正常；新版本目录保留在 ${RELEASES_DIR}/${ver}${NC}"
+        else
+            echo -e "${RED}回滚后服务仍未通过健康检查，请人工处理: systemctl status ${svc}${NC}"
+        fi
+    else
+        echo -e "${RED}没有可回滚的上一版本目录，current 保持原状，请人工处理${NC}"
+    fi
+    # 无论成败都撤掉临时放宽，避免留在机器上改变长期行为
+    _update_ratelimit_dropin "$svc" remove
+    return 1
+}
+
+# 更新后公共收敛：nginx 受管配置、gzip、worker 超时、安全迁移、旧形态检查。
+#
+# 旁路实例（CONTROLHUB_INSTANCE 非空）默认不碰 nginx —— 与 install.sh 的
+# NGINX_ENABLED 默认值一致：同机已有主站，多写一份 server_name 会让请求串台。
+_post_update_converge() {
+    if [ -n "$INSTANCE" ] && [ "${CONTROLHUB_NGINX:-0}" != "1" ]; then
+        return 0
+    fi
     ensure_nginx_go_proxy
-    # gzip 自愈（缓存头由 Go 输出：assets 长缓存、index.html no-cache）
     ensure_nginx_gzip
-    # 旧 worker 退出兜底（写系统 nginx.conf 的 main 上下文）：不补的话，每次
-    # reload 都会留下一个持有 WebSocket 的僵尸 worker，永久不退。
     ensure_nginx_worker_shutdown_timeout
-    # 存量部署安全写法迁移：XFF 覆盖语义 + 后端只听 127.0.0.1。
-    # 上面重写主 conf 用的是新模板，但 3xui-hub-domains.conf 由面板（domainops）维护
-    # （老版本可能仍写追加语义），且域名取不到时主 conf 会跳过重写 —— 所以必须再扫一遍兜底。
-    # 幂等：已迁过的文件不备份、不 reload/restart；失败只告警不中断 update。
     migrate_security_hardening
-    # 收尾自检：配置若仍是老形态（root 到 dist / try_files），明确提示而不是静默
     if nginx_conf_outdated; then
         echo -e "${YELLOW}⚠ nginx 配置仍是老形态（$(nginx_conf_path)），站点可能 404；请执行 3hub fix-nginx${NC}"
     fi
-
-    # 更新 3hub 命令本身
-    cp "$INSTALL_DIR/3hub" /usr/local/bin/3hub
-    chmod +x /usr/local/bin/3hub
-
-    # 一次性迁移：删掉旧 root 助手 3hub-domain 与受限 sudoers、root crontab 里的 acme.sh 续期
-    # （证书签发已改由面板 lego 完成，见 internal/domainops）。幂等。
-    cleanup_legacy_domain_helper
-
-    # 面板自己升完了，再看节点上的 agent 有没有跟上。
-    # 以前这一步完全缺失：update 只换面板二进制与前端，节点 agent 一直是旧版，
-    # 命令行里也看不出来 —— 只能进面板逐台翻。现在升级完自动检查一遍并打印结果。
-    check_agents_after_update
-
-    echo -e "${GREEN}更新完成！${NC}"
 }
 
 # 升级后下发节点 agent 升级指令：逐台比对版本，**落后的只入队、不等回执**。
@@ -1243,7 +1991,9 @@ EOF
 #     `3hub update` 不在这儿等心跳确认（面板有周期补跑负责离线/失败的场景）；
 #   - 只有「连指令都下不去」才算失败：本函数返回非 0，但不影响「面板已升级成功」这个事实，只提示。
 check_agents_after_update() {
+    # 新布局二进制在 current/（工作目录即 current）；旧布局在 server/ 下
     local BIN="${INSTALL_DIR}/server/controlhub-server"
+    [ -x "$BIN" ] || BIN="${CURRENT_LINK:-/nonexistent}/controlhub-server"
     [ -x "$BIN" ] || return 0
     # 老版本二进制没有这个子命令，跳过（不要因为「面板还没升级到这个能力」就让 update 报错）。
     #
@@ -1260,7 +2010,7 @@ check_agents_after_update() {
     echo -e "${CYAN}检查节点 agent 版本...${NC}"
     local OUT
     # 超时兜底：即使后端自己没守住预算，这一层也不让 update 卡住。
-    OUT=$(cd "$INSTALL_DIR/server" && CONFIG_ENV="${ENV_FILE}" \
+    OUT=$(cd "$(dirname "$BIN")" && CONFIG_ENV="${ENV_FILE}" \
         timeout "${AGENT_CHECK_TIMEOUT:-1200}" "$BIN" --upgrade-agents 2>&1)
     local RC=$?
 
@@ -1619,8 +2369,12 @@ cleanup_legacy_domain_helper() {
 # 改端口全程 fail-safe：unit 改前备份、nginx -t 不过就把 unit 与 conf 一起恢复并重启回原端口。
 cmd_port() {
     local NEW="${1:-}"
-    local unit="${HUB_SYSTEMD_UNIT}"
-    local conf cur
+    local unit conf cur
+
+    # 先认布局：新布局下 ENV_FILE 要指向 shared/.env，unit 也要按实例名收敛，
+    # 否则读到的端口来源是错的。认不出（旧源码树）时照旧，不影响后续判据。
+    deploy_layout_init || true
+    unit="${HUB_SYSTEMD_UNIT}"
 
     check_install
 

@@ -13,12 +13,58 @@ YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 NC='\033[0m'
 
-# 配置
-INSTALL_DIR="/www/wwwroot/3xui-hub"
-# 数据库备份目录：与 3hub 的 BACKUP_DIR 一致（Go 调度器 backup 落同一处）
-BACKUP_DIR="/var/backups/3xui-hub"
-LOG_FILE="/tmp/3xui-hub-install.log"
-REPO_URL="https://github.com/YouzSpace/3xui-hub.git"
+# ── 部署布局 ────────────────────────────────────────────────────────────────
+# 全新安装不再 clone 源码：从 Release 下载 controlhub-<ver>-linux-<arch>.tar.gz，
+# 解压到 releases/<ver>/，current 指向它；.env / assets / storage 放 shared/，
+# 升级只换链接，运行时数据（节点资产、geo、日志）不跟着版本目录走。
+#
+#   /opt/controlhub/releases/<ver>/  解压产物（controlhub-server、3hub、schema/、assets/）
+#   /opt/controlhub/current          -> releases/<ver>
+#   /opt/controlhub/shared/.env
+#   /opt/controlhub/shared/assets/   manifest / 节点脚本 / geo / node-bin
+#   /opt/controlhub/shared/storage/
+#
+# 可调项一律走环境变量（不写死）：
+#   CONTROLHUB_ROOT         安装根目录，默认 /opt/controlhub
+#   CONTROLHUB_INSTANCE     多实例后缀（旁路/测试部署），空 = 主实例
+#   CONTROLHUB_VERSION      指定版本，空 = 跟随 GitHub releases/latest
+#   CONTROLHUB_BUNDLE_URL   安装包直链（离线/自建镜像），空 = GitHub + 镜像站
+#   CONTROLHUB_CHECKSUMS_URL 校验文件直链，空 = 与安装包同一个 tag
+#   CONTROLHUB_NGINX        1 = 写 nginx 站点，0 = 跳过；主实例默认 1，旁路实例默认 0
+#   PANEL_DOMAIN            覆盖 nginx server_name，空 = 自动探测公网 IP
+#   HUB_BIN_DIR             3hub 安装目录，空 = 主实例 /usr/local/bin、旁路实例 <root>/bin
+ROOT_DIR="${CONTROLHUB_ROOT:-/opt/controlhub}"
+INSTANCE="${CONTROLHUB_INSTANCE:-}"
+RELEASES_DIR="${ROOT_DIR}/releases"
+CURRENT_LINK="${ROOT_DIR}/current"
+SHARED_DIR="${ROOT_DIR}/shared"
+ENV_FILE="${SHARED_DIR}/.env"
+ASSET_DIR="${SHARED_DIR}/assets"
+STORAGE_DIR="${SHARED_DIR}/storage"
+# 非主实例的 systemd / 数据库 / nginx / 备份 / 日志名都带后缀，避免与主实例串台
+SERVICE_NAME="controlhub${INSTANCE:+-${INSTANCE}}"
+UNIT_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+DB_NAME="controlhub${INSTANCE:+_${INSTANCE}}"
+DB_USER="controlhub${INSTANCE:+_${INSTANCE}}"
+NGINX_CONF_NAME="3xui-hub${INSTANCE:+-${INSTANCE}}.conf"
+# 数据库备份目录：与 Go 调度器的 BACKUP_DIR 一致（unit 里显式传入，见 setup_go_service）
+BACKUP_DIR="/var/backups/3xui-hub${INSTANCE:+-${INSTANCE}}"
+LOG_FILE="/tmp/3xui-hub${INSTANCE:+-${INSTANCE}}-install.log"
+# 主实例装 /usr/local/bin；旁路实例装在自己的 bin 目录，不覆盖主实例的命令
+if [ -n "$INSTANCE" ]; then
+    HUB_BIN_DIR="${HUB_BIN_DIR:-${ROOT_DIR}/bin}"
+else
+    HUB_BIN_DIR="${HUB_BIN_DIR:-/usr/local/bin}"
+fi
+# FROM_SOURCE=1 时的源码目录（本脚本不再 clone；源码由用户自行放到这里）
+FROM_SOURCE_DIR="${FROM_SOURCE_DIR:-${ROOT_DIR}/src}"
+# 旁路实例默认不写 nginx：同机已有主站，多出一份 server_name 会让请求串台。
+# 需要时显式 CONTROLHUB_NGINX=1 + PANEL_DOMAIN=<独立域名>。
+if [ -n "$INSTANCE" ]; then
+    NGINX_ENABLED="${CONTROLHUB_NGINX:-0}"
+else
+    NGINX_ENABLED="${CONTROLHUB_NGINX:-1}"
+fi
 VERSION="1.0.0"
 # nginx 环境（detect_nginx_env 填充）：bt | standard
 NGINX_ENV_TYPE=""
@@ -134,7 +180,7 @@ check_root() {
 # unit 里现有的监听端口（没有 unit / 没有 LISTEN_ADDR 时输出空）。
 # 这是「老用户升级端口一个字节都不变」的唯一依据：unit 里写的是什么就用什么。
 unit_listen_port() {
-    local unit="${1:-/etc/systemd/system/controlhub.service}"
+    local unit="${1:-$UNIT_FILE}"
     [ -f "$unit" ] || return 0
     grep -oE 'LISTEN_ADDR=[^[:space:]]*' "$unit" 2>/dev/null \
         | head -1 | sed -E 's/^LISTEN_ADDR=//; s/^.*://'
@@ -152,7 +198,7 @@ port_in_use() {
 #   4) 没有 unit（全新安装）→ 从 8080 开始探测
 # 纯逻辑、不打 info/success（便于离线测），日志由调用方打。
 resolve_listen_port() {
-    local unit="${1:-/etc/systemd/system/controlhub.service}"
+    local unit="${1:-$UNIT_FILE}"
     local cur start p i
 
     cur=$(unit_listen_port "$unit")
@@ -355,122 +401,55 @@ ensure_node() {
 }
 
 build_go() {
-    info "编译 Go 后端..."
-    cd "$INSTALL_DIR/server"
+    info "编译 Go 后端（源码目录 ${FROM_SOURCE_DIR}）..."
+
+    # 本次全新安装的产物走 Release 整包，源码编译只服务 <root>/src 里的源码树。
+    # 先解一份安装包垫底（schema/、3hub、assets/ 的来源），再把编出来的二进制覆盖进去：
+    # current 永远指向完整的 release 目录，不会出现「有二进制没 schema」的半成品。
+    local SRC="$FROM_SOURCE_DIR"
 
     # 前端产物缺失 → 现场构建（产物不入 Git，见 ensure_node 的注释）
-    if [ ! -f "$INSTALL_DIR/server/internal/web/dist/index.html" ]; then
+    if [ ! -f "$SRC/server/internal/web/dist/index.html" ]; then
         ensure_node
         info "构建前端（产物将被打进二进制）..."
-        ( cd "$INSTALL_DIR/frontend" && npm ci --no-audit --no-fund >>"$LOG_FILE" 2>&1 ) \
-            || ( cd "$INSTALL_DIR/frontend" && npm install --no-audit --no-fund >>"$LOG_FILE" 2>&1 ) \
+        ( cd "$SRC/frontend" && npm ci --no-audit --no-fund >>"$LOG_FILE" 2>&1 ) \
+            || ( cd "$SRC/frontend" && npm install --no-audit --no-fund >>"$LOG_FILE" 2>&1 ) \
             || error_exit "前端依赖安装失败"
-        ( cd "$INSTALL_DIR/frontend" && npm run build >>"$LOG_FILE" 2>&1 ) \
+        ( cd "$SRC/frontend" && npm run build >>"$LOG_FILE" 2>&1 ) \
             || error_exit "前端构建失败"
-        [ -f "$INSTALL_DIR/server/internal/web/dist/index.html" ] \
+        [ -f "$SRC/server/internal/web/dist/index.html" ] \
             || error_exit "前端构建完成但产物仍缺失（检查 frontend/vite.config.* 的 outDir）"
-        cd "$INSTALL_DIR/server"
     fi
     # 用 PATH 上的 go：install_go 校验的就是它（可能是 /usr/local/go，也可能是机器上
     # 已有的达标版本）。写死 /usr/local/go/bin/go 会绕过校验，PATH 上版本够新而
     # /usr/local/go 是旧版时，编译照样报 requires go >= 1.26.11。
     # -tags=embed：把上面构建好的前端产物打进二进制（缺这个 tag 就是「没有界面」的面板）
-    CGO_ENABLED=0 go build -tags=embed -o controlhub-server ./cmd/server 2>&1 | tee -a "$LOG_FILE"
+    ( cd "$SRC/server" && CGO_ENABLED=0 go build -tags=embed -o "${CURRENT_LINK}/controlhub-server" ./cmd/server ) \
+        2>&1 | tee -a "$LOG_FILE"
     [ "${PIPESTATUS[0]}" -eq 0 ] || error_exit "Go 编译失败"
     success "Go 后端编译完成"
 }
 
-# 下载预编译 Go 后端二进制（默认路径，避免小服务器 go build 占满 CPU/内存 OOM）。
-# 版本号来源：**git tag**（git describe --tags），保证「代码 commit ↔ Release 二进制」严格对应；
-# 无 tag（浅克隆等）时才回退 frontend/package.json 的 version，并告警。
-# 架构由 uname -m 检测（amd64/arm64），二进制下载到 server/controlhub-server。
-# 下载源按序回退：GitHub Release → gh-proxy → ghfast.top（国内镜像加速）。
-# 下载后用 Release 的 checksums.txt 校验 sha256（镜像站是第三方中转，校验可排除坏包）。
-download_binary() {
-    info "下载 Go 后端二进制（预编译，免编译）..."
-
-    local VER
-    # 以 git tag 为准：git reset --hard 到某 commit 后，tag 天然对应那个发布版本
-    VER=$(git -C "$INSTALL_DIR" describe --tags --abbrev=0 2>/dev/null | sed 's/^v//')
-    if [ -z "$VER" ]; then
-        VER=$(grep -oE '"version"[[:space:]]*:[[:space:]]*"[^"]+"' "$INSTALL_DIR/frontend/package.json" 2>/dev/null \
-            | head -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
-        [ -n "$VER" ] || error_exit "无法确定版本号（无 git tag，也读不到 frontend/package.json）"
-        warn "未找到 git tag，回退用 package.json 版本 ${VER}（可能与代码不一致）"
-    fi
-
-    local ARCH
-    case "$(uname -m)" in
-        x86_64|amd64) ARCH="amd64" ;;
-        aarch64|arm64) ARCH="arm64" ;;
-        *) error_exit "不支持的架构: $(uname -m)" ;;
-    esac
-
-    local BIN="controlhub-server-linux-${ARCH}"
-    local URLS=(
-        "https://github.com/YouzSpace/3xui-hub/releases/download/v${VER}/${BIN}"
-        "https://gh-proxy.com/https://github.com/YouzSpace/3xui-hub/releases/download/v${VER}/${BIN}"
-        "https://ghfast.top/https://github.com/YouzSpace/3xui-hub/releases/download/v${VER}/${BIN}"
-    )
-
-    local TMP="${INSTALL_DIR}/server/.controlhub-server.new"
-    local downloaded=""
-    for url in "${URLS[@]}"; do
-        info "下载 $url"
-        if curl -fL --connect-timeout 15 --max-time 300 -o "$TMP" "$url" 2>&1 | tee -a "$LOG_FILE"; then
-            # PIPESTATUS 兜底：管道里 tee 恒 0，直接 if 会吞掉 curl 的下载失败 → fallback 失效
-            if [ "${PIPESTATUS[0]}" -eq 0 ]; then
-                downloaded="ok"
-                break
-            fi
-        fi
-        warn "下载失败，尝试下一个镜像..."
-    done
-
-    [ -n "$downloaded" ] || error_exit "二进制下载失败（已尝试所有镜像）"
-
-    # sha256 校验（Release 里带 checksums.txt）：排除镜像站中转造成的坏包/串味
-    local SUM_URL="https://github.com/YouzSpace/3xui-hub/releases/download/v${VER}/checksums.txt"
-    local SUM_FILE="/tmp/.controlhub-checksums.$$"
-    if curl -fsSL --connect-timeout 10 --max-time 60 -o "$SUM_FILE" "$SUM_URL" 2>/dev/null; then
-        local EXPECT ACTUAL
-        EXPECT=$(grep -E "controlhub-server-linux-${ARCH}\$" "$SUM_FILE" 2>/dev/null | awk '{print $1}' | head -1)
-        ACTUAL=$(sha256sum "$TMP" 2>/dev/null | awk '{print $1}')
-        if [ -n "$EXPECT" ] && [ -n "$ACTUAL" ] && [ "$EXPECT" != "$ACTUAL" ]; then
-            rm -f "$SUM_FILE" "$TMP"
-            error_exit "二进制校验失败（期望 ${EXPECT}，实际 ${ACTUAL}），已中止"
-        fi
-        [ -n "$EXPECT" ] && info "二进制 sha256 校验通过"
-    else
-        warn "未取到 checksums.txt，跳过校验"
-    fi
-    rm -f "$SUM_FILE"
-
-    chmod +x "$TMP"
-    # 原子替换：curl 直写运行中的二进制会 Text file busy（内核拒绝覆盖正在执行的文件），
-    # 所以先下到临时文件，再停服务 + mv（mv 换新 inode，Linux 允许覆盖）。全新装时
-    # controlhub.service 尚未创建，stop 静默跳过，后续 setup_go_service 会 start。
-    systemctl stop controlhub 2>/dev/null || true
-    mv -f "$TMP" "${INSTALL_DIR}/server/controlhub-server"
-    success "Go 后端二进制就绪（v${VER} / linux-${ARCH}）"
-}
-
-# 获取 Go 后端：默认下载预编译二进制；FROM_SOURCE=1 时源码编译（专业用户）。
+# 获取 Go 后端：默认用安装包里预编译的 controlhub-server（见 deploy_project）；
+# FROM_SOURCE=1 仅为专业用户保留 —— 服务器上没有源码，只能 <root>/src 存在时才编译。
 fetch_backend_binary() {
     if [ "${FROM_SOURCE:-0}" = "1" ]; then
+        [ -f "${FROM_SOURCE_DIR}/server/go.mod" ] \
+            || error_exit "FROM_SOURCE=1 需要源码目录（${FROM_SOURCE_DIR}/server/go.mod），本轮安装不含源码"
         install_go
         build_go
-    else
-        download_binary
     fi
 }
 
 # 写 systemd 服务并启动 Go 后端（单进程：HTTP + scheduler + WS 内置）
+#
+# 路径全部用绝对路径注入 env，不依赖工作目录（B 任务已把 Manifest() 改成优先读
+# NODE_ASSET_ROOT）：version 目录可随时被 current 切走，运行时数据只认 shared/。
 setup_go_service() {
     info "配置 Go 后端服务..."
-    cat > /etc/systemd/system/controlhub.service << EOF
+    cat > "$UNIT_FILE" << EOF
 [Unit]
-Description=ControlHub Go 后端（面板 API + 定时调度 + 节点 WS 通道）
+Description=ControlHub Go 后端（面板 API + 定时调度 + 节点 WS 通道）${INSTANCE:+（实例 ${INSTANCE}）}
 After=network.target mysqld.service mariadb.service mysql.service
 # 拉起失败上限：端口被占这类持续性错误 5 次内就停手，而不是每 3 秒重拉、日志刷几百遍
 # 同一条错把根因埋掉（restart 计数器 60 秒内不清零）。
@@ -480,13 +459,20 @@ StartLimitBurst=5
 [Service]
 Type=simple
 User=root
-WorkingDirectory=${INSTALL_DIR}/server
-Environment=CONFIG_ENV=${INSTALL_DIR}/.env
+# current 是软链：升级只换链接，进程下次启动就跑到新版本目录
+WorkingDirectory=${CURRENT_LINK}
+Environment=CONFIG_ENV=${ENV_FILE}
+# 节点资产 / geo 全指 shared/：面板运行时会往这里下载缓存，不能随版本目录被替换
+Environment=NODE_ASSET_ROOT=${ASSET_DIR}
+Environment=NODE_GEO_ROOT=${ASSET_DIR}/geo
+Environment=GEODATA_DIR=${ASSET_DIR}/geo
+# 数据库备份落点（Go 调度器按 BACKUP_DIR 读；与 3hub backup 同一处）
+Environment=BACKUP_DIR=${BACKUP_DIR}
 # 只听本机：nginx 与本服务同机，反代走 127.0.0.1:${PANEL_PORT}（端口由 resolve_listen_port 确定）。
 # 写成 :${PANEL_PORT} 等于把端口暴露到公网，攻击者可绕过 nginx 直连并自带 X-Forwarded-For 伪造来源 IP。
 # 确有必要对外直连时再显式改成 0.0.0.0:${PANEL_PORT}（注意此时务必同时设置 TRUSTED_PROXIES）。
 Environment=LISTEN_ADDR=127.0.0.1:${PANEL_PORT}
-ExecStart=${INSTALL_DIR}/server/controlhub-server
+ExecStart=${CURRENT_LINK}/controlhub-server
 Restart=always
 RestartSec=3
 TimeoutStopSec=20
@@ -497,16 +483,16 @@ StandardError=journal
 WantedBy=multi-user.target
 EOF
     systemctl daemon-reload
-    systemctl enable controlhub 2>/dev/null || true
-    systemctl restart controlhub
+    systemctl enable "$SERVICE_NAME" 2>/dev/null || true
+    systemctl restart "$SERVICE_NAME"
     sleep 1
-    if systemctl is-active --quiet controlhub; then
+    if systemctl is-active --quiet "$SERVICE_NAME"; then
         success "Go 后端服务已启动（127.0.0.1:${PANEL_PORT}）"
     else
         # 失败时直接把根因摆出来：最近日志 + 端口占用者。否则用户只能看到
         # 「启动失败」和一堆重复的 Restart=always 日志，根本不知道是端口被占了。
         error "Go 后端服务启动失败，最近日志:"
-        journalctl -u controlhub -n 10 --no-pager 2>/dev/null || true
+        journalctl -u "$SERVICE_NAME" -n 10 --no-pager 2>/dev/null || true
         echo ""
         error "端口 ${PANEL_PORT} 占用情况:"
         ss -tlnp "sport = :${PANEL_PORT}" 2>/dev/null || true
@@ -662,55 +648,162 @@ install_redis() {
     return 0
 }
 
-# 部署项目
-deploy_project() {
-    info "部署项目..."
+# 最新稳定版本号（GitHub releases/latest 的 tag_name，去掉 v 前缀）。
+# 为什么不用 git tag / package.json：服务器上没有源码了，版本只能从 Release API 拿。
+latest_release_version() {
+    local api="https://api.github.com/repos/YouzSpace/3xui-hub/releases/latest" json tag
+    json=$(curl -fsSL --connect-timeout 10 --max-time 30 \
+        -H 'Accept: application/vnd.github+json' "$api" 2>/dev/null) || return 1
+    tag=$(printf '%s' "$json" \
+        | grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"v?[0-9]+\.[0-9]+\.[0-9]+"' \
+        | head -1 | grep -oE '"v?[0-9]+\.[0-9]+\.[0-9]+"' | tr -d '"')
+    [ -n "$tag" ] || return 1
+    printf '%s\n' "${tag#v}"
+}
 
-    # 创建目录
-    mkdir -p "$INSTALL_DIR"
+# 下载部署整包（controlhub-<ver>-linux-<arch>.tar.gz）并按 Release 的 checksums.txt 校验。
+# 版本来源：CONTROLHUB_VERSION → releases/latest；架构由 uname -m 检测。
+# 下载源按序回退：GitHub Release → gh-proxy → ghfast.top（国内镜像加速）。
+# 参数：$1 = 解压目录（不存在），成功后写全局 BUNDLE_VERSION。
+# 校验失败一律中止：包内是后端二进制，镜像站是第三方中转，坏包不能装上去。
+download_bundle() {
+    local dest="$1"
+    local ver="${CONTROLHUB_VERSION:-}"
+    if [ -z "$ver" ]; then
+        ver=$(latest_release_version) \
+            || error_exit "无法确定最新版本（GitHub API 不通）；可设置 CONTROLHUB_VERSION=x.y.z 或 CONTROLHUB_BUNDLE_URL 后重试"
+    fi
+    ver="${ver#v}"
 
-    # 克隆项目（国内镜像加速 + 浅克隆）
-    if [ -d "$INSTALL_DIR/.git" ]; then
-        info "更新现有项目..."
-        cd "$INSTALL_DIR"
-        git pull 2>&1 | tee -a "$LOG_FILE"
+    local arch
+    case "$(uname -m)" in
+        x86_64|amd64) arch="amd64" ;;
+        aarch64|arm64) arch="arm64" ;;
+        *) error_exit "不支持的架构: $(uname -m)" ;;
+    esac
+
+    local pkg="controlhub-${ver}-linux-${arch}.tar.gz"
+    local tmp_pkg="/tmp/${pkg}.$$"
+    local urls=()
+    if [ -n "${CONTROLHUB_BUNDLE_URL:-}" ]; then
+        urls=("${CONTROLHUB_BUNDLE_URL}")
     else
-        info "下载项目（浅克隆，体积最小化）..."
-
-        # 国内镜像列表，按优先级尝试
-        MIRRORS=(
-            "https://ghfast.top/https://github.com/YouzSpace/3xui-hub.git"
-            "https://ghproxy.net/https://github.com/YouzSpace/3xui-hub.git"
-            "https://github.com/YouzSpace/3xui-hub.git"
+        local rel="https://github.com/YouzSpace/3xui-hub/releases/download/v${ver}/${pkg}"
+        urls=(
+            "$rel"
+            "https://gh-proxy.com/${rel}"
+            "https://ghfast.top/${rel}"
         )
+    fi
 
-        CLONED=false
-        for MIRROR_URL in "${MIRRORS[@]}"; do
-            info "尝试: ${MIRROR_URL%%://*}..."
-            if git clone --depth 1 --single-branch --branch main "$MIRROR_URL" "$INSTALL_DIR" 2>&1 | tee -a "$LOG_FILE"; then
-                # PIPESTATUS 兜底：git clone 失败时 tee 恒 0，直接 if 会让 fallback 失效
-                if [ "${PIPESTATUS[0]}" -eq 0 ]; then
-                    CLONED=true
-                    break
-                fi
+    local url downloaded=""
+    for url in "${urls[@]}"; do
+        info "下载 $url"
+        if curl -fL --connect-timeout 15 --max-time 300 -o "$tmp_pkg" "$url" 2>&1 | tee -a "$LOG_FILE"; then
+            # PIPESTATUS 兜底：管道里 tee 恒 0，直接 if 会吞掉 curl 的失败 → fallback 失效
+            if [ "${PIPESTATUS[0]}" -eq 0 ]; then
+                downloaded="ok"
+                break
             fi
-            warn "失败，尝试下一个..."
-            rm -rf "$INSTALL_DIR" 2>/dev/null
-        done
-
-        if [ "$CLONED" = false ]; then
-            error_exit "所有下载源均失败，请检查网络"
         fi
+        warn "下载失败，尝试下一个镜像..."
+    done
+    [ -n "$downloaded" ] || error_exit "安装包下载失败（已尝试 ${#urls[@]} 个源）"
+
+    # sha256 校验：优先用显式给的校验文件；否则与安装包同一个 Release 的 checksums.txt。
+    # 镜像站中转可能换包/截断，校验不过就不解压。
+    local sum_file="/tmp/.controlhub-checksums.$$" sum_url=""
+    if [ -n "${CONTROLHUB_CHECKSUMS_URL:-}" ]; then
+        sum_url="${CONTROLHUB_CHECKSUMS_URL}"
+    elif [ -z "${CONTROLHUB_BUNDLE_URL:-}" ]; then
+        sum_url="https://github.com/YouzSpace/3xui-hub/releases/download/v${ver}/checksums.txt"
+    fi
+    if [ -n "$sum_url" ] && curl -fsSL --connect-timeout 10 --max-time 60 -o "$sum_file" "$sum_url" 2>/dev/null; then
+        local expect actual
+        # 先去掉行尾 CR：GoReleaser 产出的是 LF，但手工镜像/Windows 中转经常变 CRLF，
+        # 带着 \r 精确比较不上就会「静默跳过校验」——那是安全校验绝不能出现的降级。
+        # 用 awk 精确比较第二列（不用 grep 行尾锚点）：文件名互相是前缀也不会误匹配。
+        expect=$(tr -d '\r' < "$sum_file" 2>/dev/null | awk -v p="$pkg" '$2 == p {print $1}' | head -1)
+        actual=$(sha256sum "$tmp_pkg" 2>/dev/null | awk '{print $1}')
+        if [ -n "$expect" ] && [ -n "$actual" ] && [ "$expect" != "$actual" ]; then
+            rm -f "$sum_file" "$tmp_pkg"
+            error_exit "安装包校验失败（期望 ${expect}，实际 ${actual}），已中止"
+        fi
+        if [ -n "$expect" ]; then
+            info "安装包 sha256 校验通过"
+        else
+            warn "checksums.txt 里没有 ${pkg}，跳过校验"
+        fi
+    else
+        warn "未取到 checksums.txt，跳过校验"
+    fi
+    rm -f "$sum_file"
+
+    mkdir -p "$dest"
+    # --no-same-owner：包内 uid/gid 是构建机的（CI runner 1000 等），解压后必须归 root，
+    # 否则 /opt 下会出现非 root 属主的可执行文件，后续 3hub update 以 root 覆盖也会留隐患。
+    tar --no-same-owner -xzf "$tmp_pkg" -C "$dest" 2>&1 | tee -a "$LOG_FILE"
+    [ "${PIPESTATUS[0]}" -eq 0 ] || { rm -f "$tmp_pkg"; error_exit "安装包解压失败"; }
+    rm -f "$tmp_pkg"
+
+    [ -f "${dest}/controlhub-server" ] || error_exit "安装包内容不完整（缺 controlhub-server）"
+    [ -f "${dest}/3hub" ] || error_exit "安装包内容不完整（缺 3hub）"
+    [ -f "${dest}/schema/schema.sql" ] || error_exit "安装包内容不完整（缺 schema/schema.sql）"
+    chmod +x "${dest}/controlhub-server" "${dest}/3hub"
+
+    BUNDLE_VERSION="$ver"
+    success "安装包就绪（v${ver} / linux-${arch}）"
+}
+
+# 部署项目：全新安装只下整包解压，不碰 git。
+# 已存在 current（升级/重跑）时保持旧版本链接不动 —— 升级由 3hub update 负责，
+# 本脚本只保证共享目录、节点资产与运行数据就位（全部幂等）。
+deploy_project() {
+    info "部署项目（Release 安装包 → ${RELEASES_DIR}/）..."
+
+    mkdir -p "$ROOT_DIR" "$SHARED_DIR" "$RELEASES_DIR"
+
+    # 目标版本：显式指定 → 已装版本（重跑不变）→ Release 最新
+    local ver="${CONTROLHUB_VERSION:-}"
+    ver="${ver#v}"
+    if [ -z "$ver" ] && [ -L "$CURRENT_LINK" ]; then
+        ver=$(basename "$(readlink -f "$CURRENT_LINK")")
+    fi
+    if [ -z "$ver" ]; then
+        ver=$(latest_release_version) \
+            || error_exit "无法确定最新版本（GitHub API 不通）；可设置 CONTROLHUB_VERSION=x.y.z 后重试"
+    fi
+    ver="${ver#v}"
+
+    local rel="${RELEASES_DIR}/${ver}"
+    if [ -d "$rel" ] && [ -x "${rel}/controlhub-server" ]; then
+        info "releases/${ver} 已存在，复用"
+        BUNDLE_VERSION="$ver"
+    else
+        # 先解压到临时目录再整体改名：半截解压不会被 current 指到
+        local tmp_rel="${RELEASES_DIR}/.${ver}.tmp.$$"
+        rm -rf "$tmp_rel"
+        CONTROLHUB_VERSION="$ver"
+        download_bundle "$tmp_rel"
+        rm -rf "$rel"
+        mv "$tmp_rel" "$rel"
+        ver="$BUNDLE_VERSION"
     fi
 
-    cd "$INSTALL_DIR"
+    ln -sfn "releases/${ver}" "$CURRENT_LINK"
+    info "current -> releases/${ver}"
 
-    # 检查必要文件（Go 后端源码）
-    if [ ! -f "server/go.mod" ]; then
-        error_exit "项目文件不完整，请检查网络"
-    fi
+    # 节点资产放 shared/assets：go 后端按 NODE_ASSET_ROOT 读，升级换版本不丢
+    # （运行时会往 geo/、node-bin/ 里下载缓存，绝不能放在 releases/<ver>/ 里）
+    mkdir -p "$ASSET_DIR/geo" "$ASSET_DIR/node-bin" "$STORAGE_DIR"
+    local f
+    for f in manifest.json node-install.sh node-agent.sh; do
+        [ -f "${rel}/assets/${f}" ] || error_exit "安装包内容不完整（缺 assets/${f}）"
+        cp -f "${rel}/assets/${f}" "${ASSET_DIR}/${f}"
+    done
+    chmod +x "${ASSET_DIR}/node-install.sh" "${ASSET_DIR}/node-agent.sh"
 
-    success "项目部署完成"
+    success "项目部署完成（v${ver}）"
 }
 
 # 配置环境
@@ -725,16 +818,16 @@ deploy_project() {
 #   - .env 是 root 或空密码（新装、老版本升级）→ 生成随机密码、建账号、回写 .env
 ensure_db_account() {
     command -v mysql &>/dev/null || { warn "mysql 命令不可用，跳过专用账号创建"; return 0; }
-    [ -f .env ] || return 0
+    [ -f "$ENV_FILE" ] || return 0
 
     local db_user db_pass
-    db_user=$(grep -E '^DB_USERNAME=' .env 2>/dev/null | head -1 | cut -d= -f2-)
-    db_pass=$(grep -E '^DB_PASSWORD=' .env 2>/dev/null | head -1 | cut -d= -f2-)
+    db_user=$(grep -E '^DB_USERNAME=' "$ENV_FILE" 2>/dev/null | head -1 | cut -d= -f2-)
+    db_pass=$(grep -E '^DB_PASSWORD=' "$ENV_FILE" 2>/dev/null | head -1 | cut -d= -f2-)
 
     # 密码必须非空：MariaDB 不接受空密码，IDENTIFIED BY '' 会把 authentication_string
     # 落成字面量 invalid，账号既不能密码登录也不能 socket 登录。
     if [ -n "${db_user}" ] && [ "${db_user}" != "root" ] && [ -n "${db_pass}" ]; then
-        if mysql -u root -e "CREATE USER IF NOT EXISTS '${db_user}'@'127.0.0.1' IDENTIFIED BY '${db_pass}'; GRANT ALL PRIVILEGES ON controlhub.* TO '${db_user}'@'127.0.0.1'; FLUSH PRIVILEGES;" 2>>"$LOG_FILE"; then
+        if mysql -u root -e "CREATE USER IF NOT EXISTS '${db_user}'@'127.0.0.1' IDENTIFIED BY '${db_pass}'; GRANT ALL PRIVILEGES ON \`${DB_NAME}\`.* TO '${db_user}'@'127.0.0.1'; FLUSH PRIVILEGES;" 2>>"$LOG_FILE"; then
             info "数据库专用账号 ${db_user} 已就绪（沿用 .env 中的密码）"
         else
             warn "数据库账号 ${db_user} 授权失败，请检查 MySQL root 权限；日志见 $LOG_FILE"
@@ -742,10 +835,10 @@ ensure_db_account() {
         return 0
     fi
 
-    db_user="controlhub"
+    db_user="$DB_USER"
     db_pass="$(openssl rand -hex 16)"
-    if mysql -u root -e "CREATE USER IF NOT EXISTS '${db_user}'@'127.0.0.1' IDENTIFIED BY '${db_pass}'; ALTER USER '${db_user}'@'127.0.0.1' IDENTIFIED BY '${db_pass}'; GRANT ALL PRIVILEGES ON controlhub.* TO '${db_user}'@'127.0.0.1'; FLUSH PRIVILEGES;" 2>>"$LOG_FILE"; then
-        sed -i "s|^DB_USERNAME=.*|DB_USERNAME=${db_user}|; s|^DB_PASSWORD=.*|DB_PASSWORD=${db_pass}|" .env
+    if mysql -u root -e "CREATE USER IF NOT EXISTS '${db_user}'@'127.0.0.1' IDENTIFIED BY '${db_pass}'; ALTER USER '${db_user}'@'127.0.0.1' IDENTIFIED BY '${db_pass}'; GRANT ALL PRIVILEGES ON \`${DB_NAME}\`.* TO '${db_user}'@'127.0.0.1'; FLUSH PRIVILEGES;" 2>>"$LOG_FILE"; then
+        sed -i "s|^DB_USERNAME=.*|DB_USERNAME=${db_user}|; s|^DB_PASSWORD=.*|DB_PASSWORD=${db_pass}|" "$ENV_FILE"
         info "已创建专用数据库账号 ${db_user}（root 为发行版默认 socket 认证，Go 无法走 TCP 直连）"
     else
         warn "创建专用数据库账号失败，请检查 MySQL root 权限；日志见 $LOG_FILE"
@@ -755,21 +848,15 @@ ensure_db_account() {
 setup_env() {
     info "配置环境..."
 
-    cd "$INSTALL_DIR"
-
-    # 老版本把 .env 放在 backend/（PHP 时代位置），Go 后端读仓库根 .env：先就位搬迁。
-    # 幂等：根 .env 已存在时不动它。
-    if [ ! -f .env ] && [ -f backend/.env ]; then
-        mv -f backend/.env .env
-        info "环境文件已迁移: backend/.env → .env"
-    fi
+    # .env 只放 shared/：升级换 releases/<ver> 时配置和 APP_KEY 一动不动
+    mkdir -p "$SHARED_DIR"
 
     # 生成 .env（APP_KEY 用 openssl 生成 base64:32字节，Go 后端用同一个 APP_KEY 解
     # AES-256-CBC 密文）。已存在则不覆盖（重跑/升级幂等）。
-    if [ ! -f .env ]; then
+    if [ ! -f "$ENV_FILE" ]; then
         info "生成 .env..."
         APP_KEY="base64:$(openssl rand -base64 32)"
-        cat > .env << EOF
+        cat > "$ENV_FILE" << EOF
 APP_NAME=ControlHub
 APP_ENV=production
 APP_KEY=${APP_KEY}
@@ -779,7 +866,7 @@ APP_URL=http://localhost
 DB_CONNECTION=mysql
 DB_HOST=127.0.0.1
 DB_PORT=3306
-DB_DATABASE=controlhub
+DB_DATABASE=${DB_NAME}
 DB_USERNAME=root
 DB_PASSWORD=
 
@@ -789,15 +876,15 @@ REDIS_ADDR=127.0.0.1:6379
 SESSION_DRIVER=database
 SESSION_LIFETIME=120
 EOF
-        chmod 640 .env
+        chmod 640 "$ENV_FILE"
     else
         info ".env 已存在，跳过生成"
     fi
 
     # 本次升级前生成的 .env 没有 REDIS_ADDR：补一行（幂等）。
     # 不补也能启动（后端按 127.0.0.1:6379 默认探测），显式写出来是为了运维一眼能看到。
-    if [ -f .env ] && ! grep -q '^REDIS_ADDR=' .env 2>/dev/null; then
-        printf '\n# Redis（地区功能的调度分配锁 / 节点负载缓存）；不装则调度降级为进程内锁\nREDIS_ADDR=127.0.0.1:6379\n' >> .env
+    if [ -f "$ENV_FILE" ] && ! grep -q '^REDIS_ADDR=' "$ENV_FILE" 2>/dev/null; then
+        printf '\n# Redis（地区功能的调度分配锁 / 节点负载缓存）；不装则调度降级为进程内锁\nREDIS_ADDR=127.0.0.1:6379\n' >> "$ENV_FILE"
         info ".env 已补充 REDIS_ADDR=127.0.0.1:6379"
     fi
 
@@ -805,11 +892,11 @@ EOF
     # 已有该行就就地改成回环 + 当前端口 —— 顺带把用户手写的 :8080 / 0.0.0.0:8080 收敛回
     # 127.0.0.1（对外直连会绕过 nginx、可自带 X-Forwarded-For 伪造来源 IP），端口本身跟着
     # unit 走，老用户升级不会被改成别的端口。没有该行才追加（带注释，运维一眼能看懂）。
-    if [ -f .env ]; then
-        if grep -q '^LISTEN_ADDR=' .env 2>/dev/null; then
-            sed -i "s|^LISTEN_ADDR=.*|LISTEN_ADDR=127.0.0.1:${PANEL_PORT}|" .env
+    if [ -f "$ENV_FILE" ]; then
+        if grep -q '^LISTEN_ADDR=' "$ENV_FILE" 2>/dev/null; then
+            sed -i "s|^LISTEN_ADDR=.*|LISTEN_ADDR=127.0.0.1:${PANEL_PORT}|" "$ENV_FILE"
         else
-            printf '\n# 面板监听地址（只回环；对外由 nginx 反代，改端口用 3hub port <新端口>）\nLISTEN_ADDR=127.0.0.1:%s\n' "${PANEL_PORT}" >> .env
+            printf '\n# 面板监听地址（只回环；对外由 nginx 反代，改端口用 3hub port <新端口>）\nLISTEN_ADDR=127.0.0.1:%s\n' "${PANEL_PORT}" >> "$ENV_FILE"
             info ".env 已写入 LISTEN_ADDR=127.0.0.1:${PANEL_PORT}"
         fi
     fi
@@ -819,27 +906,30 @@ EOF
 
     # 创建 MySQL 数据库
     if command -v mysql &>/dev/null; then
-        mysql -u root -e "CREATE DATABASE IF NOT EXISTS controlhub CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;" 2>&1 | tee -a "$LOG_FILE"
+        mysql -u root -e "CREATE DATABASE IF NOT EXISTS \`${DB_NAME}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;" 2>&1 | tee -a "$LOG_FILE"
         [ "${PIPESTATUS[0]}" -eq 0 ] || warn "MySQL 数据库创建失败，请手动创建"
     else
-        warn "mysql 命令不可用，请手动创建 MySQL 数据库: controlhub"
+        warn "mysql 命令不可用，请手动创建 MySQL 数据库: ${DB_NAME}"
     fi
 
     # 建表 + 填充默认管理员（Go 后端直连 MySQL，不跑 Laravel migrate）。
-    # schema.sql/seed.sql 由 PHP 迁移最终状态导出，随 server/ 一起发布。
-    TABLE_COUNT=$(mysql -u root -N -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='controlhub'" 2>/dev/null || echo 0)
+    # schema.sql/seed.sql 随安装包发布，位于 current/schema/。
+    # SQL 里的库名是默认的 controlhub：非主实例用 USE 切换，不手改发布产物。
+    TABLE_COUNT=$(mysql -u root -N -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${DB_NAME}'" 2>/dev/null || echo 0)
     if [ "$TABLE_COUNT" -gt 0 ]; then
         info "数据库已有 ${TABLE_COUNT} 张表，跳过建表"
     else
         info "初始化数据库表结构..."
-        if [ -f "$INSTALL_DIR/server/schema/schema.sql" ]; then
-            mysql -u root controlhub < "$INSTALL_DIR/server/schema/schema.sql" 2>&1 | tee -a "$LOG_FILE"
-            [ "${PIPESTATUS[0]}" -eq 0 ] || error_exit "建表失败"
-            mysql -u root controlhub < "$INSTALL_DIR/server/schema/seed.sql" 2>&1 | tee -a "$LOG_FILE"
-            [ "${PIPESTATUS[0]}" -eq 0 ] || error_exit "默认管理员填充失败"
-        else
-            error_exit "缺少 server/schema/schema.sql"
-        fi
+        local SCHEMA_DIR="${CURRENT_LINK}/schema"
+        [ -f "${SCHEMA_DIR}/schema.sql" ] || error_exit "缺少 ${SCHEMA_DIR}/schema.sql"
+        { [ -n "$INSTANCE" ] && echo "USE \`${DB_NAME}\`;"; cat "${SCHEMA_DIR}/schema.sql"; } \
+            | mysql -u root "$DB_NAME" 2>&1 | tee -a "$LOG_FILE"
+        [ "${PIPESTATUS[1]}" -eq 0 ] || error_exit "建表失败"
+        { [ -n "$INSTANCE" ] && echo "USE \`${DB_NAME}\`;"; cat "${SCHEMA_DIR}/seed.sql"; } \
+            | mysql -u root "$DB_NAME" 2>&1 | tee -a "$LOG_FILE"
+        [ "${PIPESTATUS[1]}" -eq 0 ] || error_exit "默认管理员填充失败"
+        TABLE_COUNT=$(mysql -u root -N -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${DB_NAME}'" 2>/dev/null || echo 0)
+        info "数据库已建 ${TABLE_COUNT} 张表"
     fi
 
     success "环境配置完成"
@@ -864,6 +954,11 @@ detect_nginx_env() {
 
 # 配置 Nginx
 setup_nginx() {
+    # 旁路/测试实例默认跳过（见 CONTROLHUB_NGINX）；后端仍只听回环，不影响主站
+    if [ "$NGINX_ENABLED" != "1" ]; then
+        info "已跳过 Nginx 站点配置（CONTROLHUB_NGINX=${NGINX_ENABLED}）；面板直接走 127.0.0.1:${PANEL_PORT}"
+        return 0
+    fi
     info "配置 Nginx..."
 
     detect_nginx_env
@@ -880,7 +975,7 @@ setup_nginx() {
     fi
 
     # 检查是否已有 Nginx 配置（避免覆盖用户的 SSL 配置）
-    NGINX_CONF="${NGINX_CONF_DIR}3xui-hub.conf"
+    NGINX_CONF="${NGINX_CONF_DIR}${NGINX_CONF_NAME}"
     if [ -f "$NGINX_CONF" ]; then
         # 检查是否已有 SSL 配置
         if grep -q "listen 443 ssl" "$NGINX_CONF" 2>/dev/null; then
@@ -889,7 +984,7 @@ setup_nginx() {
             DOMAIN=$(grep -oP 'server_name \K[^;]+' "$NGINX_CONF" | head -1)
             if [ -n "$DOMAIN" ] && [ "$DOMAIN" != "_" ]; then
                 PROTO="https"
-                sed -i "s|APP_URL=.*|APP_URL=${PROTO}://${DOMAIN}|" "$INSTALL_DIR/.env"
+                sed -i "s|APP_URL=.*|APP_URL=${PROTO}://${DOMAIN}|" "$ENV_FILE"
                 info "APP_URL 已更新为: ${PROTO}://${DOMAIN}"
             fi
             # 把现有 nginx server_name 回填 domains 表（多域名：第一个设主域）
@@ -898,15 +993,18 @@ setup_nginx() {
         fi
     fi
 
-    # 默认使用 IP
-    DOMAIN=$(curl -s --connect-timeout 5 ifconfig.me 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}' || echo "localhost")
+    # 默认使用 IP（PANEL_DOMAIN 可显式覆盖，旁路安装/内网环境用）
+    DOMAIN="${PANEL_DOMAIN:-}"
+    if [ -z "$DOMAIN" ]; then
+        DOMAIN=$(curl -s --connect-timeout 5 ifconfig.me 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}' || echo "localhost")
+    fi
     info "使用 IP: $DOMAIN"
 
     # 设置 APP_URL
-    sed -i "s|APP_URL=.*|APP_URL=http://${DOMAIN}|" "$INSTALL_DIR/.env"
+    sed -i "s|APP_URL=.*|APP_URL=http://${DOMAIN}|" "$ENV_FILE"
 
     # 生成 Nginx 配置
-    NGINX_CONF="${NGINX_CONF_DIR}3xui-hub.conf"
+    NGINX_CONF="${NGINX_CONF_DIR}${NGINX_CONF_NAME}"
     mkdir -p "$NGINX_CONF_DIR"
     # ACME 挑战目录（面板 lego --webroot 落盘处，必须真实存在）
     # 全机统一 /var/www/acme：与 3hub 的 ACME_WEBROOT、以及 nginx 各站点的
@@ -947,14 +1045,27 @@ real_ip_recursive on;'
     # 单独放一个 conf.d 文件：set_real_ip_from / real_ip_header 是 http/server/location 级指令，
     # 放在这里让整机所有站点都受益（ws 的 /node-ws 与本面板共用）。zz- 前缀只是让它在列表里靠后，
     # 指令本身不受加载顺序影响。
+    # 内容一致就不重写：同机有多个 controlhub 实例时，后装的实例不能把先装的那份改掉。
     REAL_IP_CONF="${REAL_IP_CONF:-${NGINX_CONF_DIR}zz-cloudflare-realip.conf}"
-    printf '%s\n' "$SET_REAL_IP_BLOCK" > "$REAL_IP_CONF"
+    if [ -f "$REAL_IP_CONF" ] && [ "$(cat "$REAL_IP_CONF")" = "$SET_REAL_IP_BLOCK" ]; then
+        info "Cloudflare 真实 IP 配置已存在且一致，跳过"
+    else
+        printf '%s\n' "$SET_REAL_IP_BLOCK" > "$REAL_IP_CONF"
+    fi
     # 面板登录限流（独立文件 + 由 nginx.conf include：主 conf 不含任何 limit_req，
     # 因此本文件缺失时主站照常工作，不会出现 zone 未定义导致 nginx 起不来的情况）。
     # 只对两个精确路径生效，绝不波及 /api/node-api/* 等节点/App 请求。
-    cat > "${NGINX_CONF_DIR}zz-panel-login-guard.conf" <<'GUARD'
+    # zone 名全局唯一（limit_req_zone 在 http 级只能定义一次）：主实例 panel_login，
+    # 旁路实例 panel_login_<instance>。
+    local GUARD_ZONE="panel_login"
+    [ -n "$INSTANCE" ] && GUARD_ZONE="panel_login_${INSTANCE}"
+    # upstream 名同理：同机多实例写在各自的 server 块里，名字不能撞
+    local UPSTREAM_NAME="controlhub_backend"
+    [ -n "$INSTANCE" ] && UPSTREAM_NAME="controlhub_backend_${INSTANCE}"
+    local GUARD_CONF="${NGINX_CONF_DIR}zz-panel-login-guard${INSTANCE:+-${INSTANCE}}.conf"
+    cat > "$GUARD_CONF" <<GUARD
 # controlhub: 面板登录限流（本文件由安装脚本/3hub 受管）
-limit_req_zone $binary_remote_addr zone=panel_login:10m rate=20r/m;
+limit_req_zone \$binary_remote_addr zone=${GUARD_ZONE}:10m rate=20r/m;
 limit_req_status 429;
 
 # 用 map 把「是否需要限流」落到变量，再在主 conf 的两个精确 location 里使用
@@ -968,7 +1079,7 @@ GUARD
 # 前端已 go:embed 进 Go 二进制：nginx 不再持有静态 root，缓存头也由 Go 输出
 #（assets 长缓存、index.html no-cache）。
 # Go 后端连接池（keepalive 复用，消除短连接 TIME_WAIT 堆积）
-upstream controlhub_backend {
+upstream ${UPSTREAM_NAME} {
     server 127.0.0.1:${PANEL_PORT};
     keepalive 32;
 }
@@ -1011,7 +1122,7 @@ ${LISTEN6_443}
 
     # xray 节点 WS 长连接（agent 主通道；Go 内置，必须保留 Upgrade 头）
     location /node-ws {
-        proxy_pass http://controlhub_backend;
+        proxy_pass http://${UPSTREAM_NAME};
         proxy_http_version 1.1;
         proxy_set_header Upgrade \$http_upgrade;
         proxy_set_header Connection "upgrade";
@@ -1029,8 +1140,8 @@ ${LISTEN6_443}
     # 面板登录限流（边缘层）：只挂两个精确路径，绝不波及 /api/node-api/* 等节点/App 请求。
     # 依赖 zz-panel-login-guard.conf 里的 panel_login zone（本脚本在上面已写入）。
     location = /admin-api/login {
-        limit_req zone=panel_login burst=10 nodelay;
-        proxy_pass http://controlhub_backend;
+        limit_req zone=${GUARD_ZONE} burst=10 nodelay;
+        proxy_pass http://${UPSTREAM_NAME};
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Host \$host;
@@ -1040,8 +1151,8 @@ ${LISTEN6_443}
     }
 
     location = /admin-api/google2fa/enable {
-        limit_req zone=panel_login burst=10 nodelay;
-        proxy_pass http://controlhub_backend;
+        limit_req zone=${GUARD_ZONE} burst=10 nodelay;
+        proxy_pass http://${UPSTREAM_NAME};
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Host \$host;
@@ -1052,7 +1163,7 @@ ${LISTEN6_443}
 
     # 其余全部交给 Go：SPA 路由、/api、/admin-api、节点脚本与资产
     location / {
-        proxy_pass http://controlhub_backend;
+        proxy_pass http://${UPSTREAM_NAME};
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Host \$host;
@@ -1074,7 +1185,7 @@ NGINX
 # controlhub: nginx 仅反代（前端 / 接口 / 节点资产全部由 Go 内置服务提供）
 # 前端已 go:embed 进 Go 二进制：nginx 不再持有静态 root，缓存头由 Go 输出。
 # Go 后端连接池（keepalive 复用，消除短连接 TIME_WAIT 堆积）
-upstream controlhub_backend {
+upstream ${UPSTREAM_NAME} {
     server 127.0.0.1:${PANEL_PORT};
     keepalive 32;
 }
@@ -1098,7 +1209,7 @@ ${LISTEN6_80}
 
     # xray 节点 WS 长连接（agent 主通道；Go 内置，必须保留 Upgrade 头）
     location /node-ws {
-        proxy_pass http://controlhub_backend;
+        proxy_pass http://${UPSTREAM_NAME};
         proxy_http_version 1.1;
         proxy_set_header Upgrade \$http_upgrade;
         proxy_set_header Connection "upgrade";
@@ -1116,8 +1227,8 @@ ${LISTEN6_80}
     # 面板登录限流（边缘层）：只挂两个精确路径，绝不波及 /api/node-api/* 等节点/App 请求。
     # 依赖 zz-panel-login-guard.conf 里的 panel_login zone（本脚本在上面已写入）。
     location = /admin-api/login {
-        limit_req zone=panel_login burst=10 nodelay;
-        proxy_pass http://controlhub_backend;
+        limit_req zone=${GUARD_ZONE} burst=10 nodelay;
+        proxy_pass http://${UPSTREAM_NAME};
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Host \$host;
@@ -1127,8 +1238,8 @@ ${LISTEN6_80}
     }
 
     location = /admin-api/google2fa/enable {
-        limit_req zone=panel_login burst=10 nodelay;
-        proxy_pass http://controlhub_backend;
+        limit_req zone=${GUARD_ZONE} burst=10 nodelay;
+        proxy_pass http://${UPSTREAM_NAME};
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Host \$host;
@@ -1139,7 +1250,7 @@ ${LISTEN6_80}
 
     # 其余全部交给 Go：SPA 路由、/api、/admin-api、节点脚本与资产
     location / {
-        proxy_pass http://controlhub_backend;
+        proxy_pass http://${UPSTREAM_NAME};
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Host \$host;
@@ -1239,13 +1350,14 @@ NODE_QUEUE_INSTANCES_FILE="/etc/3xui-hub/node-queue-instances"
 install_3hub() {
     info "安装 3hub 管理命令..."
 
-    cp "$INSTALL_DIR/3hub" /usr/local/bin/3hub
-    chmod +x /usr/local/bin/3hub
-    # 安装目录里那份也补 x 位：仓库里 3hub 存的是 644（git ls-files -s 3hub 可查），
-    # clone 下来不可执行，用户直接敲 ./3hub 会 Permission denied
-    chmod +x "$INSTALL_DIR/3hub"
+    # 从 current 取：3hub 跟着版本走（升级换版本时 update 会重装这份）
+    mkdir -p "$HUB_BIN_DIR"
+    cp "$CURRENT_LINK/3hub" "${HUB_BIN_DIR}/3hub"
+    chmod +x "${HUB_BIN_DIR}/3hub"
+    # release 目录里那份也补 x 位：包内若是 644，用户直接敲 ./3hub 会 Permission denied
+    chmod +x "$CURRENT_LINK/3hub"
 
-    success "3hub 命令安装完成"
+    success "3hub 命令安装完成（${HUB_BIN_DIR}/3hub）"
 }
 
 # 备份目录（幂等）：调度器每天 03:30 以网站运行用户跑 backup:run，
@@ -1330,7 +1442,7 @@ backfill_domains_from_nginx() {
         else
             IS_PRIMARY=0
         fi
-        mysql -u root controlhub -e \
+        mysql -u root "$DB_NAME" -e \
             "INSERT IGNORE INTO domains (domain, is_primary, enabled, ssl_status, created_at, updated_at) VALUES ('${d}', ${IS_PRIMARY}, 1, 'ok', NOW(), NOW());" \
             2>/dev/null || warn "domains 回填失败: ${d}"
     done
@@ -1350,16 +1462,22 @@ show_result() {
     echo -e "${GREEN}  安装完成！${NC}"
     echo -e "${GREEN}============================================================${NC}"
     echo ""
-    echo -e "  访问地址:  ${BLUE}${PROTOCOL}://${DOMAIN}/${NC}"
-    echo -e "  管理后台:  ${BLUE}${PROTOCOL}://${DOMAIN}/admin/login${NC}"
+    if [ "$NGINX_ENABLED" = "1" ]; then
+        echo -e "  访问地址:  ${BLUE}${PROTOCOL}://${DOMAIN}/${NC}"
+        echo -e "  管理后台:  ${BLUE}${PROTOCOL}://${DOMAIN}/admin/login${NC}"
+    else
+        echo -e "  访问地址:  ${BLUE}http://127.0.0.1:${PANEL_PORT}/${NC}（本实例未配置 nginx）"
+    fi
     echo ""
     echo -e "  管理员账号:  ${YELLOW}admin${NC}"
     echo -e "  管理员密码:  ${YELLOW}admin123${NC}"
     echo ""
     echo -e "  ${RED}首次登录后请立即修改密码！${NC}"
     echo ""
-    echo -e "  绑定域名/IP + SSL:  ${BLUE}3hub ssl${NC}"
-    echo -e "  管理命令:  ${BLUE}3hub${NC} 查看所有可用命令"
+    if [ "$NGINX_ENABLED" = "1" ]; then
+        echo -e "  绑定域名/IP + SSL:  ${BLUE}3hub ssl${NC}"
+    fi
+    echo -e "  管理命令:  ${BLUE}${HUB_BIN_DIR}/3hub${NC} 查看所有可用命令"
     echo ""
     echo -e "${GREEN}============================================================${NC}"
 }
@@ -1386,17 +1504,8 @@ main() {
     detect_os
     detect_arch
 
-    # 安装依赖（Nginx；不再装 Go 工具链/PHP —— Go 后端走预编译二进制下载）
+    # 安装依赖（Nginx；不再装 Go 工具链/PHP/git —— 后端走 Release 安装包，不碰源码）
     install_nginx
-
-    # 确保 git 可用
-    if ! command -v git &>/dev/null; then
-        info "安装 Git..."
-        case $PKG_MANAGER in
-            yum) yum install -y git ;;
-            apt) apt-get install -y git ;;
-        esac
-    fi
 
     # 确保 unzip 可用：节点安装脚本（node-install.sh）把 unzip 列为硬依赖，
     # 而那是节点侧脚本、用户装完面板后才会用到；面板这一步顺带装上，
@@ -1420,13 +1529,12 @@ main() {
     deploy_project
 
     # 确定面板端口（必须早于 setup_env：.env、systemd unit、nginx upstream 都要用同一个值）。
-    # 老用户升级时 unit 里已有端口 → 原样沿用；端口确实被占时向上顺延，避免装到
-    # systemctl restart 才失败（8080 常被 1Panel 之类的面板先占掉）。
+    # 已有本实例 unit 时沿用其中的端口（重跑/升级端口不变）；端口确实被占时向上顺延，
+    # 避免装到 systemctl restart 才失败（8080 常被 1Panel 之类的面板先占掉）。
     #
-    # 先停旧服务再探测：升级时旧 controlhub 还占着 unit 里的端口，不停就会把「自己」判成
-    # 占用者而顺延换端口 —— 老用户端口必须一个字节都不变。download_binary 里还会再 stop
-    # 一次，重复无害。
-    systemctl stop controlhub 2>/dev/null || true
+    # 先停旧服务再探测：重跑时旧实例还占着 unit 里的端口，不停就会把「自己」判成
+    # 占用者而顺延换端口 —— 已装实例的端口必须一个字节都不变。
+    systemctl stop "$SERVICE_NAME" 2>/dev/null || true
     if resolve_listen_port; then
         info "面板监听端口: 127.0.0.1:${PANEL_PORT}"
         local UNIT_PORT
@@ -1441,7 +1549,7 @@ main() {
     # 配置环境（.env + 建库 + 导入 schema/seed）
     setup_env
 
-    # 获取 Go 后端（默认下载预编译二进制；FROM_SOURCE=1 时源码编译）
+    # 获取 Go 后端（安装包自带；FROM_SOURCE=1 时用 <root>/src 源码编译）
     fetch_backend_binary
 
     # 启动 Go 后端服务（systemd 单进程：HTTP + scheduler + WS 内置）

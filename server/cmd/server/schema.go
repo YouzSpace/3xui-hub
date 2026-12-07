@@ -419,8 +419,29 @@ func ensureSchema(db *sql.DB) error {
 			return err
 		}
 	}
+
+	// 版本记录：只记「这一版结构已经跑过」，不做迁移框架（没有 up/down、不回滚）。
+	// 用 INSERT IGNORE + version 主键做幂等闸门：重复启动不会改 applied_at，
+	// 也不会多出行；将来结构再变时把 schemaVersion 调成新值，旧行自然留在表里
+	// 当升级历史。老用户升级后第一次启动就会补上这张表和一行记录。
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS schema_version (
+		version varchar(32) NOT NULL COMMENT '结构版本',
+		applied_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '该版本首次落库时间',
+		PRIMARY KEY (version)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='结构版本记录（只记版本，不做迁移）'`); err != nil {
+		return fmt.Errorf("建结构版本表失败: %w", err)
+	}
+	if _, err := db.Exec("INSERT IGNORE INTO schema_version (version) VALUES (?)", schemaVersion); err != nil {
+		return fmt.Errorf("写结构版本失败: %w", err)
+	}
 	return nil
 }
+
+// schemaVersion 是当前 ensureSchema 对应的结构版本。
+//
+// 只在「结构又变了」时改：由负责该次变更的人把它调成当天的 yyyymmdd，
+// 老版本的行保留在 schema_version 里作为升级历史。
+const schemaVersion = "20261207"
 
 // ensureIndex 幂等加索引。
 //

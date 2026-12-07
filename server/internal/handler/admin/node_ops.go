@@ -461,12 +461,23 @@ func (o *RealNodeOps) ThirdPartyFetch(ctx context.Context, rawURL string) ([]str
 // （相对 server/ 工作目录是 ../assets）。历史实现读的是 storage/app/... ，
 // 而进程工作目录是 server/，那里只有 geo/ 没有 manifest.json —— 结果 Manifest()
 // 永远返回 nil，点「升级 agent」一律报「面板 manifest 里没有该架构的 agent 资产」。
+//
+// 部署目录变化后工作目录不再固定为 server/，相对路径会全部落空：
+// 因此优先读 NODE_ASSET_ROOT（与 routes.go 的 AssetHandler 同一个变量）。
+// 设置了但那里没有 manifest 时返回 nil，不再回退相对路径 —— 否则会把「另一个
+// manifest」的 version/sha256 下发给节点，升级时 sha 校验必然失败。
+// 未设置（空串）时仍按历史 4 条相对路径查找，兼容旧部署。
 func (o *RealNodeOps) Manifest(ctx context.Context) (*ManifestAgent, error) {
-	paths := []string{
-		filepath.Join("..", "assets", "manifest.json"),
-		filepath.Join("storage", "app", "xray", "manifest.json"),
-		filepath.Join("storage", "app", "node-bin", "manifest.json"),
-		filepath.Join("storage", "app", "manifest.json"),
+	var paths []string
+	if root := os.Getenv("NODE_ASSET_ROOT"); root != "" {
+		paths = []string{filepath.Join(root, "manifest.json")}
+	} else {
+		paths = []string{
+			filepath.Join("..", "assets", "manifest.json"),
+			filepath.Join("storage", "app", "xray", "manifest.json"),
+			filepath.Join("storage", "app", "node-bin", "manifest.json"),
+			filepath.Join("storage", "app", "manifest.json"),
+		}
 	}
 	for _, p := range paths {
 		data, err := os.ReadFile(p)
