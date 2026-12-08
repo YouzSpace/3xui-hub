@@ -378,6 +378,17 @@ func (d *NodeDomain) validateOutboundPayload(c *gin.Context, input map[string]an
 	v.field("xhttp_xmux_h_max_reusable_secs", "nullable", "string", "max:32")
 	v.field("xhttp_xmux_h_keep_alive_period", "nullable", "string", "max:32")
 	v.field("tls_server_name", "nullable", "string", "max:255")
+	// 出站 TLS 新字段（对齐 3x-ui 出站表单，C2 批）：版本枚举/alpn 数组在
+	// outboundTLSSettings 里过滤，这里只做长度与类型约束。
+	v.field("tls_fingerprint", "nullable", "string", "max:32")
+	v.field("tls_alpn", "nullable", "array", "max:3")
+	v.field("tls_alpn.*", "string", "max:12")
+	v.field("tls_min_version", "nullable", "string", "max:8")
+	v.field("tls_max_version", "nullable", "string", "max:8")
+	v.field("tls_ech_config_list", "nullable", "string", "max:16384")
+	v.field("tls_pinned_peer_cert_sha256", "nullable", "string", "max:4096")
+	v.field("tls_verify_peer_cert_by_name", "nullable", "string", "max:255")
+	v.field("tls_disable_system_root", "nullable", "boolean")
 	v.field("reality_server_name", "nullable", "string", "max:255")
 	v.field("reality_public_key", "nullable", "string", "max:255")
 	v.field("reality_short_id", "nullable", "string", "max:32")
@@ -619,7 +630,7 @@ func (d *NodeDomain) buildOutboundStream(c *gin.Context, node *NodeRecord, proto
 	}
 	mergeSegment(prototrans.BuildOutbound(network, transportFriendlyInput(input)))
 	if security == "tls" {
-		mergeSegment(protosec.TLS(nodeStringField(input, "tls_server_name"), protocol == "hysteria"))
+		mergeSegment(protosec.TLS(nodeStringField(input, "tls_server_name"), protocol == "hysteria", outboundTLSExtra(input)))
 	} else if security == "reality" {
 		mergeSegment(protosec.Reality(
 			nodeStringField(input, "reality_server_name"),
@@ -636,7 +647,46 @@ func (d *NodeDomain) buildOutboundStream(c *gin.Context, node *NodeRecord, proto
 	return phpEncode(stream), true
 }
 
-// validateDialerProxy 对齐 validateDialerProxy()：必须是同节点内存在的、可作出口的出站。
+// outboundTLSExtra 从出站请求提取可选 TLS 附加参数：版本枚举/alpn/pinned 全部
+// 白名单过滤，非法值静默丢弃；全空返回零值（TLS 段不落任何可选键）。
+// 出站要求不高（用户定稿）：不做服务端证书链等复杂校验，能连、参数合法即可。
+func outboundTLSExtra(input map[string]any) protosec.OutboundTLSExtra {
+	e := protosec.OutboundTLSExtra{}
+	if v := strings.TrimSpace(nodeStringField(input, "tls_fingerprint")); v != "" {
+		e.Fingerprint = v
+	}
+	if raw, ok := input["tls_alpn"].([]any); ok {
+		for _, item := range raw {
+			s := strings.ToLower(strings.TrimSpace(nodeScalarString(item)))
+			if linkALPNAllowed[s] {
+				e.ALPN = append(e.ALPN, s)
+			}
+		}
+	}
+	for _, key := range []string{"tls_min_version", "tls_max_version"} {
+		v := strings.TrimSpace(nodeStringField(input, key))
+		if phpInArray(v, []string{"1.0", "1.1", "1.2", "1.3"}) {
+			if key == "tls_min_version" {
+				e.MinVersion = v
+			} else {
+				e.MaxVersion = v
+			}
+		}
+	}
+	if v := strings.TrimSpace(nodeStringField(input, "tls_ech_config_list")); v != "" {
+		e.ECHConfigList = v
+	}
+	if pins := pinnedSha256Field(input["tls_pinned_peer_cert_sha256"]); len(pins) > 0 {
+		e.PinnedPeerCertSha256 = pins
+	}
+	if v := strings.TrimSpace(nodeStringField(input, "tls_verify_peer_cert_by_name")); v != "" {
+		e.VerifyPeerCertByName = v
+	}
+	e.DisableSystemRoot = inputBool(input["tls_disable_system_root"])
+	return e
+}
+
+// validateDialerProxy 对齐 validateDialerProxy()：必须是同节点内存在的、可作出口的出站。'
 func (d *NodeDomain) validateDialerProxy(c *gin.Context, node *NodeRecord, tag string, existing *XrayOutboundRecord) bool {
 	if existing != nil && tag == existing.Tag {
 		d.fail(c, "借道出站不能指向自身", 500)

@@ -213,38 +213,21 @@ func probeRealityAddr(dialHost string, port int, sni string, timeout time.Durati
 	if res.IP == "" {
 		res.IP = dialIP.String()
 	}
+	// 密钥交换：Go 1.25+ 的 ConnectionState.CurveID 直接暴露真实协商曲线 ——
+	// 一次握手拿到结果，不再需要两段式反推。
+	// CurvePreferences 只提供 X25519 系列（REALITY 只认这两个），顺序
+	// [MLKEM768, X25519] 与 Xray ≥26.9.8 客户端的真实 ClientHello 同口径，
+	// 服务端从偏好列表里按自己的支持度选，标签就是真实协商结果。
 	addr := net.JoinHostPort(dialIP.String(), strconv.Itoa(port))
-
-	// 密钥交换：REALITY 只认 X25519 系列。Go 1.24 的 ConnectionState 不暴露 CurveID
-	// （1.25 才有），故改用「只提供一种曲线」两段式反推 —— 能握手即证明是它协商的，
-	// 曲线标签因此是确定的，不是猜的。
-	// 顺序：MLKEM768 优先 —— Xray ≥26.9.8 的 REALITY 客户端 ClientHello 必须带
-	// X25519MLKEM768 key share（排在 X25519 前），探测顺序与真实客户端同口径；
-	// 反过来先试 X25519 会在双曲线都支持的目标上误报 X25519（掩盖真实握手路径），
-	// 且未来目标关掉 X25519 时第一轮白拨一次、失败耗时还会污染延迟。
-	var st *tls.ConnectionState
-	var latencyMs int64
-	curveName := ""
-	firstErr := error(nil)
-	for i, cid := range []tls.CurveID{tls.X25519MLKEM768, tls.X25519} {
-		state, ms, herr := tlsHandshake(addr, sni, cid, timeout)
-		if herr != nil {
-			if i == 0 {
-				firstErr = herr
-			}
-			latencyMs = ms
-			continue
-		}
-		st = state
-		latencyMs = ms
-		curveName = realityCurveName(cid)
-		break
-	}
-	if st == nil {
-		res.LatencyMs = int(latencyMs)
-		res.Reason = "TLS 握手失败: " + firstErr.Error()
+	state, ms, herr := tlsHandshake(addr, sni, timeout)
+	if herr != nil {
+		res.LatencyMs = int(ms)
+		res.Reason = "TLS 握手失败: " + herr.Error()
 		return res
 	}
+	st := state
+	latencyMs := ms
+	curveName := realityCurveName(st.CurveID)
 
 	res.LatencyMs = int(latencyMs)
 	res.TLSVersion = tlsVersionName(st.Version)
@@ -315,8 +298,9 @@ func probeRealityAddr(dialHost string, port int, sni string, timeout time.Durati
 	return res
 }
 
-// tlsHandshake 单次 TCP 拨号 + TLS 握手（只提供指定曲线），返回连接状态与耗时（毫秒）。
-func tlsHandshake(addr, sni string, curve tls.CurveID, timeout time.Duration) (*tls.ConnectionState, int64, error) {
+// tlsHandshake 单次 TCP 拨号 + TLS 握手（X25519/MLKEM768 双曲线偏好，
+// 真实协商曲线由 ConnectionState.CurveID 读出，Go 1.25+ 支持）。
+func tlsHandshake(addr, sni string, timeout time.Duration) (*tls.ConnectionState, int64, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
@@ -332,7 +316,7 @@ func tlsHandshake(addr, sni string, curve tls.CurveID, timeout time.Duration) (*
 		ServerName:         sni,
 		InsecureSkipVerify: true, // 自验链：证书不受信任要作为「一条结果」返回，而不是直接握手失败
 		NextProtos:         []string{"h2", "http/1.1"},
-		CurvePreferences:   []tls.CurveID{curve},
+		CurvePreferences:   []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
 		MinVersion:         tls.VersionTLS12,
 	}
 	tlsConn := tls.Client(conn, cfg)
