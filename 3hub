@@ -1147,15 +1147,6 @@ deploy_layout_init() {
     INSTANCE="${CONTROLHUB_INSTANCE:-${INSTANCE:-}}"
     svc=$(_systemd_service)
 
-    # 实例级 unit / 备份目录：旧主实例沿用历史名字，旁路实例带后缀，避免串台
-    if [ -z "$_HUB_UNIT_EXPLICIT" ] && [ -n "$INSTANCE" ]; then
-        HUB_SYSTEMD_UNIT="/etc/systemd/system/${svc}.service"
-    fi
-    if [ -z "$_HUB_BACKUP_EXPLICIT" ] && [ -n "$INSTANCE" ]; then
-        BACKUP_DIR="/var/backups/3xui-hub-${INSTANCE}"
-    fi
-    HUB_SERVICE="$svc"
-
     # 正在执行的 3hub 自身位置：优先于 INSTALL_DIR 的默认值。
     # 旁路实例的 CLI 装在自己 root 的 bin/ 下，用它判断布局，避免把主实例源码树
     # （INSTALL_DIR 的默认值）当成"本实例"去 git reset。
@@ -1202,6 +1193,25 @@ deploy_layout_init() {
     RELEASES_DIR="${ROOT_DIR}/releases"
     CURRENT_LINK="${ROOT_DIR}/current"
     SHARED_DIR="${ROOT_DIR}/shared"
+
+    # 旁路实例的 CLI 被直接调用时（用户手敲 <root>/bin/3hub）没有 CONTROLHUB_INSTANCE
+    # 环境变量。从安装时留下的 shared/.instance 恢复实例名 —— 否则 update 会把
+    # systemd unit 写到主实例的 controlhub.service 上（2026-12 踩过：升级测试实例
+    # 把主实例的 unit 覆盖成旁路路径，面板连到空库）。
+    if [ -z "$INSTANCE" ] && [ -f "${SHARED_DIR}/.instance" ]; then
+        INSTANCE=$(tr -d '[:space:]' < "${SHARED_DIR}/.instance" 2>/dev/null)
+        svc=$(_systemd_service)
+    fi
+
+    # 实例级 unit / 备份目录：旧主实例沿用历史名字，旁路实例带后缀，避免串台
+    if [ -z "$_HUB_UNIT_EXPLICIT" ] && [ -n "$INSTANCE" ]; then
+        HUB_SYSTEMD_UNIT="/etc/systemd/system/${svc}.service"
+    fi
+    if [ -z "$_HUB_BACKUP_EXPLICIT" ] && [ -n "$INSTANCE" ]; then
+        BACKUP_DIR="/var/backups/3xui-hub-${INSTANCE}"
+    fi
+    HUB_SERVICE="$svc"
+
     ASSET_DIR="${SHARED_DIR}/assets"
     STORAGE_DIR="${SHARED_DIR}/storage"
     INSTALL_DIR="$CURRENT_LINK"
@@ -1680,6 +1690,25 @@ _migrate_legacy_to_tar() {
     RELEASES_DIR="${ROOT_DIR}/releases"
     CURRENT_LINK="${ROOT_DIR}/current"
     SHARED_DIR="${ROOT_DIR}/shared"
+
+    # 旁路实例的 CLI 被直接调用时（用户手敲 <root>/bin/3hub）没有 CONTROLHUB_INSTANCE
+    # 环境变量。从安装时留下的 shared/.instance 恢复实例名 —— 否则 update 会把
+    # systemd unit 写到主实例的 controlhub.service 上（2026-12 踩过：升级测试实例
+    # 把主实例的 unit 覆盖成旁路路径，面板连到空库）。
+    if [ -z "$INSTANCE" ] && [ -f "${SHARED_DIR}/.instance" ]; then
+        INSTANCE=$(tr -d '[:space:]' < "${SHARED_DIR}/.instance" 2>/dev/null)
+        svc=$(_systemd_service)
+    fi
+
+    # 实例级 unit / 备份目录：旧主实例沿用历史名字，旁路实例带后缀，避免串台
+    if [ -z "$_HUB_UNIT_EXPLICIT" ] && [ -n "$INSTANCE" ]; then
+        HUB_SYSTEMD_UNIT="/etc/systemd/system/${svc}.service"
+    fi
+    if [ -z "$_HUB_BACKUP_EXPLICIT" ] && [ -n "$INSTANCE" ]; then
+        BACKUP_DIR="/var/backups/3xui-hub-${INSTANCE}"
+    fi
+    HUB_SERVICE="$svc"
+
     ASSET_DIR="${SHARED_DIR}/assets"
     STORAGE_DIR="${SHARED_DIR}/storage"
     mkdir -p "${RELEASES_DIR}/${ver}" "$SHARED_DIR" "${ASSET_DIR}/geo" "${ASSET_DIR}/node-bin" "$STORAGE_DIR" \

@@ -447,6 +447,14 @@ fetch_backend_binary() {
 # NODE_ASSET_ROOT）：version 目录可随时被 current 切走，运行时数据只认 shared/。
 setup_go_service() {
     info "配置 Go 后端服务..."
+    # 旁路实例标记：3hub 被用户直接调用（<root>/bin/3hub update）时没有
+    # CONTROLHUB_INSTANCE 环境变量，靠这个文件恢复实例名 —— 否则 update 会把
+    # systemd unit 写到主实例的 controlhub.service 上（2026-12 踩过：测试实例
+    # 覆盖主实例 unit，面板连到空库）。
+    if [ -n "$INSTANCE" ]; then
+        mkdir -p "$SHARED_DIR"
+        printf '%s\n' "$INSTANCE" > "${SHARED_DIR}/.instance"
+    fi
     cat > "$UNIT_FILE" << EOF
 [Unit]
 Description=ControlHub Go 后端（面板 API + 定时调度 + 节点 WS 通道）${INSTANCE:+（实例 ${INSTANCE}）}
