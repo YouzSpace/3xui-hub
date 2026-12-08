@@ -162,6 +162,29 @@ export function buildInboundPayload(
   }
   if (isTls.value) {
     payload.tls_server_name = form.value.tls_server_name
+    // TLS 新字段（对齐 3x-ui）：全量提交 —— 表单协商自动填充后，新建与编辑都是完整形态。
+    // alpn 显式空数组 = 用户清空（内核语义：不限制），后端照落 []。
+    payload.tls_min_version = form.value.tls_min_version || '1.2'
+    payload.tls_max_version = form.value.tls_max_version || '1.3'
+    payload.tls_alpn = Array.isArray(form.value.tls_alpn) ? form.value.tls_alpn : ['h2']
+    payload.tls_reject_unknown_sni = !!form.value.tls_reject_unknown_sni
+    payload.tls_disable_system_root = !!form.value.tls_disable_system_root
+    payload.tls_session_resumption = !!form.value.tls_session_resumption
+    // 高级可选：留空不提交（后端不落键，走内核默认）
+    if (String(form.value.tls_cipher_suites || '').trim()) payload.tls_cipher_suites = form.value.tls_cipher_suites
+    if (String(form.value.tls_ech_server_keys || '').trim()) payload.tls_ech_server_keys = form.value.tls_ech_server_keys
+    if (String(form.value.tls_ech_config_list || '').trim()) payload.tls_ech_config_list = form.value.tls_ech_config_list
+    if (String(form.value.tls_master_key_log || '').trim()) payload.tls_master_key_log = form.value.tls_master_key_log
+    if (Array.isArray(form.value.tls_curve_preferences) && form.value.tls_curve_preferences.length) {
+      payload.tls_curve_preferences = form.value.tls_curve_preferences
+    }
+    if (String(form.value.tls_fingerprint || '').trim()) payload.tls_fingerprint = form.value.tls_fingerprint
+    if (String(form.value.tls_pinned_peer_cert_sha256 || '').trim()) {
+      payload.tls_pinned_peer_cert_sha256 = form.value.tls_pinned_peer_cert_sha256
+    }
+    if (String(form.value.tls_verify_peer_cert_by_name || '').trim()) {
+      payload.tls_verify_peer_cert_by_name = form.value.tls_verify_peer_cert_by_name
+    }
     if (form.value.tls_certificate && form.value.tls_key) {
       payload.tls_certificate = form.value.tls_certificate
       payload.tls_key = form.value.tls_key

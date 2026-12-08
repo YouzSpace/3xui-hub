@@ -112,6 +112,23 @@ export const emptyForm = () => ({
   tls_server_name: '',
   tls_certificate: '',
   tls_key: '',
+  // TLS 入站新字段（对齐 3x-ui TlsStreamSettingsSchema）：表单协商自动填充 ——
+  // emptyForm 给默认值（新建所见即所得），formFromInbound 没有库值时也回落默认。
+  tls_min_version: '1.2',
+  tls_max_version: '1.3',
+  tls_alpn: ['h2'],
+  tls_reject_unknown_sni: false,
+  tls_disable_system_root: false,
+  tls_session_resumption: false,
+  // 高级可选（折叠区）：留空 = 不落键，走内核默认
+  tls_cipher_suites: '',
+  tls_ech_server_keys: '',
+  tls_ech_config_list: '',
+  tls_master_key_log: '',
+  tls_curve_preferences: [],
+  tls_fingerprint: '',
+  tls_pinned_peer_cert_sha256: '',
+  tls_verify_peer_cert_by_name: '',
   ss_method: '2022-blake3-aes-256-gcm',
   ss_password: '',
   // socks / http（传统代理）：单组账号密码，密码编辑时留空 = 不改
@@ -284,6 +301,22 @@ export const formFromInbound = (ib) => ({
   tls_server_name: ib.tls_server_name || '',
   tls_certificate: '',
   tls_key: '',
+  // TLS 新字段回显：库里有值用库值（编辑存量），没有回落表单默认（与 emptyForm 同口径，
+  // 保存后补齐为完整形态 —— 对齐 3x-ui「表单协商自动填充」）
+  tls_min_version: ib.tls_min_version || '1.2',
+  tls_max_version: ib.tls_max_version || '1.3',
+  tls_alpn: Array.isArray(ib.tls_alpn) && ib.tls_alpn.length ? [...ib.tls_alpn] : (ib.tls_alpn ? [] : ['h2']),
+  tls_reject_unknown_sni: !!ib.tls_reject_unknown_sni,
+  tls_disable_system_root: !!ib.tls_disable_system_root,
+  tls_session_resumption: !!ib.tls_session_resumption,
+  tls_cipher_suites: ib.tls_cipher_suites || '',
+  tls_ech_server_keys: ib.tls_ech_server_keys || '',
+  tls_ech_config_list: ib.tls_ech_config_list || '',
+  tls_master_key_log: ib.tls_master_key_log || '',
+  tls_curve_preferences: Array.isArray(ib.tls_curve_preferences) ? [...ib.tls_curve_preferences] : [],
+  tls_fingerprint: ib.tls_fingerprint || '',
+  tls_pinned_peer_cert_sha256: Array.isArray(ib.tls_pinned_peer_cert_sha256) ? ib.tls_pinned_peer_cert_sha256.join(', ') : '',
+  tls_verify_peer_cert_by_name: ib.tls_verify_peer_cert_by_name || '',
   ss_method: ib.ss_method || '2022-blake3-aes-256-gcm',
   // 回显落库的服务端 PSK：后端保存时可能自动生成（2022 档），编辑时必须带回来，
   // 否则「不改留空」会让人以为密码还在、实际提交空串。

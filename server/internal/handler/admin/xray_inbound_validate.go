@@ -116,6 +116,26 @@ func (d *NodeDomain) validateInboundPayload(c *gin.Context, input map[string]any
 	v.field("region_id", "nullable", "integer", "min:1")
 	v.field("tls_certificate", "nullable", "string", "max:65535")
 	v.field("tls_key", "nullable", "string", "max:65535")
+	// TLS 入站新字段（对齐 3x-ui TlsStreamSettingsSchema，B1 批）：
+	// 版本走枚举、alpn/curvePreferences 走数组、开关走 boolean。
+	// 枚举白名单在 buildInboundInput 的 tlsVersionField / tlsALPNField / pinnedSha256Field 里做
+	// （校验器没有 in:数组字面量 语法，非法项在字段工具里静默过滤 —— 与 hy 链的宽松口径一致）。
+	v.field("tls_min_version", "nullable", "string", "max:8")
+	v.field("tls_max_version", "nullable", "string", "max:8")
+	v.field("tls_alpn", "nullable", "array", "max:5")
+	v.field("tls_alpn.*", "string", "max:12")
+	v.field("tls_reject_unknown_sni", "nullable", "boolean")
+	v.field("tls_disable_system_root", "nullable", "boolean")
+	v.field("tls_session_resumption", "nullable", "boolean")
+	v.field("tls_cipher_suites", "nullable", "string", "max:255")
+	v.field("tls_ech_server_keys", "nullable", "string", "max:16384")
+	v.field("tls_ech_config_list", "nullable", "string", "max:16384")
+	v.field("tls_master_key_log", "nullable", "string", "max:255")
+	v.field("tls_curve_preferences", "nullable", "array", "max:5")
+	v.field("tls_curve_preferences.*", "string", "max:20")
+	v.field("tls_fingerprint", "nullable", "string", "max:32")
+	v.field("tls_pinned_peer_cert_sha256", "nullable", "string", "max:4096")
+	v.field("tls_verify_peer_cert_by_name", "nullable", "string", "max:255")
 	v.field("ss_method", "nullable", "in:aes-256-gcm,aes-128-gcm,chacha20-poly1305,xchacha20-poly1305,2022-blake3-aes-256-gcm,2022-blake3-aes-128-gcm")
 	v.field("ss_password", "nullable", "string", "max:128")
 	// socks / http（传统代理入站）：单组账号密码。密码编辑时留空 = 沿用原值。
