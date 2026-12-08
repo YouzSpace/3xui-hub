@@ -1830,6 +1830,21 @@ cmd_update_phase2() {
     # ── 布局 B：旧源码树 ──
     local SNAP="${HUB_UPDATE_SNAPSHOT:-}"
 
+    # 老版本 3hub 的 update 直接 exec 到这里（不经过 cmd_update 第一段），
+    # 所以迁移必须在这分支触发 —— 否则用户要跑两次 update 才会迁移。
+    # 迁移成功后 exec 刚落地的新 3hub update，把本次一并升到目标版本。
+    if [ -d "${INSTALL_DIR}/.git" ] && [ ! -d "${INSTALL_DIR}/releases" ]; then
+        echo -e "${CYAN}检测到旧源码树布局，先迁移到 releases/ + current + shared/ ...${NC}"
+        if _migrate_legacy_to_tar; then
+            _install_cli_from "$CURRENT_LINK" 2>/dev/null || true
+            echo -e "${CYAN}迁移完成，继续升级到最新版...${NC}"
+            exec bash "${CURRENT_LINK}/3hub" update
+        fi
+        echo -e "${RED}迁移失败（已回退到原结构），本次 update 中止${NC}"
+        _update_rollback "$SNAP"
+        return 1
+    fi
+
     echo -e "${CYAN}下载 Go 后端二进制...${NC}"
     if ! fetch_backend_binary; then
         _update_rollback "$SNAP"
