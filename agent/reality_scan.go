@@ -217,12 +217,16 @@ func probeRealityAddr(dialHost string, port int, sni string, timeout time.Durati
 
 	// 密钥交换：REALITY 只认 X25519 系列。Go 1.24 的 ConnectionState 不暴露 CurveID
 	// （1.25 才有），故改用「只提供一种曲线」两段式反推 —— 能握手即证明是它协商的，
-	// 曲线标签因此是确定的，不是猜的。X25519 不被支持时才多拨一次（当日几乎不存在）。
+	// 曲线标签因此是确定的，不是猜的。
+	// 顺序：MLKEM768 优先 —— Xray ≥26.9.8 的 REALITY 客户端 ClientHello 必须带
+	// X25519MLKEM768 key share（排在 X25519 前），探测顺序与真实客户端同口径；
+	// 反过来先试 X25519 会在双曲线都支持的目标上误报 X25519（掩盖真实握手路径），
+	// 且未来目标关掉 X25519 时第一轮白拨一次、失败耗时还会污染延迟。
 	var st *tls.ConnectionState
 	var latencyMs int64
 	curveName := ""
 	firstErr := error(nil)
-	for i, cid := range []tls.CurveID{tls.X25519, tls.X25519MLKEM768} {
+	for i, cid := range []tls.CurveID{tls.X25519MLKEM768, tls.X25519} {
 		state, ms, herr := tlsHandshake(addr, sni, cid, timeout)
 		if herr != nil {
 			if i == 0 {

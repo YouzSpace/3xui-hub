@@ -22,20 +22,40 @@ const {
   toggleScan,
   formatChain,
   applyScan,
+  form,
 } = useInboundCtx()
 
 const scanOpenModel = writable(scanOpen)
 const scanInputModel = writable(scanInput)
+
+// 曲线标识（ML-KEM 时代）：X25519MLKEM768 = 抗量子（新内核客户端实际走的曲线），
+// 纯 X25519 = 经典（仅老内核客户端会用）。variant 只能取 Badge 现有枚举。
+const curveBadge = (curve) => {
+  if (curve === 'X25519MLKEM768') return { label: '抗量子', variant: 'success' }
+  if (curve === 'X25519') return { label: '经典', variant: 'info' }
+  return null
+}
+
+// mldsa65 启用时证书链必须 ≥3500 字节（ML-DSA-65 签名体积大，塞不进小链，
+// 握手会失败）—— 对齐 3x-ui MLDSA65_MIN_CERT_CHAIN_BYTES。
+const MLDSA65_MIN_CHAIN_BYTES = 3500
+const mldsa65ChainTooSmall = (r) => {
+  const seed = String(form.value.mldsa65_seed || '').trim()
+  const verify = String(form.value.mldsa65_verify || '').trim()
+  if (!seed && !verify) return false
+  return r.chain_bytes > 0 && r.chain_bytes < MLDSA65_MIN_CHAIN_BYTES
+}
 </script>
 
 <template>
 <Modal v-model="scanOpenModel" title="Reality 目标检测" width="900px">
   <div class="an-scan">
     <p class="an-scan-tip">
-      在<strong>当前节点</strong>上发起真实 TLS 握手：逐项验证 TLS 1.3 / HTTP2(h2) / X25519 / 证书链是否受信任，
-      四项全过才判「可用」。延迟是节点到目标的握手耗时（节点视角才是 REALITY 真正走的路径）。
-      勾选一个可用目标 → 填入该目标证书的 serverNames 全集（必须同一张证书，
-      跨证书混填会导致 REALITY 握手失败），其地址作为 dest。
+      在<strong>当前节点</strong>上发起真实 TLS 握手：逐项验证 TLS 1.3 / HTTP2(h2) /
+      X25519MLKEM768（抗量子密钥交换，兼容 X25519）/ 证书链是否受信任，四项全过才判「可用」。
+      探测优先按新内核客户端的真实握手路径（ML-KEM key share）发起。延迟是节点到目标的握手耗时
+      （节点视角才是 REALITY 真正走的路径）。勾选一个可用目标 → 填入该目标证书的 serverNames 全集
+      （必须同一张证书，跨证书混填会导致 REALITY 握手失败），其地址作为 dest。
     </p>
 
     <div class="an-scan-bar">
@@ -86,10 +106,18 @@ const scanInputModel = writable(scanInput)
             </td>
             <td class="mono">{{ r.tls_version || '—' }}</td>
             <td class="mono">{{ r.alpn || '—' }}</td>
-            <td class="mono">{{ r.curve || '—' }}</td>
+            <td class="mono">
+              {{ r.curve || '—' }}
+              <Badge v-if="curveBadge(r.curve)" :variant="curveBadge(r.curve).variant" dot>
+                {{ curveBadge(r.curve).label }}
+              </Badge>
+            </td>
             <td>
               <span class="mono">{{ r.cert_subject || '—' }}</span>
               <span v-if="r.cert_issuer" class="an-scan-dim">{{ r.cert_issuer }}</span>
+              <span v-if="mldsa65ChainTooSmall(r)" class="an-scan-warn">
+                链长不足以携带 ML-DSA-65 签名（需 ≥ 3500 B），启用后量子签名会握手失败
+              </span>
             </td>
             <td class="mono">
               {{ formatChain(r.chain_bytes) }}
