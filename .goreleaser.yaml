@@ -101,6 +101,10 @@ archives:
         dst: 3hub
         info:
           mode: 0755
+      - src: uninstall.sh
+        dst: uninstall.sh
+        info:
+          mode: 0755
       - src: server/schema/schema.sql
         dst: schema/schema.sql
         info:

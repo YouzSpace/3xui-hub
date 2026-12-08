@@ -783,6 +783,9 @@ CMDS=(
     "fix-nginx"
     "cf-realip"
     "uninstall"
+    "versions"
+    "doctor"
+    "rollback"
 )
 
 CMD_LABELS=(
@@ -803,6 +806,9 @@ CMD_LABELS=(
     "补全 nginx 节点资产 location（老版本升级后用）"
     "刷新 Cloudflare 真实 IP 网段（--refresh 联网拉最新）"
     "卸载面板 (--panel / --app / --all，不带参数进交互菜单)"
+    "列出版本目录（大小 + current 标记）"
+    "清理旧版本目录 (--keep N 保留最新 N 个，默认 3；--yes 才真删)"
+    "回滚到上一个已装版本（切 current + 重启 + 健康检查）"
 )
 
 # 显示帮助
@@ -822,6 +828,8 @@ show_help() {
     echo "  3hub port       # 查看面板监听端口（诊断: 占用 + nginx upstream）"
     echo "  3hub port 18080 # 修改面板监听端口（systemd + nginx 一起改）"
     echo "  3hub ssl-status example.com # 查看证书状态（签发/续期请在面板操作）"
+    echo "  3hub doctor                 # 预览可清理的旧版本（加 --yes 才真删）"
+    echo "  3hub rollback               # 回滚到上一个已装版本"
 }
 
 # 查看状态
@@ -953,7 +961,9 @@ cmd_check_update() {
     # 耗时 27 秒，且 describe 依然失败（见 current_tag 注释）。版本判断只依赖
     # 「本地 tag / package.json」+「远程 ls-remote」，两者都不需要下载对象。
     local CUR_TAG NEW_TAG CUR_SHA NEW_SHA COUNT FROM
-    CUR_TAG=$(current_tag)
+    # 新布局没有 git / package.json：优先读 current 指向的版本
+    CUR_TAG=$(deployed_version 2>/dev/null)
+    [ -n "$CUR_TAG" ] || CUR_TAG=$(current_tag)
     NEW_TAG=$(remote_latest_tag)
     CUR_SHA=$(git rev-parse --short HEAD 2>/dev/null)
 
@@ -1285,7 +1295,8 @@ download_deploy_bundle() {
 
     # 自带校验文件时必须取到且一致；本地包无校验文件才跳过（离线验证场景）。
     sum_file="/tmp/.controlhub-checksums.$$"
-    if [ -n "$sum_url" ] && curl -fsSL --connect-timeout 10 --max-time 60 -o "$sum_file" "$sum_url" 2>/dev/null; then
+    # 本地文件（离线验证 / 自建镜像）：curl 不认裸路径，用 cp
+    if [ -n "$sum_url" ] && { if [ -f "$sum_url" ]; then cp -f "$sum_url" "$sum_file" 2>/dev/null; else curl -fsSL --connect-timeout 10 --max-time 60 -o "$sum_file" "$sum_url" 2>/dev/null; fi; }; then
         expect=$(tr -d '\r' < "$sum_file" 2>/dev/null | awk -v p="$pkg" '$2 == p {print $1}' | head -1)
         actual=$(sha256sum "$tmp" 2>/dev/null | awk '{print $1}')
         rm -f "$sum_file"
@@ -1645,10 +1656,15 @@ _migrate_legacy_to_tar() {
         return 1
     fi
 
-    # 3) 目标版本：--version / CONTROLHUB_VERSION 优先，不然问一次 Release API，
-    #    再不行用 legacy-<日期>（只影响目录名，不影响后面 update 换版本）。
-    ver="${CONTROLHUB_VERSION:-}"
+    # 3) 目标版本：**必须取旧二进制的实际版本**，目录名要与里面装的东西一致；
+    #    否则目录叫 3.8.7 里放 3.8.6，update 会以为已是新版而跳过真正升级。
+    #    二进制读不到时才退回 CONTROLHUB_VERSION / Release 最新 / legacy-<日期>。
+    ver=$("$bin_src" --version 2>/dev/null | head -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+[^[:space:]]*' | head -1)
     ver="${ver#v}"
+    if [ -z "$ver" ]; then
+        ver="${CONTROLHUB_VERSION:-}"
+        ver="${ver#v}"
+    fi
     if [ -z "$ver" ]; then
         ver=$(latest_release_version 2>/dev/null) || ver=""
     fi
@@ -2188,6 +2204,7 @@ cmd_sync() {
 
 # 查看同步状态
 cmd_sync_status() {
+    deploy_layout_init || true
     check_install
 
     echo -e "${CYAN}=== 自动同步状态 ===${NC}"
@@ -2204,7 +2221,7 @@ cmd_sync_status() {
     echo ""
     echo -e "${CYAN}=== 最近调度日志 ===${NC}"
     if command -v journalctl &>/dev/null; then
-        journalctl -u controlhub --no-pager -n 20 2>/dev/null | grep -iE "schedule|sync|同步|流量" | tail -10 || echo -e "${YELLOW}暂无调度日志${NC}"
+        journalctl -u "${HUB_SERVICE:-controlhub}" --no-pager -n 20 2>/dev/null | grep -iE "schedule|sync|同步|流量" | tail -10 || echo -e "${YELLOW}暂无调度日志${NC}"
     fi
 }
 
@@ -2242,14 +2259,15 @@ cmd_backup() {
 }
 
 cmd_log() {
+    deploy_layout_init || true
     check_install
 
     if command -v journalctl &>/dev/null; then
         echo -e "${CYAN}=== Go 后端最近错误日志 ===${NC}"
-        journalctl -u controlhub --no-pager -n 100 2>/dev/null | grep -iE "ERROR|error|panic|fatal|FATAL" | tail -20 || echo -e "${GREEN}暂无错误${NC}"
+        journalctl -u "${HUB_SERVICE:-controlhub}" --no-pager -n 100 2>/dev/null | grep -iE "ERROR|error|panic|fatal|FATAL" | tail -20 || echo -e "${GREEN}暂无错误${NC}"
         echo ""
         echo -e "${CYAN}=== Go 后端最近完整日志 ===${NC}"
-        journalctl -u controlhub --no-pager -n 30 2>/dev/null || true
+        journalctl -u "${HUB_SERVICE:-controlhub}" --no-pager -n 30 2>/dev/null || true
     else
         echo -e "${YELLOW}journalctl 不可用${NC}"
     fi
@@ -2462,13 +2480,13 @@ cmd_port() {
     fi
 
     # 3) 重启后端；起不来说明新端口有问题（被占 / 权限），整组回滚
-    systemctl restart controlhub >/dev/null 2>&1 || true
+    systemctl restart "${HUB_SERVICE:-controlhub}" >/dev/null 2>&1 || true
     sleep 1
     local ok=1
-    if ! systemctl is-active --quiet controlhub; then
+    if ! systemctl is-active --quiet "${HUB_SERVICE:-controlhub}"; then
         ok=0
         echo -e "${RED}后端在新端口 ${NEW} 启动失败，正在回滚到 ${cur}${NC}"
-        journalctl -u controlhub -n 10 --no-pager 2>/dev/null || true
+        journalctl -u "${HUB_SERVICE:-controlhub}" -n 10 --no-pager 2>/dev/null || true
     fi
 
     # 4) nginx 校验；不过同样回滚
@@ -2484,7 +2502,7 @@ cmd_port() {
         systemctl daemon-reload >/dev/null 2>&1 || true
         [ -f "$conf_bak" ] && mv -f "$conf_bak" "$conf" 2>/dev/null || true
         [ -f "$env_bak" ] && mv -f "$env_bak" "$ENV_FILE" 2>/dev/null || true
-        systemctl restart controlhub >/dev/null 2>&1 || true
+        systemctl restart "${HUB_SERVICE:-controlhub}" >/dev/null 2>&1 || true
         echo -e "${YELLOW}已回滚，面板仍在 ${cur} 端口${NC}"
         return 1
     fi
@@ -2504,7 +2522,7 @@ cmd_restart() {
 
     # Go 后端（单进程：HTTP + scheduler + WS 内置）
     if systemctl is-active controlhub &>/dev/null; then
-        systemctl restart controlhub
+        systemctl restart "${HUB_SERVICE:-controlhub}"
         echo -e "Go 后端: ${GREEN}已重启${NC}"
     else
         echo -e "Go 后端: ${YELLOW}未运行${NC}"
@@ -2517,6 +2535,216 @@ cmd_restart() {
     fi
 
     echo -e "${GREEN}服务重启完成${NC}"
+}
+
+# ── 版本目录：versions / doctor / rollback ───────────────────────────────────
+#
+# 三个命令只对版本目录布局（releases/<ver> + current + shared/）有效：
+# 旧源码树没有 releases/，提示先跑 3hub update 完成迁移，不动任何旧文件。
+# 删除只发生在 releases/ 下的旧版本目录：current 指向的那一个永远保留。
+
+# releases/ 下的版本目录名（一行一个，未排序）；目录不存在时无输出。
+_release_versions() {
+    local d
+    [ -d "$RELEASES_DIR" ] || return 0
+    for d in "$RELEASES_DIR"/*; do
+        [ -d "$d" ] || continue
+        basename "$d"
+    done
+}
+
+# 版本名排序：优先 sort -V（按数字段比较），老系统没有 -V 就退回字典序。
+# 参数：asc（默认）/ desc
+_sort_versions() {
+    if printf '' | sort -V >/dev/null 2>&1; then
+        if [ "${1:-asc}" = "desc" ]; then sort -Vr; else sort -V; fi
+    else
+        if [ "${1:-asc}" = "desc" ]; then sort -r; else sort; fi
+    fi
+}
+
+# 单个版本目录的占用（du -s 的可读值，如 45M）
+_release_size() {
+    du -sh "${RELEASES_DIR}/${1}" 2>/dev/null | awk '{print $1}'
+}
+
+# 列出已安装版本：名字、大小、current 标记（->）。
+cmd_versions() {
+    deploy_layout_init || {
+        echo -e "${YELLOW}当前是旧源码树布局，没有版本目录。请先执行 ${GREEN}3hub update${NC}${YELLOW} 升级到版本目录布局。${NC}"
+        return 1
+    }
+    local cur v n=0
+    cur=$(deployed_version)
+
+    echo -e "${CYAN}=== 已安装版本 ===${NC}"
+    if [ ! -d "$RELEASES_DIR" ]; then
+        echo -e "${YELLOW}还没有任何版本目录（${RELEASES_DIR} 不存在）${NC}"
+        return 1
+    fi
+    if [ -n "$cur" ] && [ ! -d "${RELEASES_DIR}/${cur}" ]; then
+        echo -e "${YELLOW}注意: current -> ${cur} 的目录不在 ${RELEASES_DIR} 下，部署可能已损坏${NC}"
+    fi
+    while IFS= read -r v; do
+        [ -n "$v" ] || continue
+        n=$((n + 1))
+        if [ "$v" = "$cur" ]; then
+            printf '  %-12s %6s  %s\n' "$v" "$(_release_size "$v")" "-> current"
+        else
+            printf '  %-12s %6s\n' "$v" "$(_release_size "$v")"
+        fi
+    done < <(_release_versions | _sort_versions asc)
+
+    echo ""
+    if [ -n "$cur" ]; then
+        echo -e "共 ${n} 个版本，current -> ${GREEN}${cur}${NC}"
+    else
+        echo -e "共 ${n} 个版本，current ${RED}未设置${NC}"
+    fi
+    return 0
+}
+
+# 清理旧版本目录：保留 current + 最新 N 个（默认 3）。
+# 默认只打印将删列表；加 --yes 才真正删除。current 指向的版本永不删除。
+cmd_doctor() {
+    deploy_layout_init || {
+        echo -e "${YELLOW}当前是旧源码树布局，没有版本目录可清理。请先执行 ${GREEN}3hub update${NC}${YELLOW} 升级。${NC}"
+        return 1
+    }
+    local keep=3 yes=0 cur v kept ok=0
+    local -a dels=()
+
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --keep)
+                if [ -z "${2:-}" ]; then
+                    echo -e "${RED}--keep 需要一个数字${NC}"; return 1
+                fi
+                keep="$2"; shift 2 ;;
+            --keep=*) keep="${1#--keep=}"; shift ;;
+            --yes|-y) yes=1; shift ;;
+            -h|--help)
+                echo "用法: 3hub doctor [--keep N] [--yes]"
+                echo "  保留 current + 最新 N 个版本目录（默认 3）；不加 --yes 只打印将删列表。"
+                return 0 ;;
+            *)
+                echo -e "${RED}未知参数: $1${NC}"; return 1 ;;
+        esac
+    done
+    case "$keep" in
+        ''|*[!0-9]*)
+            echo -e "${RED}--keep 必须是非负整数${NC}"; return 1 ;;
+    esac
+
+    if [ ! -d "$RELEASES_DIR" ]; then
+        echo -e "${YELLOW}还没有任何版本目录，无需清理（${RELEASES_DIR} 不存在）${NC}"
+        return 0
+    fi
+    cur=$(deployed_version)
+    if [ -z "$cur" ]; then
+        echo -e "${RED}无法确定当前版本（current 软链缺失），为安全起见不做任何删除${NC}"
+        return 1
+    fi
+    # current 指向的目录不在 releases/ 下（被人挪过 / 半截部署）：当前安装已经不完整，
+    # 此时再删别的版本只会把可回滚的目录也删光，一律不动。
+    if [ ! -d "${RELEASES_DIR}/${cur}" ]; then
+        echo -e "${RED}current 指向的目录不存在（${RELEASES_DIR}/${cur}），部署不完整，不做任何删除${NC}"
+        return 1
+    fi
+
+    # 保留名单 = current ∪ 版本号最大的 keep 个
+    kept=" ${cur} "
+    while IFS= read -r v; do
+        [ -n "$v" ] || continue
+        kept="${kept}${v} "
+    done < <(_release_versions | _sort_versions desc | head -n "$keep")
+
+    while IFS= read -r v; do
+        [ -n "$v" ] || continue
+        case "$kept" in
+            *" ${v} "*) continue ;;
+        esac
+        dels+=("$v")
+    done < <(_release_versions | _sort_versions asc)
+
+    echo -e "${CYAN}=== 版本清理 ===${NC}"
+    echo -e "保留: current(v${cur}) + 最新 ${keep} 个"
+    if [ "${#dels[@]}" -eq 0 ]; then
+        echo -e "${GREEN}没有可删除的旧版本${NC}"
+        return 0
+    fi
+    echo -e "将删除 ${#dels[@]} 个: ${dels[*]}"
+    if [ "$yes" -ne 1 ]; then
+        echo -e "${YELLOW}仅预览，未删除。确认后执行: 3hub doctor --yes${NC}"
+        return 0
+    fi
+
+    for v in "${dels[@]}"; do
+        case "$v" in
+            ''|.|..) continue ;;
+        esac
+        if rm -rf -- "${RELEASES_DIR}/${v}"; then
+            echo -e "  已删除 ${v}"
+            ok=$((ok + 1))
+        else
+            echo -e "${RED}  删除失败: ${v}${NC}"
+        fi
+    done
+    echo -e "${GREEN}已删除 ${ok} 个旧版本${NC}"
+    return 0
+}
+
+# 回滚：切到 current 之外最新的已装版本（_switch_current 已含重启 + 健康检查）。
+# 失败时切回原版本并报错；链接根本没切走的情况不重复重启，只提示检查服务。
+cmd_rollback() {
+    deploy_layout_init || {
+        echo -e "${YELLOW}当前是旧源码树布局，没有版本目录可回滚。请先执行 ${GREEN}3hub update${NC}${YELLOW} 升级。${NC}"
+        return 1
+    }
+    local cur target svc now
+    svc="${HUB_SERVICE:-$(_systemd_service)}"
+    cur=$(deployed_version)
+    if [ -z "$cur" ]; then
+        echo -e "${RED}无法确定当前版本（current 软链缺失），无法回滚${NC}"
+        return 1
+    fi
+    # 只选目录里有后端二进制的版本：半截解压的目录切过去必然起不来，
+    # 反而把好好的 current 换掉再回滚，白折腾一轮。
+    while IFS= read -r target; do
+        [ -n "$target" ] || continue
+        if [ -x "${RELEASES_DIR}/${target}/controlhub-server" ] \
+            || [ -f "${RELEASES_DIR}/${target}/controlhub-server" ]; then
+            break
+        fi
+        echo -e "${YELLOW}跳过不完整的版本目录: ${target}（缺 controlhub-server）${NC}"
+        target=""
+    done < <(_release_versions | _sort_versions desc | grep -vxF "$cur")
+    if [ -z "$target" ]; then
+        echo -e "${YELLOW}没有可回滚的其他已装版本（当前只有 v${cur}）${NC}"
+        return 1
+    fi
+
+    echo -e "${CYAN}当前版本: v${cur}${NC}"
+    echo -e "回滚目标: v${target}（current 之外最新）"
+    # 不重装 CLI：回滚后仍用当前这份 3hub（新版命令都在），旧版目录里的 3hub 不往回覆盖；
+    # 与 update 失败回滚的处置一致。
+    if _switch_current "$target" "$svc"; then
+        echo -e "${GREEN}已切到 v${target}，服务健康检查通过${NC}"
+        return 0
+    fi
+
+    echo -e "${RED}切到 v${target} 失败（启动或健康检查未通过）${NC}"
+    journalctl -u "$svc" -n 15 --no-pager 2>/dev/null || true
+    now=$(deployed_version)
+    if [ "$now" = "$cur" ]; then
+        # 链接都没切走（如 ln 失败）：current 仍是原版本，不再重启一遍
+        echo -e "${YELLOW}current 仍指向 v${cur}，版本未变；请检查服务状态: systemctl status ${svc}${NC}"
+    elif _switch_current "$cur" "$svc"; then
+        echo -e "${YELLOW}已切回 v${cur} 且服务正常${NC}"
+    else
+        echo -e "${RED}切回 v${cur} 后仍未通过健康检查，请人工处理: systemctl status ${svc}${NC}"
+    fi
+    return 1
 }
 
 # 多域名管理已迁移到面板，CLI 不再直接改库/签证书（避免与面板状态打架）。
@@ -2561,6 +2789,9 @@ run_cmd() {
         ssl-status)   shift; cmd_ssl_status "$@" ;;
         domain)       shift; cmd_domain "$@" ;;
         uninstall)    shift; cmd_uninstall "$@" ;;
+        versions)     cmd_versions ;;
+        doctor)       shift; cmd_doctor "$@" ;;
+        rollback)     cmd_rollback ;;
         # 内部命令：只给 install.sh 安装期调用，让安装脚本和 3hub 复用同一份 cron 保障
         # 逻辑（旧版两处各写一份，更新路径那份没人管，线上丢过条目）。不列进帮助菜单。
         # 保底：v1.26.x 及更老版本的 update 会以子进程方式调用前三个内部命令，

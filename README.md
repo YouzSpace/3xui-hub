@@ -38,6 +38,14 @@ curl -fsSL https://raw.githubusercontent.com/YouzSpace/3xui-hub/main/install.sh 
 
 装完访问 `http://服务器IP/`，默认管理员 `admin` / `admin123`，登录后立即改密码。
 
+**已安装的机器升级**
+
+```bash
+3hub update
+```
+
+新版安装方式已改为「不可变安装包 + `releases/<版本>/` 版本目录 + `current` 软链」，数据与配置放在 `shared/`。老结构（源码目录）的机器跑一次 `3hub update` 会自动完成迁移：先备份数据库和 `.env`/assets/storage，再切换；任何一步失败都会自动回退到原结构，现有服务不受影响。
+
 **Docker**
 
 ```bash
