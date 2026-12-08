@@ -60,20 +60,27 @@ var operationLogActionMap = []struct{ prefix, desc string }{
 	{"admin-api/google2fa", "2FA设置"},
 	{"admin-api/system/status", "查看系统状态"},
 	{"api/login", "用户登录"},
+	{"api/login-email", "用户登录"},
 	{"api/register", "用户注册"},
+	{"api/password-reset/send", "找回密码"},
+	{"api/password-reset/reset", "重置密码"},
+	{"api/email-verify/send", "邮箱验证"},
+	{"api/email-verify/check", "邮箱验证"},
 	{"api/sync-traffic", "用户同步流量"},
 	{"api/payment/create", "用户创建订单"},
 	{"api/payment/notify", "支付回调"},
 }
 
 // describeOperationAction 对齐 PHP describeAction()：前缀映射 + 兜底 "METHOD /path"。
-func describeOperationAction(method, path string) string {
+// 第二个返回值表示是否命中映射表 —— 没命中的是未知路径（扫描器探测、废弃接口），
+// 审计里归 type=system，不和真实用户/管理员操作混在一起。
+func describeOperationAction(method, path string) (string, bool) {
 	for _, m := range operationLogActionMap {
 		if strings.HasPrefix(path, m.prefix) {
-			return m.desc
+			return m.desc, true
 		}
 	}
-	return strings.ToUpper(method) + " /" + path
+	return strings.ToUpper(method) + " /" + path, false
 }
 
 // responseRecorder 包装 gin.ResponseWriter，捕获状态码与 body。
@@ -206,6 +213,12 @@ func (m *OperationLogMiddleware) Handler() gin.HandlerFunc {
 					name = "unknown"
 				}
 				actorName = &name
+			} else if v, ok := c.Get("oplog.actor_name"); ok {
+				// 登录/登出这类请求在 session 建立/销毁的过程中，AdminFromContext 取不到，
+				// handler 用 oplog.actor_name 直接给出管理员用户名。
+				if s, ok := v.(string); ok && s != "" {
+					actorName = &s
+				}
 			} else {
 				unknown := "unknown"
 				actorName = &unknown
@@ -215,9 +228,24 @@ func (m *OperationLogMiddleware) Handler() gin.HandlerFunc {
 			if v, ok := c.Get("api.user"); ok {
 				actorID, actorName = extractUserFields(v)
 			}
+			// 匿名操作（登录/注册/找回密码/邮箱验证）没有 session 也没有 User 对象，
+			// handler 用 oplog.actor_name 直接给出邮箱，否则审计只有 IP 看不出是谁。
+			if actorName == nil {
+				if v, ok := c.Get("oplog.actor_name"); ok {
+					if s, ok := v.(string); ok && s != "" {
+						actorName = &s
+					}
+				}
+			}
 		}
 
-		action := describeOperationAction(method, trimPath)
+		action, known := describeOperationAction(method, trimPath)
+		// 未知路径（扫描器探测 / 废弃接口）归 type=system：
+		// 它们不是任何真实用户或管理员的操作，混进 user/admin 会淹掉真事件。
+		if !known {
+			logType = "system"
+			actorID, actorName = nil, nil
+		}
 		ip := c.ClientIP()
 		now := time.Now().UTC()
 

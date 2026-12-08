@@ -182,6 +182,8 @@ func (h *AdminAuthRoutes) Login(c *gin.Context) {
 
 	h.auth.clear(ip, body.Username)
 	h.app.SetAdminSession(c, creds.ID)
+	// 审计：登录这一刻 session 还没被中间件读到，直接给出用户名
+	c.Set("oplog.actor_name", creds.Username)
 	writeJSON(c, phpEncode(jo("code", 0, "msg", "登录成功", "data",
 		jo("admin", jo("id", creds.ID, "username", creds.Username)))))
 }

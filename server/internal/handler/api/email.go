@@ -80,6 +80,8 @@ func (h *Handler) handleEmailVerifySend(c *gin.Context) {
 		return
 	}
 	email := input["email"].(string)
+	// 审计：记下操作人的邮箱（匿名接口没有 session，中间件靠这个填 actor_name）
+	c.Set("oplog.actor_name", email)
 
 	ctx := c.Request.Context()
 	ip := clientIP(c)
@@ -173,6 +175,8 @@ func (h *Handler) handleEmailVerifyCheck(c *gin.Context) {
 		return
 	}
 	email := input["email"].(string)
+	// 审计：记下操作人的邮箱（匿名接口没有 session，中间件靠这个填 actor_name）
+	c.Set("oplog.actor_name", email)
 	code := input["code"].(string)
 
 	ctx := c.Request.Context()
@@ -223,6 +227,8 @@ func (h *Handler) handlePasswordResetSend(c *gin.Context) {
 		return
 	}
 	email := input["email"].(string)
+	// 审计：记下操作人的邮箱（匿名接口没有 session，中间件靠这个填 actor_name）
+	c.Set("oplog.actor_name", email)
 
 	ctx := c.Request.Context()
 	ip := clientIP(c)
@@ -297,6 +303,8 @@ func (h *Handler) handlePasswordResetReset(c *gin.Context) {
 		return
 	}
 	email := input["email"].(string)
+	// 审计：记下操作人的邮箱（匿名接口没有 session，中间件靠这个填 actor_name）
+	c.Set("oplog.actor_name", email)
 	code := input["code"].(string)
 	password := input["password"].(string)
 

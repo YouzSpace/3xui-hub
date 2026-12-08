@@ -123,6 +123,9 @@ func (h *Handler) handleLogin(c *gin.Context) {
 		fail(c, "服务器错误", 500)
 		return
 	}
+	// 审计：登录是匿名请求（session 还没建立），把用户塞进 context，
+	// 让 OperationLogMiddleware 取到邮箱 —— 否则「用户登录」看不出是谁。
+	c.Set("api.user", user)
 	success(c, jo("access_token", accessToken))
 }
 
@@ -182,6 +185,8 @@ func (h *Handler) handleLoginEmail(c *gin.Context) {
 		fail(c, "服务器错误", 500)
 		return
 	}
+	// 审计：同 handleLogin，把用户塞进 context 让审计记到邮箱
+	c.Set("api.user", user)
 	success(c, jo("access_token", accessToken))
 }
 
