@@ -470,11 +470,13 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	r.NoRoute(func(c *gin.Context) {
 		p := c.Request.URL.Path
 		if httpx.IsLegacyAdminAPIPath(p) {
+			opLog.RecordProbe(c, 404)
 			writeAPI404(c)
 			return
 		}
 		// /api、/admin-api、/node-* 是后端路径，不参与 SPA fallback
 		if frontend == nil || web.IsAPIPath(p) {
+			opLog.RecordProbe(c, 404)
 			writeAPI404(c)
 			return
 		}
@@ -484,7 +486,9 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 			frontend.ServeHTTP(c.Writer, c.Request)
 			return
 		}
-		// 静态资源类路径：dist 里有就照常发，没有就是真实 404
+		// 静态资源类路径：dist 里有就照常发，没有就是真实 404。
+		// 打到这里说明不是前端路由（不带 # 的深链已在上面处理），记一条探测。
+		opLog.RecordProbe(c, 404)
 		staticFrontend.ServeHTTP(c.Writer, c.Request)
 	})
 

@@ -109,6 +109,38 @@ type OperationLogMiddleware struct {
 	logger *log.Logger
 }
 
+// RecordProbe 记录一次未知路径探测（路由表里没有的请求）。
+//
+// 为什么单独给 NoRoute 用，而不是靠中间件后置逻辑：gin 的 NoRoute 处理器
+// 不保证经过 r.Use 的中间件链，靠中间件兜不住扫描器。扫描器打 /wp-admin、
+// /.env、/api/gql 这类路径本来就不会命中任何路由，只能在这里留痕。
+//
+// 归类为 type=system：它们不是任何真实用户/管理员的操作。
+func (m *OperationLogMiddleware) RecordProbe(c *gin.Context, status int) {
+	if m == nil || m.db == nil {
+		return
+	}
+	path := strings.TrimPrefix(c.Request.URL.Path, "/")
+	// 静态资源（有扩展名的 js/css/图片）不记，纯噪音
+	if path == "" || path == "api/ping" || strings.HasPrefix(path, "assets/") {
+		return
+	}
+	if ext := strings.ToLower(path[strings.LastIndex(path, ".")+1:]); strings.Contains(path, ".") &&
+		(ext == "js" || ext == "css" || ext == "png" || ext == "jpg" || ext == "jpeg" ||
+			ext == "gif" || ext == "svg" || ext == "ico" || ext == "woff" || ext == "woff2" || ext == "map") {
+		return
+	}
+	ip := c.ClientIP()
+	now := time.Now().UTC()
+	if _, err := m.db.ExecContext(context.Background(),
+		`INSERT INTO operation_logs (type, actor_id, actor_name, action, method, path, status, error, ip, created_at)
+		 VALUES ('system', NULL, NULL, ?, ?, ?, ?, NULL, ?, ?)`,
+		strings.ToUpper(c.Request.Method)+" /"+path, c.Request.Method, path, status, ip, now,
+	); err != nil {
+		m.logger.Printf("记录探测请求失败: %v", err)
+	}
+}
+
 // NewOperationLogMiddleware 构造操作日志中间件。
 func NewOperationLogMiddleware(db *sql.DB, logger *log.Logger) *OperationLogMiddleware {
 	if logger == nil {
@@ -124,7 +156,9 @@ func (m *OperationLogMiddleware) Handler() gin.HandlerFunc {
 		trimPath := strings.TrimPrefix(path, "/")
 
 		isAPI := strings.HasPrefix(trimPath, "admin-api/") || strings.HasPrefix(trimPath, "api/")
-		if !isAPI || trimPath == "api/ping" || strings.HasPrefix(trimPath, "api/node-api/") {
+		// 静态资源/健康检查不打审计
+		if trimPath == "api/ping" || strings.HasPrefix(trimPath, "api/node-api/") ||
+			strings.HasPrefix(trimPath, "assets/") || trimPath == "" || trimPath == "index.html" {
 			c.Next()
 			return
 		}
@@ -160,7 +194,9 @@ func (m *OperationLogMiddleware) Handler() gin.HandlerFunc {
 		}
 		isServerError := status >= 500 || bodyCode >= 500
 
-		if !isWrite && !isServerError {
+		// 404（路由表里没有这个路径）不在这里处理 —— NoRoute 的 RecordProbe 统一记，
+		// 两处都记会重复。
+		if !isAPI || (!isWrite && !isServerError) {
 			return
 		}
 
@@ -240,7 +276,7 @@ func (m *OperationLogMiddleware) Handler() gin.HandlerFunc {
 		}
 
 		action, known := describeOperationAction(method, trimPath)
-		// 未知路径（扫描器探测 / 废弃接口）归 type=system：
+		// 未知路径（废弃接口）归 type=system：
 		// 它们不是任何真实用户或管理员的操作，混进 user/admin 会淹掉真事件。
 		if !known {
 			logType = "system"
