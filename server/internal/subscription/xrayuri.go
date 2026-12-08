@@ -216,11 +216,23 @@ func xrayVlessURI(node Node, inbound XrayInbound, user *User, host string) strin
 			query += "&support-x25519mlkem768=true"
 		}
 	case "tls":
-		sni := jsonFieldString(stream, "tlsSettings", "serverName")
+		tls := jsonFieldMap(stream, "tlsSettings")
+		sni := jsonFieldString(tls, "serverName")
 		if sni == "" {
 			sni = host
 		}
 		query += "&fp=chrome&sni=" + rawurlencode(sni)
+		// alpn：入站显式配置了才下发（B1 起新建入站默认 [h2]）。空数组 = 管理员
+		// 显式清空（不限制）→ 不带 alpn 参数，客户端按自己的默认协商。
+		// 保守口径：只下发合法枚举值，坏值（手工改库）不下发。
+		if alpn := tlsALPNForLink(tls); len(alpn) > 0 {
+			query += "&alpn=" + rawurlencode(strings.Join(alpn, ","))
+		}
+		// ECH 配置列表（domain+DoH URL 动态格式）：管理員配了才带，客户端据此
+		// 动态查询最新 ECH 密钥（CF 轮换也不怕）。留空不带 —— 不是所有客户端都认。
+		if ech := phpTrim(jsonFieldString(jsonFieldMap(tls, "settings"), "echConfigList")); ech != "" {
+			query += "&ech=" + rawurlencode(ech)
+		}
 	default:
 		query += "&fp=chrome"
 	}
@@ -237,6 +249,21 @@ func xrayVlessURI(node Node, inbound XrayInbound, user *User, host string) strin
 
 	return "vless://" + user.UUID + "@" + xrayURIHostPort(host, subscriptionPort(inbound)) +
 		"?" + query + "#" + rawurlencode(inboundLabel(node, inbound))
+}
+
+// tlsALPNForLink 从 tlsSettings 提取链接用的 alpn 列表：只保留合法枚举
+// （h3 / h2 / http/1.1），坏值静默过滤；空数组或缺失 → nil（链接不带 alpn）。
+var tlsLinkALPNAllowed = map[string]bool{"h3": true, "h2": true, "http/1.1": true}
+
+func tlsALPNForLink(tls phpMap) []string {
+	out := []string{}
+	for _, v := range jsonFieldSlice(tls, "alpn") {
+		s := phpString(v)
+		if tlsLinkALPNAllowed[phpTrim(s)] {
+			out = append(out, phpTrim(s))
+		}
+	}
+	return out
 }
 
 // xrayTransportQuery 是「传输层参数」的唯一实现（vless / trojan 共用；vmess 走分享 JSON，单独拼）。

@@ -169,6 +169,14 @@ func parseDispatchLink(link, protocol string) (*jsObj, error) {
 		if sni != "" {
 			tlsSettings.put("serverName", sni)
 		}
+		// alpn（逗号分隔）→ 落数组；只保留合法枚举值（h3/h2/http/1.1），坏值过滤
+		if alpn := linkALPNList(query["alpn"]); len(alpn) > 0 {
+			tlsSettings.put("alpn", alpn)
+		}
+		// ech（domain+DoH URL 动态格式）→ 落 settings.echConfigList
+		if ech := strings.TrimSpace(query["ech"]); ech != "" {
+			tlsSettings.put("settings", jo("echConfigList", ech))
+		}
 		stream.put("tlsSettings", tlsSettings)
 	}
 	applyLinkTransport(stream, network, query)
@@ -299,9 +307,12 @@ func parseHysteriaLink(link string) (*jsObj, error) {
 	if sni := strings.TrimSpace(query["sni"]); sni != "" {
 		tls.put("serverName", sni)
 	}
-	if nodeTruthy(query["insecure"]) {
-		tls.put("allowInsecure", true)
-	}
+	// allowInsecure/insecure=1：xray-core 2026-06 后已移除该字段，落库会在下次
+	// 渲染被内核拒绝。此处显式忽略（不落键），调用方按普通链接导入 —— 需要跳过
+	// 校验的场景由管理员后续用 verifyPeerCertByName（出站表单）配置。
+	// 见 PRD-tls-inbound-params.md §4.5。
+	_ = query["insecure"]
+	_ = query["allowInsecure"]
 	stream.put("tlsSettings", tls)
 
 	// 数值一律 int64：jsonInt 不认 Go 的 int，回读会变 0（DB 来回一趟才会被规范成 float64）。
@@ -689,4 +700,22 @@ func linkHost(address string) string {
 		return "[" + address + "]"
 	}
 	return address
+}
+
+// linkALPNList 把链接里的 alpn 参数（逗号分隔）解析成数组：只保留合法枚举
+// （h3/h2/http/1.1），坏值静默过滤；全非法/空 → nil（不落键）。
+var linkALPNAllowed = map[string]bool{"h3": true, "h2": true, "http/1.1": true}
+
+func linkALPNList(raw string) jsArr {
+	out := jsArr{}
+	for _, part := range strings.Split(raw, ",") {
+		s := strings.ToLower(strings.TrimSpace(part))
+		if linkALPNAllowed[s] {
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }

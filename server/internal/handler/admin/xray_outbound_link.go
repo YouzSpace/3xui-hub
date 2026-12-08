@@ -49,8 +49,20 @@ func outboundDisplayName(ob *XrayOutboundRecord) string {
 	return ob.Tag
 }
 
-func outboundVLESSURI(first *jsObj, stream any, name string) string {
-	address := jsonGetString(first, "address")
+// outboundALPNForLink 从出站 tlsSettings 提取链接 alpn：只保留合法枚举，坏值过滤；空 → nil。
+func outboundALPNForLink(stream any) []string {
+	out := []string{}
+	raw, _ := jsonGet(stream, "tlsSettings", "alpn").(jsArr)
+	for _, v := range raw {
+		s := strings.ToLower(strings.TrimSpace(nodeScalarString(v)))
+		if linkALPNAllowed[s] {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func outboundVLESSURI(first *jsObj, stream any, name string) string {	address := jsonGetString(first, "address")
 	port := jsonIntDefault(first, "port", 443)
 	user, _ := jsonGet(first, "users", "0").(*jsObj)
 	uuid := phpRawURLEncode(jsonGetString(user, "id"))
@@ -82,6 +94,14 @@ func outboundVLESSURI(first *jsObj, stream any, name string) string {
 			sni = address
 		}
 		query += "&fp=chrome&sni=" + phpRawURLEncode(sni)
+		// alpn：出站显式配置了才带（与导入解析对称）；空数组/缺省不带
+		if alpn := outboundALPNForLink(stream); len(alpn) > 0 {
+			query += "&alpn=" + phpRawURLEncode(strings.Join(alpn, ","))
+		}
+		// ech：settings.echConfigList 配了才带
+		if ech := strings.TrimSpace(jsonGetString(stream, "tlsSettings", "settings", "echConfigList")); ech != "" {
+			query += "&ech=" + phpRawURLEncode(ech)
+		}
 	default:
 		query += "&fp=chrome"
 	}
@@ -202,9 +222,8 @@ func outboundHysteriaURI(settings, stream any, name string) (string, error) {
 	if sni := jsonGetString(stream, "tlsSettings", "serverName"); sni != "" {
 		query = appendLinkParam(query, "sni", sni)
 	}
-	if jsonBoolAt(stream, "tlsSettings", "allowInsecure") {
-		query = appendLinkParam(query, "insecure", "1")
-	}
+	// allowInsecure 已被 xray-core 移除（2026-06）：不再生成 insecure=1，
+	// 导入侧（parseHysteriaLink）同样忽略该参数 —— 双向锁死口径。
 	if obfs, obfsPassword := hysteriaObfs(stream); obfs != "" {
 		query = appendLinkParam(query, "obfs", obfs)
 		if obfsPassword != "" {
