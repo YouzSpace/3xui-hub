@@ -1590,6 +1590,9 @@ main() {
     # 域名走 Cloudflare 时自动还原真实客户端 IP（幂等；没套 CF 自动跳过）
     ensure_cloudflare_realip_install
 
+    # 兜底 nginx server：未配过的域名断开（不暴露面板）；没证书的机器自动跳过
+    "${HUB_BIN_DIR}/3hub" fix-nginx >/dev/null 2>&1 || true
+
 
     # 备份目录（数据库每日 03:30 定时备份的落盘位置）
     ensure_backup_dir

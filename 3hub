@@ -2007,6 +2007,7 @@ _post_update_converge() {
     ensure_nginx_go_proxy
     ensure_nginx_gzip
     ensure_nginx_worker_shutdown_timeout
+    ensure_default_server_guard
     ensure_cloudflare_realip
     migrate_security_hardening
     if nginx_conf_outdated; then
@@ -2074,6 +2075,9 @@ cmd_fix_nginx() {
     # 旧 worker 退出兜底（写系统 nginx.conf 的 main 上下文，幂等）
     ensure_nginx_worker_shutdown_timeout
 
+    # 兜底 server：未配过的域名断开，不暴露面板
+    ensure_default_server_guard
+
     if nginx -t >/dev/null 2>&1; then
         echo -e "${GREEN}nginx -t 通过${NC}"
         echo -e "  当前: $(nginx_conf_path)"
@@ -2092,6 +2096,76 @@ cmd_fix_nginx() {
 #   是 → 拉最新 CF 网段写 real_ip 配置并 reload；不是 → 什么都不做。
 # 每次 update 收敛时跑一次：换域名、CF 换网段都能自动跟上。
 # 本机 / 纯 IP / localhost 直接返回（没有"真实 IP 被覆盖"的问题）。
+# 兜底 server：没配过的域名直接断开，避免「任何域名解析到本机就暴露面板」。
+#
+# 为什么需要：nginx 在 Host 匹配不到 server_name 时交给默认 server（没标
+#   default_server 就是第一个），面板通常是第一个 → 别人随便绑个域名就能看到登录页。
+# 做法：写一个 default_server 块 ——
+#   - 未配过的域名（Host 不是纯 IP）→ return 444 直接断连
+#   - Host 是纯 IP（管理员用 IP 直连）→ 照常反代到面板，不破坏现有习惯
+# 证书：复用机器上已有的任意一张（没有证书就跳过，纯 IP 装的机器本来也没 443）。
+# 幂等：内容一致就跳过；用户自己改过这个文件也会被覆盖（文件属 3hub 受管）。
+ensure_default_server_guard() {
+    local confd cert key conf port tmp
+    confd="$(nginx_confd_dir)"
+    conf="${confd}/zz-default-deny.conf"
+    [ -d "$confd" ] || return 0
+    # 复用现有证书（从已生成的 nginx 配置里找 /etc/nginx/ssl/*.pem）
+    cert=$(grep -hoE "/etc/nginx/ssl/[^;[:space:]]+\.pem" "$confd"/*.conf 2>/dev/null | head -1)
+    [ -n "$cert" ] && [ -f "$cert" ] || return 0
+    key="${cert%.pem}.key"
+    [ -f "$key" ] || return 0
+    port=$(hub_listen_port 2>/dev/null) || port=8080
+    tmp=$(mktemp)
+    cat > "$tmp" << EOF
+# 由 3hub 维护：兜底 server（未配过的域名断开；纯 IP 直连照常放行）
+server {
+    listen 80 default_server;
+    server_name _;
+    location / {
+        if (\$host !~* "^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\$") { return 444; }
+        return 301 https://\$host\$request_uri;
+    }
+}
+server {
+    listen 443 ssl default_server;
+    server_name _;
+    ssl_certificate     ${cert};
+    ssl_certificate_key ${key};
+    ssl_protocols TLSv1.2 TLSv1.3;
+    location / {
+        if (\$host !~* "^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\$") { return 444; }
+        proxy_pass http://127.0.0.1:${port};
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$remote_addr;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+    location /node-ws {
+        proxy_pass http://127.0.0.1:${port};
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host \$host;
+        proxy_read_timeout 300s;
+    }
+}
+EOF
+    if [ -f "$conf" ] && cmp -s "$tmp" "$conf"; then
+        rm -f "$tmp"; return 0
+    fi
+    cp -f "$conf" "${conf}.bak-3hub" 2>/dev/null || true
+    mv -f "$tmp" "$conf"
+    if nginx -t >/dev/null 2>&1; then
+        systemctl reload nginx >/dev/null 2>&1 && echo -e "${CYAN}已配置兜底 server（未配域名不再暴露面板）${NC}"
+        rm -f "${conf}.bak-3hub"
+    else
+        mv -f "${conf}.bak-3hub" "$conf" 2>/dev/null
+        echo -e "${YELLOW}兜底 server 配置未通过 nginx -t，已跳过${NC}"
+    fi
+}
+
 ensure_cloudflare_realip() {
     local d domains conf cand
     command -v curl >/dev/null 2>&1 || return 0
