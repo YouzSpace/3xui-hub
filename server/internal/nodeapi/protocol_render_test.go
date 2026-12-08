@@ -95,6 +95,18 @@ func renderGoldenCases() []RenderInbound {
 			Sniffing:       json.RawMessage(`{"enabled":true,"destOverride":["http","tls","quic"]}`),
 		},
 		{
+			// B1 批：TLS 入站新字段（min/max/alpn/开关）必须原样透传到节点配置 ——
+			// 渲染层只摘 tlsCertId，不认识的新键不能丢（丢了客户端就按默认协商，配置形同虚设）。
+			ID:             8,
+			Tag:            "vless-tls-full",
+			Protocol:       "vless",
+			Port:           9443,
+			Listen:         "0.0.0.0",
+			Settings:       json.RawMessage(`{"decryption":"none"}`),
+			StreamSettings: json.RawMessage(`{"network":"tcp","security":"tls","tlsSettings":{"serverName":"full.example.com","minVersion":"1.2","maxVersion":"1.3","alpn":["h2","h3"],"rejectUnknownSni":true,"disableSystemRoot":false,"enableSessionResumption":true,"cipherSuites":"TLS_AES_128_GCM_SHA256","tlsCertId":5}}`),
+			Sniffing:       json.RawMessage(`{"enabled":true,"destOverride":["http","tls","quic"]}`),
+		},
+		{
 			ID:             5,
 			Tag:            "hy2",
 			Protocol:       "hysteria",
