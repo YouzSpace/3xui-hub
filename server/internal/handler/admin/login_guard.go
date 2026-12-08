@@ -409,8 +409,17 @@ func (h *AdminAuthRoutes) loadLoginRateConfig(ctx context.Context) (map[string]s
 // 只是为了「Admin」「 admin 」落进同一个桶，不改变实际查库用的原始用户名。
 func normalizeLoginUsername(v string) string { return strings.ToLower(strings.TrimSpace(v)) }
 
-func loginIPKey(ip string) string     { return "ip:" + strings.TrimSpace(ip) }
-func loginUserKey(name string) string { return "user:" + normalizeLoginUsername(name) }
+func loginIPKey(ip string) string { return "ip:" + strings.TrimSpace(ip) }
+
+// loginUserKey 是「账号 + IP」双键。
+//
+// 为什么带 IP：原来只按用户名（user:admin），任何来源试 5 次错误密码就能把
+// admin 锁 15 分钟，管理员从任何地方都登不进 —— 攻击者一个脚本即可拒绝服务。
+// 加上 IP 后，攻击者只能锁死「自己这个 IP 上的 admin」，管理员从自己的 IP
+// 照常登录；跨 IP 的分布式爆破由全站冷却兜底（100 次失败才触发）。
+func loginUserKey(name, ip string) string {
+	return "user:" + normalizeLoginUsername(name) + "@" + strings.TrimSpace(ip)
+}
 
 // 空 IP / 空用户名一律不入键 —— 否则所有「没带用户名」的请求会挤进同一个桶，
 // 互相锁死。账号 / IP 两个维度的入键判断分别写在 blocked / recordFailure 里
@@ -451,7 +460,7 @@ func (g *loginGuard) blocked(ip, username string) (bool, time.Duration) {
 	}
 
 	if normalizeLoginUsername(username) != "" {
-		pick(g.entries[loginUserKey(username)], g.maxAttempts)
+		pick(g.entries[loginUserKey(username, ip)], g.maxAttempts)
 	}
 	// CDN 未还原真实 IP 时，同一出口的全体用户共用一个 IP —— 这里只做时间窗很短的
 	// 限流（每分钟尝试数 + 失败滑动窗口），绝不把整个出口锁成 15 分钟以上的长锁。
@@ -524,7 +533,7 @@ func (g *loginGuard) recordFailure(ip, username string) *loginAuditEvent {
 	// 但下面的 IP 维度照样要记 —— 否则编个空用户名就能绕开 IP 失败窗口。
 	accountLocked := false
 	if name != "" {
-		key := loginUserKey(username)
+		key := loginUserKey(username, ip)
 		e := g.entries[key]
 		if e == nil || !now.Before(e.expiresAt) {
 			e = &loginAttempt{}
@@ -662,7 +671,7 @@ func (g *loginGuard) clear(ip, username string) {
 	defer g.mu.Unlock()
 
 	if normalizeLoginUsername(username) != "" {
-		delete(g.entries, loginUserKey(username))
+		delete(g.entries, loginUserKey(username, ip))
 	}
 }
 

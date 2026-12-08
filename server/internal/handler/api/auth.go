@@ -249,6 +249,24 @@ func (h *Handler) handleRegister(c *gin.Context) {
 	}
 	useEmailVerify := phpTruthy(configs["register_email_verify"])
 
+	// 人机验证挡在两种模式之前（Issue #184-2：原来只写在图形码 else 分支里，
+	// 开了邮箱验证就整段跳过）。
+	//
+	// 邮箱模式的特殊处理：发码接口（/api/email-verify/send）已经强制验过一次人机，
+	// 注册时再强制会逼用户为一次注册算两遍 PoW。所以这里——
+	//   - 传了 turnstile_token：必须验（不能只收不用）
+	//   - 没传 + 邮箱模式：放行，靠「发码时的 PoW + 一次性邮箱码 + 邮箱唯一」兜住
+	//   - 没传 + 图形码模式：必须验
+	if h.captchaEnabled(ctx) {
+		turnstileToken, _ := input["turnstile_token"].(string)
+		if turnstileToken != "" || !useEmailVerify {
+			if !h.captchaGate(c, turnstileToken) {
+				fail(c, "请先完成人机验证", 400)
+				return
+			}
+		}
+	}
+
 	if useEmailVerify {
 		if emailCode == "" {
 			fail(c, "邮箱验证码必填", 400)
@@ -267,24 +285,16 @@ func (h *Handler) handleRegister(c *gin.Context) {
 		if err := h.cache.Forget(ctx, emailVerifyKey(email)); err != nil {
 			h.logger.Printf("register 删除邮箱验证码失败: %v", err)
 		}
-	} else {
-		// 图形码模式。开了人机验证就用 Turnstile 替代图形码：
-		// 两者都是「证明你是人」，叠着让用户填两遍没有意义。
-		if h.captchaEnabled(ctx) {
-			turnstileToken, _ := input["turnstile_token"].(string)
-			if !h.captchaGate(c, turnstileToken) {
-				fail(c, "请先完成人机验证", 400)
-				return
-			}
-		} else {
-			// 图形验证码：PHP 从 session 读，Go 从签名 cookie 读（见 session.go 的说明）。
-			stored, ok := verifyCaptcha(h.captchaSecret, captchaCookieValue(c), h.now().Unix())
-			if !ok || phpStrToLower(captcha) != phpStrToLower(stored) {
-				fail(c, "验证码错误", 400)
-				return
-			}
-			clearCaptchaCookie(c)
+	} else if !h.captchaEnabled(ctx) {
+		// 图形码模式（仅在完全没配人机验证时启用）：
+		// 上面已经统一过了 captchaGate，这里不再重复。
+		// 图形验证码：PHP 从 session 读，Go 从签名 cookie 读（见 session.go 的说明）。
+		stored, ok := verifyCaptcha(h.captchaSecret, captchaCookieValue(c), h.now().Unix())
+		if !ok || phpStrToLower(captcha) != phpStrToLower(stored) {
+			fail(c, "验证码错误", 400)
+			return
 		}
+		clearCaptchaCookie(c)
 	}
 
 	exists, err := h.store.EmailExists(ctx, email)

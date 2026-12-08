@@ -99,13 +99,18 @@ func TestGlobalRateLimitHandlerScope(t *testing.T) {
 		{"/api/plans", http.StatusOK, "首访放行"},
 		{"/api/plans", http.StatusTooManyRequests, "超过桶容量必须 429"},
 		{"/admin-api/nodes", http.StatusTooManyRequests, "管理端同样受限"},
+		// 2026-12 起根路径也受限：扫描器打 /admin123、/backup.zip 不能再绕过
+		{"/admin123", http.StatusTooManyRequests, "根路径扫描受限"},
+		{"/backup.zip", http.StatusTooManyRequests, "扫描备份文件受限"},
+		{"/", http.StatusTooManyRequests, "首页同样计数（令牌已耗尽）"},
 		// 节点 agent 心跳不能被限 —— 限了节点会掉线
 		{"/api/node-api/config", http.StatusOK, "节点拉配置永不限流"},
 		{"/api/node-api/alive", http.StatusOK, "节点心跳永不限流"},
 		{"/api/ping", http.StatusOK, "健康检查不限流"},
-		// 静态资源/首页不参与
-		{"/", http.StatusOK, "首页不限流"},
+		// 静态资源不参与（浏览器首屏批量请求，限了会拖死正常用户）
 		{"/assets/app.js", http.StatusOK, "静态资源不限流"},
+		{"/favicon.ico", http.StatusOK, "favicon 不限流"},
+		{"/images/world.svg", http.StatusOK, "图片不限流"},
 	}
 
 	for _, tc := range cases {

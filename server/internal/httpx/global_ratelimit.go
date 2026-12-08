@@ -60,12 +60,27 @@ var globalRateSkipPrefixes = []string{
 	"/api/node-api/",
 	"/api/ping",
 	"/node-ws",
+	"/assets/",
+	"/images/",
+	"/favicon",
+	"/robots.txt",
 }
 
-// globalRateScopePrefixes 参与限流的路径前缀（其余静态资源/首页不受影响）。
+// globalRateScopePrefixes 参与限流的路径前缀。
+//
+// 2026-12 起覆盖全站（"/" 匹配一切）：原设计只限 /api/ 和 /admin-api/，
+// 扫描器把请求打到根路径（/admin123、/backup.zip）即可完全绕过限流 ——
+// 实测一分钟 4986 次 404 全部进 Go 进程，写日志、走路由匹配，一个没拦。
+// 现在统一过令牌桶，靠下面的 skip 清单排除不该限的（节点通道/健康检查/静态资源）。
 var globalRateScopePrefixes = []string{
-	"/api/",
-	"/admin-api/",
+	"/",
+}
+
+// globalRateSkipExts 是静态资源扩展名：浏览器加载页面时会批量请求，
+// 限流会把正常用户的首屏拖死。
+var globalRateSkipExts = []string{
+	".js", ".css", ".map", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico",
+	".woff", ".woff2", ".ttf", ".webp", ".avif", ".mp4", ".webm",
 }
 
 type rateBucket struct {
@@ -286,7 +301,8 @@ func (l *GlobalRateLimiter) evictLocked(now time.Time) {
 func (l *GlobalRateLimiter) Handler() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		path := c.Request.URL.Path
-		if !inAnyPrefix(path, globalRateScopePrefixes) || inAnyPrefix(path, globalRateSkipPrefixes) {
+		if !inAnyPrefix(path, globalRateScopePrefixes) || inAnyPrefix(path, globalRateSkipPrefixes) ||
+			hasAnySuffix(path, globalRateSkipExts) {
 			c.Next()
 			return
 		}
@@ -324,6 +340,17 @@ func (l *GlobalRateLimiter) warnThrottled(ip, path string) {
 	}
 	l.mu.Unlock()
 	l.logf("限流命中 ip=%s path=%s", ip, path)
+}
+
+// hasAnySuffix 判断路径是否以任一后缀结尾（静态资源不参与限流）。
+func hasAnySuffix(path string, suffixes []string) bool {
+	lower := strings.ToLower(path)
+	for _, s := range suffixes {
+		if strings.HasSuffix(lower, s) {
+			return true
+		}
+	}
+	return false
 }
 
 func inAnyPrefix(path string, prefixes []string) bool {

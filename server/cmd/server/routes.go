@@ -469,6 +469,27 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	//      这样 /robots.txt、/.env、/backup.zip、/.git/config 不再伪装成 200。
 	r.NoRoute(func(c *gin.Context) {
 		p := c.Request.URL.Path
+		// 反枚举：任何 <任意前缀>-api/login-config 都回与真实接口同形状的空配置。
+		//
+		// 原来错误前缀走 404、正确前缀走 200，攻击者拿字典刷 login-config 就能
+		// 定位真实后台路径（渗透测试报告 V2）。现在假前缀也回 200 空对象，
+		// 200/404 差异消失；真实前缀的配置（provider/site_key）不泄露给探测器。
+		// /admin-api 旧前缀仍按原设计 404（它是废弃路径，不该被"激活"）。
+		if strings.HasSuffix(p, "-api/login-config") && !httpx.IsLegacyAdminAPIPath(p) {
+			opLog.RecordProbe(c, 404)
+			c.JSON(200, gin.H{
+				"code": 0,
+				"data": gin.H{
+					"provider":           "",
+					"fallback":           "",
+					"turnstile_site_key": "",
+					"cap_endpoint":       "",
+					"cap_site_key":       "",
+					"turnstile_enabled":  false,
+				},
+			})
+			return
+		}
 		if httpx.IsLegacyAdminAPIPath(p) {
 			opLog.RecordProbe(c, 404)
 			writeAPI404(c)

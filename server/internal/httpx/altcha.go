@@ -15,7 +15,9 @@ package httpx
 // 真要严格防重放应换成 Redis 或 DB 唯一约束。
 
 import (
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 	"sync"
@@ -27,13 +29,22 @@ import (
 const (
 	// ALTCHAAlgorithm 是唯一支持的算法（SHA 全家已移除）。
 	ALTCHAAlgorithm = "PBKDF2/SHA-256"
-	// ALTCHADefaultCost 是 PBKDF2 迭代次数，官方推荐 5000。
-	ALTCHADefaultCost = 5000
+	// ALTCHADefaultCost 是 PBKDF2 迭代次数（单次尝试的成本）。
+	//
+	// 默认 1000 而不是官方推荐 5000：难度主要由下面的 ALTCHAKeyPrefixBytes 承担，
+	// 16 bit 已经是 65536 次尝试；cost 再拉到 5000 会让真人（尤其手机）等几十秒。
+	ALTCHADefaultCost = 1000
 	// ALTCHAMinCost / ALTCHAMaxCost 是允许配置的取值范围（防止 0 或天价拖死用户）。
 	ALTCHAMinCost = 1000
 	ALTCHAMaxCost = 100000
 	// ALTCHAKeyLength 是派生密钥长度（字节），v2 默认 32。
 	ALTCHAKeyLength = 32
+	// ALTCHAKeyPrefixBytes 是 PoW 的难度位数（字节）：2 字节 = 4 个 hex 字符 = 16 bit，
+	// 期望 65536 次尝试。
+	//
+	// 为什么必须显式传：altcha-lib-go/v2 在没给 KeyPrefix 时用常量 "00"（8 bit = 256 次），
+	// 脚本 1 秒就能解 —— 调 cost 也救不了，因为决定「试多少次」的是前缀位数。
+	ALTCHAKeyPrefixBytes = 2
 	// altchaMaxAge 是 payload 的最长可用时间（重放表清理周期与之对齐）。
 	altchaMaxAge = 10 * time.Minute
 )
@@ -80,12 +91,19 @@ func NormalizeALTCHACost(cost int) int {
 //
 // ttl > 0 时挑战带过期时间，过期 payload 校验直接判失败。
 func NewALTCHAChallenge(hmacKey string, cost int, ttl time.Duration) (map[string]any, error) {
+	// 每次随机前缀：固定前缀（如 "00"）能被攻击者离线预计算好一批答案，
+	// 随机后必须针对每个新挑战现算，预计算失效。
+	prefixRaw := make([]byte, ALTCHAKeyPrefixBytes)
+	if _, err := rand.Read(prefixRaw); err != nil {
+		return nil, err
+	}
 	opts := altcha.CreateChallengeOptions{
 		Algorithm:           ALTCHAAlgorithm,
 		Cost:                NormalizeALTCHACost(cost),
 		DeriveKey:           altcha.DeriveKeyPBKDF2(),
 		HMACSignatureSecret: hmacKey,
 		KeyLength:           ALTCHAKeyLength,
+		KeyPrefix:           hex.EncodeToString(prefixRaw),
 	}
 	if ttl > 0 {
 		exp := time.Now().Add(ttl)

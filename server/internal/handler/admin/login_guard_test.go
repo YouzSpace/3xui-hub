@@ -200,42 +200,48 @@ func TestLoginLockDimensions(t *testing.T) {
 		}
 	})
 
-	t.Run("同用户名换 IP 也会锁", func(t *testing.T) {
+	t.Run("同用户名换 IP 不再锁（账号+IP 双键）", func(t *testing.T) {
+		// 2026-12 改造：账号维度从「只按用户名」改成「账号+IP」双键。
+		// 原因：只按用户名时，攻击者一个 IP 试 5 次就能把 admin 锁 15 分钟，
+		// 管理员从任何地方都登不进（拒绝服务）。加 IP 后攻击者只能锁死自己。
+		// 跨 IP 的分布式爆破由全站失败窗口兜底（默认 100 次/5 分钟）。
 		f := newLoginFixture(t, maxAttempts, 900*time.Second,
 			testAccounts(t, map[string]string{"admin": "pw"}))
 		for _, ip := range []string{"203.0.113.1", "203.0.113.2", "203.0.113.3"} {
 			postLogin(t, f.h, ip, "admin", "wrong", "")
 		}
-		if code, body := postLogin(t, f.h, "203.0.113.4", "admin", "pw", ""); code != http.StatusTooManyRequests {
-			t.Fatalf("用户名维度应在 %d 次后锁定，得到 HTTP %d: %s", maxAttempts, code, body)
+		// 每个 IP 各失败 1 次（< 阈值），第 4 个 IP 用正确密码必须能进。
+		if code, body := postLogin(t, f.h, "203.0.113.4", "admin", "pw", ""); code != http.StatusOK {
+			t.Fatalf("不同 IP 的失败不应锁住管理员账号，得到 HTTP %d: %s", code, body)
+		}
+		// 同一 IP 连着失败到阈值，仍然要锁（攻击者自己的 IP 被锁）。
+		for i := 0; i < maxAttempts; i++ {
+			postLogin(t, f.h, "203.0.113.5", "admin", "wrong", "")
+		}
+		if code, body := postLogin(t, f.h, "203.0.113.5", "admin", "pw", ""); code != http.StatusTooManyRequests {
+			t.Fatalf("同一 IP 的连续失败应锁该 IP+账号，得到 HTTP %d: %s", code, body)
 		}
 	})
 
-	t.Run("用户名归一化后同桶", func(t *testing.T) {
+	t.Run("用户名归一化后同桶（同 IP 内）", func(t *testing.T) {
 		f := newLoginFixture(t, maxAttempts, 900*time.Second,
 			testAccounts(t, map[string]string{"admin": "pw"}))
 
-		// 每个变体用**不同 IP**，保证 IP 维度各自只记 1 次（远不到阈值）；
-		// 因此最终触发的锁只可能来自归一化后的用户名桶。
-		// "ADMIN" / " admin " 在内存账号表里查不到，但必须落进 "admin" 这个桶。
-		for i, user := range []string{"ADMIN", " admin ", "AdMiN"} {
-			postLogin(t, f.h, "203.0.113."+itoa(100+i), user, "wrong", "")
+		// 同一 IP 下用大小写/空白变体失败：必须落进同一个「admin@IP」桶。
+		// "ADMIN" / " admin " 在内存账号表里查不到，但归一化后必须同桶。
+		const attackIP = "203.0.113.100"
+		for _, user := range []string{"ADMIN", " admin ", "AdMiN"} {
+			postLogin(t, f.h, attackIP, user, "wrong", "")
 		}
 
-		// 关键断言：用一个**全新 IP** 发正确密码。
-		// 新 IP 的 IP 桶是空的，只有用户名桶能把它拦住。
-		if code, body := postLogin(t, f.h, "198.51.100.99", "admin", "pw", ""); code != http.StatusTooManyRequests {
-			t.Fatalf("大小写/空白变体应落进同一用户名桶，得到 HTTP %d: %s", code, body)
+		// 关键断言：**同一 IP** 换个新变体用正确密码 —— 同桶已到阈值，必须被拦。
+		if code, body := postLogin(t, f.h, attackIP, "Admin", "pw", ""); code != http.StatusTooManyRequests {
+			t.Fatalf("大小写/空白变体应落进同一「账号+IP」桶，得到 HTTP %d: %s", code, body)
 		}
 
-		// 反向对照：同样次数打另一个用户名，不应锁到 admin。
-		f2 := newLoginFixture(t, maxAttempts, 900*time.Second,
-			testAccounts(t, map[string]string{"admin": "pw", "other": "pw"}))
-		for i := 0; i < maxAttempts; i++ {
-			postLogin(t, f2.h, "203.0.113."+itoa(40+i), "other", "wrong", "")
-		}
-		if code, body := postLogin(t, f2.h, "198.51.100.98", "admin", "pw", ""); code != http.StatusOK {
-			t.Fatalf("打 other 的失败不应锁住 admin，得到 HTTP %d: %s", code, body)
+		// 反向对照：另一个 IP 的 admin 不受影响（旧行为会一起锁，新行为不会）。
+		if code, body := postLogin(t, f.h, "198.51.100.99", "admin", "pw", ""); code != http.StatusOK {
+			t.Fatalf("攻击 IP 的锁定不应牵连其他 IP，得到 HTTP %d: %s", code, body)
 		}
 	})
 }
