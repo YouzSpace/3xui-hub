@@ -1366,29 +1366,24 @@ install_3hub() {
 # 没域名 / 纯 IP / localhost 直接跳过（没有"真实 IP 被覆盖"的问题）。
 ensure_cloudflare_realip_install() {
     [ "${CONTROLHUB_NGINX:-1}" = "1" ] || return 0
-    local domain cand
-    domain=$(grep -E '^APP_URL=' "$ENV_FILE" 2>/dev/null | head -1 | cut -d= -f2- \
-        | sed -E 's|^[a-z]+://||; s|/.*$||; s|:.*$||')
-    if [ -z "$domain" ] || [ "$domain" = "localhost" ] \
-        || printf '%s' "$domain" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then
-        # APP_URL 是 IP / 没域名：从 nginx 配置的 server_name 里找域名
-        domain=""
-        for cand in $(grep -rhE '^[[:space:]]*server_name' /etc/nginx/conf.d/*.conf 2>/dev/null \
-            | sed -E 's/^[[:space:]]*server_name[[:space:]]+//; s/;.*//' | tr ' ' '\n'); do
-            case "$cand" in ""|_|localhost) continue ;; esac
-            printf '%s' "$cand" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' && continue
-            domain="$cand"
-            break
-        done
-    fi
-    [ -n "$domain" ] || return 0
     command -v curl >/dev/null 2>&1 || return 0
-    if ! curl -sI --max-time 6 "https://${domain}/" 2>/dev/null | grep -qi '^cf-ray:'; then
-        return 0
-    fi
-    info "检测到 ${domain} 走 Cloudflare，自动配置真实客户端 IP 还原"
-    "${HUB_BIN_DIR}/3hub" cf-realip --refresh >/dev/null 2>&1 \
-        || warn "真实 IP 还原配置失败（可稍后手动跑 3hub cf-realip --refresh）"
+    local d domains cand
+    # 候选域名 = APP_URL 的域名 + nginx conf.d 所有 server_name（挨个试，任意一个走 CF 就配）
+    d=$(grep -E '^APP_URL=' "$ENV_FILE" 2>/dev/null | head -1 | cut -d= -f2- \
+        | sed -E 's|^[a-z]+://||; s|/.*$||; s|:.*$||')
+    domains="$d $(grep -rhE '^[[:space:]]*server_name' /etc/nginx/conf.d/*.conf 2>/dev/null \
+        | sed -E 's/^[[:space:]]*server_name[[:space:]]+//; s/;.*//')"
+    for cand in $(printf '%s' "$domains" | tr ' ' '\n' | sort -u); do
+        case "$cand" in ""|_|localhost) continue ;; esac
+        printf '%s' "$cand" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' && continue
+        if curl -sI --max-time 6 "https://${cand}/" 2>/dev/null | grep -qi '^cf-ray:'; then
+            info "检测到 ${cand} 走 Cloudflare，自动配置真实客户端 IP 还原（对所有域名生效）"
+            "${HUB_BIN_DIR}/3hub" cf-realip --refresh >/dev/null 2>&1 \
+                || warn "真实 IP 还原配置失败（可稍后手动跑 3hub cf-realip --refresh）"
+            return 0
+        fi
+    done
+    return 0
 }
 
 # 备份目录（幂等）：调度器每天 03:30 以网站运行用户跑 backup:run，

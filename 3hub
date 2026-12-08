@@ -2093,37 +2093,35 @@ cmd_fix_nginx() {
 # 每次 update 收敛时跑一次：换域名、CF 换网段都能自动跟上。
 # 本机 / 纯 IP / localhost 直接返回（没有"真实 IP 被覆盖"的问题）。
 ensure_cloudflare_realip() {
-    local domain hdr conf cand
-    domain=$(grep -E '^APP_URL=' "$ENV_FILE" 2>/dev/null | head -1 | cut -d= -f2- \
-        | sed -E 's|^[a-z]+://||; s|/.*$||; s|:.*$||')
-    # 纯 IP / localhost 判定走正则（shell case 的 *[0-9].[0-9]... 只匹配每段 1 位，
-    # 186.244.215.112 这种 3 位段会漏判）
-    if [ -z "$domain" ] || [ "$domain" = "localhost" ] \
-        || printf '%s' "$domain" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then
-        # APP_URL 是 IP / 没域名：从 nginx conf.d 所有配置的 server_name 里找域名
-        # （用户常用 IP 装、域名后配，这时 APP_URL 一直是 IP；
-        #   域名也可能在 3xui-hub-domains.conf 这类副配置里，不能只看主配置）
-        domain=""
-        for conf in /etc/nginx/conf.d/*.conf; do
-            [ -f "$conf" ] || continue
-            for cand in $(grep -E '^[[:space:]]*server_name' "$conf" | sed -E 's/^[[:space:]]*server_name[[:space:]]+//; s/;.*//' | tr ' ' '\n'); do
-                case "$cand" in ""|_|localhost) continue ;; esac
-                printf '%s' "$cand" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' && continue
-                domain="$cand"
-                break 2
-            done
-        done
-    fi
-    [ -n "$domain" ] || return 0
+    local d domains conf cand
     command -v curl >/dev/null 2>&1 || return 0
-    hdr=$(curl -sI --max-time 6 "https://${domain}/" 2>/dev/null | head -15) || return 0
-    case "$hdr" in
-        *[Cc][Ff]-[Rr][Aa][Yy]:*) ;;
-        *) return 0 ;;
-    esac
-    if cmd_cf_realip --refresh >/dev/null 2>&1; then
-        echo -e "${CYAN}检测到 ${domain} 走 Cloudflare，已自动配置真实客户端 IP 还原${NC}"
-    fi
+
+    # 候选域名 = APP_URL 的域名 + nginx conf.d 所有 server_name
+    # （用户常 IP 装、域名后配；一台面板挂多个域名很常见，挨个试）
+    d=$(grep -E '^APP_URL=' "$ENV_FILE" 2>/dev/null | head -1 | cut -d= -f2- \
+        | sed -E 's|^[a-z]+://||; s|/.*$||; s|:.*$||')
+    domains="$d"
+    for conf in /etc/nginx/conf.d/*.conf; do
+        [ -f "$conf" ] || continue
+        domains="$domains $(grep -E '^[[:space:]]*server_name' "$conf" \
+            | sed -E 's/^[[:space:]]*server_name[[:space:]]+//; s/;.*//')"
+    done
+
+    for cand in $(printf '%s' "$domains" | tr ' ' '\n' | sort -u); do
+        case "$cand" in ""|_|localhost) continue ;; esac
+        # 纯 IP 判定走正则：shell case 的 *[0-9].[0-9]... 只匹配每段 1 位，
+        # 186.244.215.112 这种 3 位段会漏判
+        printf '%s' "$cand" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' && continue
+        # 任意一个域名走 CF 就配 —— real_ip 是 nginx 全局配置，对所有 server 生效；
+        # 不走 CF 的域名没有 CF-Connecting-IP 头，行为完全不变
+        if curl -sI --max-time 6 "https://${cand}/" 2>/dev/null | grep -qi '^cf-ray:'; then
+            if cmd_cf_realip --refresh >/dev/null 2>&1; then
+                echo -e "${CYAN}检测到 ${cand} 走 Cloudflare，已自动配置真实客户端 IP 还原（对所有域名生效）${NC}"
+            fi
+            return 0
+        fi
+    done
+    return 0
 }
 
 # cf-realip —— 维护 Cloudflare 真实 IP 还原。
