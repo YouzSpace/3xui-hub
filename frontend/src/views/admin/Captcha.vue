@@ -31,13 +31,16 @@ const PROVIDERS = [
 
 // PBKDF2 的 cost（迭代次数）。用户端每找一个 counter 都要算 cost 次哈希，
 // 服务端只验一次。数值越大越抗刷，用户也等得越久。
-// 括号里的秒数是量级估计（4 核桌面浏览器），手机大概慢一倍。
+//
+// 括号里的秒数按 16 bit 前缀（65,536 次期望尝试）重算：2026-12 修复了
+// 之前 keyPrefix 恒定 8 bit（256 次）的缺陷，实际耗时约为旧标签的 10~15 倍。
+// 基准：4 核桌面浏览器；手机约慢 1.5~2 倍。
 const DIFFICULTY = [
-  { value: '1000', label: '轻量（约 0.5 秒）' },
-  { value: '3000', label: '较轻（约 1 秒）' },
-  { value: '5000', label: '标准（推荐，约 2 秒）' },
-  { value: '10000', label: '严格（约 4 秒）' },
-  { value: '50000', label: '很严格（约 20 秒）' },
+  { value: '1000', label: '轻量（约 3 秒，推荐）' },
+  { value: '3000', label: '较轻（约 8 秒）' },
+  { value: '5000', label: '标准（约 15 秒）' },
+  { value: '10000', label: '严格（约 30 秒）' },
+  { value: '50000', label: '很严格（约 2.5 分钟，不推荐）' },
 ]
 
 const form = ref({
@@ -107,7 +110,7 @@ async function save() {
       // 没动过就传空串，后端会保留原值
       turnstile_secret: secretTouched.value.turnstile_secret ? form.value.turnstile_secret.trim() : '',
       altcha_hmac_key: secretTouched.value.altcha_hmac_key ? form.value.altcha_hmac_key.trim() : '',
-      altcha_cost: form.value.altcha_cost || '5000',
+      altcha_cost: form.value.altcha_cost || '1000',
       altcha_ttl_minutes: form.value.altcha_ttl_minutes || '10',
       cap_endpoint: form.value.cap_endpoint.trim(),
       cap_site_key: form.value.cap_site_key.trim(),
@@ -228,7 +231,8 @@ onMounted(load)
               wrapper-class="cap-select"
             />
             <p class="cap-hint">
-              PBKDF2 迭代次数（cost）。越大越抗刷、用户也等得越久；太小基本等于没防脚本。官方推荐 5000。
+              每次尝试的迭代次数（cost）。难度主要由 16 bit 前缀承担（65,536 次尝试），
+              这里只影响单次开销——1000 已够用，调高只会让用户等更久。
             </p>
           </div>
           <div class="cap-field">
