@@ -327,6 +327,11 @@ func (h *Handler) handleRegister(c *gin.Context) {
 		return
 	}
 
+	// 注册是匿名请求（没有 session），把新建的用户对象塞进 context：
+	// OperationLogMiddleware 的 actor 提取会按反射取 ID/Email 写进 operation_logs，
+	// 否则「用户注册」这条审计只有 IP 和时间，管理员看不出注册的是谁。
+	c.Set("api.user", user)
+
 	success(c, jo(
 		"access_token", accessToken,
 		"token", user.Token,
