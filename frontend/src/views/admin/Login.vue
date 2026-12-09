@@ -46,6 +46,9 @@ onMounted(async () => {
       turnstileSiteKey.value = cfg.turnstile_site_key || ''
       capEndpoint.value = cfg.cap_endpoint || ''
       capSiteKey.value = cfg.cap_site_key || ''
+      // 站点开了谷歌 2FA：首屏直接展示验证码框，一次填完一次提交。
+      // 不再「先提交一次被拒→框才出现→再提交」的两步走（那会校验两次，很麻烦）。
+      if (cfg.otp_required) needOtp.value = true
     }
   } catch (e) {
     // 读不到就当没开，不影响登录
