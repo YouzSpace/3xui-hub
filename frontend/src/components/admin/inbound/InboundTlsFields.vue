@@ -4,7 +4,7 @@
  * 节点证书签发、证书库引用与内联 PEM、高级 TLS 折叠区。
  *
  * 口径：HY2 只认证书库 id（不读 PEM），普通 TLS 入站两者都认（选了库条目就按引用走）。
- * TLS 参数对齐 3x-ui TlsStreamSettingsSchema：表单协商自动填充（默认 1.2/1.3/[h2,http/1.1]），
+ * TLS 参数对齐 3x-ui TlsStreamSettingsSchema：表单协商自动填充（默认 1.2/1.3/[h2]），
  * 保存时表单里有什么就落什么 —— 新建与编辑都是完整形态，所见即所得。
  */
 import { ref } from 'vue'
@@ -12,6 +12,7 @@ import Button from '@/components/ui/Button.vue'
 import Icon from '@/components/ui/Icon.vue'
 import Input from '@/components/ui/Input.vue'
 import Select from '@/components/ui/Select.vue'
+import MultiSelect from '@/components/ui/MultiSelect.vue'
 import { useInboundCtx, writable } from './formContext'
 
 const {
@@ -52,12 +53,12 @@ const tlsVersionOptions = [
   { label: 'TLS 1.3', value: '1.3' },
 ]
 
-// ALPN 选项（默认 h2）：http/1.1 已是淘汰协议（HTTP/2 于 2015 年标准化，主流客户端
-// 全部优先 h2），不提供选择；h3 只在直连 QUIC 场景有意义，保留给高级用户。
-// 用复选框组（与嗅探协议 destOverride 同款交互）—— 自定义 Select 不支持多选。
+// ALPN（应用层协议协商，可多选）：h2 = HTTP/2（默认，勾这个就够）；
+// http/1.1 仅兼容旧设备；h3 仅直连 QUIC。用复选框组（自定义 Select 不支持多选）。
 const tlsAlpnOptions = [
-  { label: 'h2（HTTP/2，主流默认）', value: 'h2' },
-  { label: 'h3（HTTP/3，直连 QUIC）', value: 'h3' },
+  { label: 'h2（HTTP/2，默认）', value: 'h2' },
+  { label: 'http/1.1（仅兼容旧设备）', value: 'http/1.1' },
+  { label: 'h3（仅 QUIC）', value: 'h3' },
 ]
 
 // 高级 TLS 折叠区（默认收起：普通场景零干扰，与 REALITY 表单的 .an-adv 同款交互）。
@@ -105,13 +106,8 @@ const tlsFingerprintOptions = [
       </label>
     </div>
     <label class="an-field">
-      <span>ALPN（客户端按选中的协议协商；默认 h2 + http/1.1）</span>
-      <div class="an-sniff-opts">
-        <label v-for="d in tlsAlpnOptions" :key="d.value">
-          <input type="checkbox" :value="d.value" v-model="form.tls_alpn" />
-          {{ d.label }}
-        </label>
-      </div>
+      <span>ALPN 协议（默认 h2 即可，h2 即 HTTP/2）</span>
+      <MultiSelect v-model="form.tls_alpn" :options="tlsAlpnOptions" placeholder="默认 h2（HTTP/2）" />
     </label>
     <div class="an-grid">
       <label class="ch-check-row">
@@ -123,9 +119,6 @@ const tlsFingerprintOptions = [
         <span>允许会话恢复（enableSessionResumption）</span>
       </label>
     </div>
-    <p class="an-hint">
-      版本与 ALPN 已按主流默认填好，一般不用改；改动前确认客户端都支持。
-    </p>
 
     <div class="an-adv">
       <button type="button" class="an-adv-toggle" @click="advOpenModel = !advOpenModel">

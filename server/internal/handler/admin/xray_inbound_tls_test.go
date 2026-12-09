@@ -1,7 +1,7 @@
 package admin
 
 // B1 批（TLS 入站参数对齐 3x-ui）的落库单测：
-//   - 新建：表单协商自动填充 → 落库带默认值（min 1.2 / max 1.3 / alpn [h2,http/1.1] / 开关 false）
+//   - 新建：表单协商自动填充 → 落库带默认值（min 1.2 / max 1.3 / alpn [h2] / 开关 false）
 //   - 编辑：请求没带 = 沿用落库旧值；带了 = 按请求（含显式清空 alpn → []）
 //   - 高级可选：留空不落键（cipherSuites / echServerKeys / echConfigList / curvePreferences / settings 段）
 //   - pinnedSha256Field：合法 64 位 hex 保留、非法过滤、全非法 → 不落键

@@ -245,7 +245,7 @@ func (d *NodeDomain) buildInboundInput(c *gin.Context, node *NodeRecord, input m
 		}
 		// TLS 版本与 ALPN（对齐 3x-ui TlsStreamSettingsSchema）：表单协商自动填充，
 		// 保存时表单里有什么就落什么。请求没带时沿用落库旧值，都没有 → 表单默认
-		// （min 1.2 / max 1.3 / alpn [h2, http/1.1]，与 3x-ui 入站默认一致）。
+		// （min 1.2 / max 1.3 / alpn [h2]；h2 即 HTTP/2，不再默认 http/1.1）。
 		var prevTLS any
 		if existing != nil {
 			if prev, err := parseOrderedJS(existing.StreamSettings); err == nil {
