@@ -128,6 +128,9 @@ func renderServerPair(b *strings.Builder, domain, webRoot, fullchain, key string
     }
 
     location ~ ^/(api|admin-api) {
+        # 并发连接数上限（与下面 location / 同值；正则 location 优先级更高，
+        # 不写这条的话 /api、/admin-api 请求会绕过限制）。
+        limit_conn hub_conn 40;
         proxy_pass %s;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -138,6 +141,10 @@ func renderServerPair(b *strings.Builder, domain, webRoot, fullchain, key string
     # 其余全部交给 Go：SPA 路由、/api、/admin-api、节点脚本与资产。
     # 缓存头也由 Go 输出（assets 长缓存、index.html no-cache），这里不再声明。
     location / {
+        # 并发连接数上限（Issue #187：nginx 层零新增可调参数，值写死）。
+        # 只限并发连接、不限每分钟请求数 —— 后者由应用层 rate_ip_per_minute 管。
+        # zone 定义在 zz-global-ratelimit.conf（3hub / install.sh 受管）。
+        limit_conn hub_conn 40;
         proxy_pass %s;
         proxy_http_version 1.1;
         proxy_set_header Connection "";

@@ -1067,9 +1067,18 @@ real_ip_recursive on;'
 # controlhub: 面板登录限流（本文件由安装脚本/3hub 受管）
 limit_req_zone \$binary_remote_addr zone=${GUARD_ZONE}:10m rate=20r/m;
 limit_req_status 429;
-
-# 用 map 把「是否需要限流」落到变量，再在主 conf 的两个精确 location 里使用
 GUARD
+
+    # 并发连接数 zone（Issue #187：nginx 层零新增可调参数，值写死）。
+    # 独立文件，缺了便于按需补回（见 3hub 的 nginx_guard_selfcheck）。
+    # 只限并发连接、不限每分钟请求数——后者由应用层 rate_ip_per_minute 管。
+    local CONN_ZONE="hub_conn"
+    [ -n "$INSTANCE" ] && CONN_ZONE="hub_conn_${INSTANCE}"
+    cat > "${NGINX_CONF_DIR}zz-global-ratelimit${INSTANCE:+-${INSTANCE}}.conf" <<CONN
+# controlhub: 并发连接数 zone（安装脚本/3hub 受管）
+limit_conn_zone \$binary_remote_addr zone=${CONN_ZONE}:10m;
+limit_conn_status 429;
+CONN
     # 两个精确 location 由本脚本的 nginx 模板直接写入（上面两个分支都含），
     # 老机器由 `3hub fix-nginx` / `3hub update` 按同一模板收敛。
 
@@ -1163,6 +1172,8 @@ ${LISTEN6_443}
 
     # 其余全部交给 Go：SPA 路由、/api、/admin-api、节点脚本与资产
     location / {
+        # 并发连接数上限（Issue #187：nginx 层零新增可调参数，值写死）。
+        limit_conn ${CONN_ZONE} 40;
         proxy_pass http://${UPSTREAM_NAME};
         proxy_http_version 1.1;
         proxy_set_header Connection "";
@@ -1250,6 +1261,8 @@ ${LISTEN6_80}
 
     # 其余全部交给 Go：SPA 路由、/api、/admin-api、节点脚本与资产
     location / {
+        # 并发连接数上限（Issue #187：nginx 层零新增可调参数，值写死）。
+        limit_conn ${CONN_ZONE} 40;
         proxy_pass http://${UPSTREAM_NAME};
         proxy_http_version 1.1;
         proxy_set_header Connection "";

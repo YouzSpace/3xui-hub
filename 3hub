@@ -167,22 +167,22 @@ CLOUDFLARE_IPS='173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22
 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32
 2a06:98c0::/29 2c0f:f248::/32'
 
-# _ensure_aux_nginx_files —— 生成两个「与主 conf 解耦」的附属配置（幂等）。
+# _ensure_aux_nginx_files —— 生成三个与主 conf 解耦的附属配置（幂等，内容相同不重写）。
 #
-#   zz-cloudflare-realip.conf   CF 真实 IP 还原（set_real_ip_from 是 http 级指令，
-#                               放 conf.d 让整机所有站点含节点 /node-ws 一起受益）
-#   zz-panel-login-guard.conf   登录限流 zone 定义
+#   zz-cloudflare-realip.conf   CF 真实 IP 还原（http 级指令，放 conf.d 让整机受益）
+#   zz-panel-login-guard.conf   登录限流 zone
+#   zz-global-ratelimit.conf    并发连接数 zone
 #
-# ⚠️ 主 conf 的 limit_req 引用 panel_login zone，所以本函数必须在 nginx -t 之前调用。
-# 内容相同则不重写（避免每次 update 刷 mtime）。
+# ⚠️ 主 conf 引用这些 zone，必须在 nginx -t 之前调用。
 _ensure_aux_nginx_files() {
-    local dir realip guard ip
+    local dir realip guard global ip
     dir="$(nginx_confd_dir)"
     realip="$dir/zz-cloudflare-realip.conf"
     guard="$dir/zz-panel-login-guard.conf"
+    global="$dir/zz-global-ratelimit.conf"
     mkdir -p "$dir" 2>/dev/null || return 1
 
-    local t1="$realip.new" t2="$guard.new"
+    local t1="$realip.new" t2="$guard.new" t3="$global.new"
     {
         echo '# controlhub: 还原 Cloudflare 后的真实客户端 IP（段来源 https://www.cloudflare.com/ips/）'
         echo '# 本文件由 3hub 受管；刷新网段: 3hub cf-realip --refresh'
@@ -191,17 +191,27 @@ _ensure_aux_nginx_files() {
         echo 'real_ip_recursive on;'
     } > "$t1" || return 1
 
-    # zone 定义。与 install.sh 里的 heredoc 必须保持一致。
+    # 与 install.sh 的 heredoc 保持一致。
     cat > "$t2" <<'GUARD'
-# controlhub: 面板登录限流 zone（本文件由 3hub 受管，请勿手工编辑）
-# 只作用主 conf 里两个精确 location: /admin-api/login 与 /admin-api/google2fa/enable。
-# 绝不用前缀匹配 —— /api/node-api/*、/api/sub/*、/api/clients/* 是节点/App 请求，限了会掉线。
-# 边缘第一层；后端 api 包另有 login_guard（5 次失败锁 15 分钟），两层叠加。
+# controlhub: 面板登录限流 zone（3hub 受管）
+# 只作用 /admin-api/login 与 /admin-api/google2fa/enable 两个精确 location；
+# 绝不用前缀匹配（/api/node-api/*、/api/sub/* 限了会掉线）。
 limit_req_zone $binary_remote_addr zone=panel_login:10m rate=20r/m;
 limit_req_status 429;
 GUARD
 
-    for pair in "$realip:Cloudflare真实IP" "$guard:登录限流zone"; do
+    # nginx 只做「并发连接数」，不做「每分钟请求数」——后者归应用层 rate_ip_per_minute
+    # 一个参数管（Issue #187 §4.1：nginx 层零新增可调参数）。
+    # 40 并发：浏览器单域名并发 6~8，留 5 倍余量；CDN 回源走 keepalive 不受影响。
+    cat > "$t3" <<'GLOBALRL'
+# controlhub: 并发连接数 zone（3hub 受管）
+# 只限并发连接、不限每分钟请求数（后者由应用层 rate_ip_per_minute 管）。
+# 关掉：HUB_NO_CONN_LIMIT=1 3hub fix-nginx
+limit_conn_zone $binary_remote_addr zone=hub_conn:10m;
+limit_conn_status 429;
+GLOBALRL
+
+    for pair in "$realip:Cloudflare真实IP" "$guard:登录限流zone" "$global:并发连接数zone"; do
         local dst="${pair%:*}" label="${pair##*:}"
         local tmp="${dst}.new"
         if [ -f "$dst" ] && cmp -s "$tmp" "$dst"; then
@@ -214,15 +224,17 @@ GUARD
     return 0
 }
 
-# nginx_guard_selfcheck —— 自愈：主 conf 引用 panel_login 但 zone 文件被删时补回。
-# 不加这道，误删该文件会让 nginx 重启直接失败（zero size shared memory zone）。
+# nginx_guard_selfcheck —— 自愈：主 conf 引用的 zone 文件被删时补回
+# （缺了会让 nginx 重启直接失败：zero size shared memory zone）。
 nginx_guard_selfcheck() {
-    local conf guard
+    local conf guard global need=0
     conf="$(nginx_conf_path)"; guard="$(nginx_confd_dir)/zz-panel-login-guard.conf"
+    global="$(nginx_confd_dir)/zz-global-ratelimit.conf"
     [ -f "$conf" ] || return 0
-    grep -q 'zone=panel_login' "$conf" 2>/dev/null || return 0
-    [ -f "$guard" ] && return 0
-    echo -e "${YELLOW}⚠ 登录限流 zone 文件缺失（会导致 nginx 起不来），正在补回…${NC}"
+    grep -q 'zone=panel_login' "$conf" 2>/dev/null && [ ! -f "$guard" ] && need=1
+    grep -q 'hub_conn' "$conf" 2>/dev/null && [ ! -f "$global" ] && need=1
+    [ "$need" = "0" ] && return 0
+    echo -e "${YELLOW}⚠ 限流 zone 文件缺失（会导致 nginx 起不来），正在补回…${NC}"
     _ensure_aux_nginx_files && echo -e "  ${GREEN}已补回${NC}"
 }
 
@@ -371,21 +383,28 @@ render_nginx_conf() {
         proxy_read_timeout 300s;
         proxy_send_timeout 300s;
     }'
-    local ALL='    # 其余全部交给 Go：SPA 路由、/api、/admin-api、节点脚本与资产
+    # 并发连接数上限（Issue #187：nginx 层零新增可调参数，值写死）。
+    # 只限并发连接、不限每分钟请求数——后者由应用层 rate_ip_per_minute 管。
+    # 40 并发：浏览器单域名并发 6~8，留 5 倍余量；CDN 回源走 keepalive 不受影响。
+    # 关掉：HUB_NO_CONN_LIMIT=1 3hub fix-nginx
+    local CONN_LINE="        limit_conn hub_conn 40;"
+    [ "${HUB_NO_CONN_LIMIT:-0}" = "1" ] && CONN_LINE=""
+    local ALL="    # 其余全部交给 Go：SPA 路由、/api、/admin-api、节点脚本与资产
     location / {
+${CONN_LINE}
         proxy_pass http://controlhub_backend;
         proxy_http_version 1.1;
-        proxy_set_header Connection "";
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Connection \"\";
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
         # XFF 覆盖语义：整条由 nginx 重写，丢弃客户端自带值（追加语义会把伪造地址留在首位）
-        proxy_set_header X-Forwarded-For $remote_addr;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For \$remote_addr;
+        proxy_set_header X-Forwarded-Proto \$scheme;
     }
 
-    location ~* \.(env|git) {
+    location ~* \\\\.(env|git) {
         return 404;
-    }'
+    }"
 
     # 面板登录限流（边缘层）。用 `=` 精确匹配，优先级最高，只命中这两个路径，
     # 绝不波及 /api/node-api/*、/api/sub/*、/api/clients/* 等节点/App 请求。
@@ -2100,11 +2119,22 @@ cmd_fix_nginx() {
 #
 # 为什么需要：nginx 在 Host 匹配不到 server_name 时交给默认 server（没标
 #   default_server 就是第一个），面板通常是第一个 → 别人随便绑个域名就能看到登录页。
-# 做法：写一个 default_server 块 ——
+# 做法：写一个 server 块 ——
 #   - 未配过的域名（Host 不是纯 IP）→ return 444 直接断连
 #   - Host 是纯 IP（管理员用 IP 直连）→ 照常反代到面板，不破坏现有习惯
 # 证书：复用机器上已有的任意一张（没有证书就跳过，纯 IP 装的机器本来也没 443）。
 # 幂等：内容一致就跳过；用户自己改过这个文件也会被覆盖（文件属 3hub 受管）。
+#
+# ⚠️ 80 端口**不能**标 default_server：本机可能还有 zz-acme.conf（ACME 统一验证
+#    入口，同样是 80 的 default_server，负责给没专属 80 块的域名出挑战文件）。
+#    两个块都标 default_server 会直接 nginx -t 失败：
+#      a duplicate default server for 0.0.0.0:80
+#    线上实测踩过（2026-12-10）：zz-acme.conf 建于 12-02，本函数 12-08 加入后
+#    与之冲突，此后 nginx 从未成功 reload，一直跑 12-05 的旧配置。
+#    80 的 default 交给 zz-acme.conf：它对非白名单域名同样 return 444，语义一致；
+#    纯 IP 直连的 80 请求在那里会 444（原来这里想 301 到 https），影响可忽略 ——
+#    管理员用 IP 直连走的是 443（浏览器默认先试 https，或直接输 https://ip）。
+#    443 的 default_server 保留（zz-default-ssl.conf 只做说明、不 listen，无冲突）。
 ensure_default_server_guard() {
     local confd cert key conf port tmp
     confd="$(nginx_confd_dir)"
@@ -2119,8 +2149,10 @@ ensure_default_server_guard() {
     tmp=$(mktemp)
     cat > "$tmp" << EOF
 # 由 3hub 维护：兜底 server（未配过的域名断开；纯 IP 直连照常放行）
+# ⚠️ 80 块不标 default_server —— 80 的 default 归 zz-acme.conf（ACME 验证入口），
+#    两个 default_server 会 nginx -t 失败（duplicate default server for 0.0.0.0:80）。
 server {
-    listen 80 default_server;
+    listen 80;
     server_name _;
     location / {
         if (\$host !~* "^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\$") { return 444; }
