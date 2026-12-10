@@ -52,8 +52,8 @@ describe('SecurityHub.vue', () => {
     await flushPromises()
 
     expect(wrapper.find('.email-tab--active').text()).toBe('限流规则')
-    // 3 组限流卡片（Issue #187：42 → 4，卡片从 9 组收敛到 3 组）
-    expect(wrapper.findAll('[data-group]')).toHaveLength(3)
+    // 4 组限流卡片（Issue #187：42 → 8 键，卡片从 9 组收敛到 4 组）
+    expect(wrapper.findAll('[data-group]')).toHaveLength(4)
     expect(router.currentRoute.value.query.tab).toBe('rate')
     wrapper.unmount()
   })

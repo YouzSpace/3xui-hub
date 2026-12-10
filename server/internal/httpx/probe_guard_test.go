@@ -49,12 +49,13 @@ func TestProbeGuardBansAfterEightProbes(t *testing.T) {
 	f.guard.Observe(ctx, ip)
 	if banned, retry := f.guard.Blocked(ip); !banned {
 		t.Fatalf("第 %d 次 404 应触发封禁", probePerMinute+1)
-	} else if retry <= 0 || retry > time.Minute {
-		t.Fatalf("封禁剩余时间应在 (0, 1m] 内，得到 %v", retry)
+	} else if retry <= 0 || retry > probeBanBase {
+		t.Fatalf("封禁剩余时间应在 (0, %v] 内，得到 %v", probeBanBase, retry)
 	}
 }
 
-// TestProbeGuardUnbansNextMinute 验证：跨分钟后自动解封（固定窗口）。
+// TestProbeGuardUnbansNextMinute 验证：跨过 1 分钟**计数窗口**后仍封着
+// （封禁时长是 probeBanBase，不是窗口剩余时间），到 probeBanBase 才解封。
 func TestProbeGuardUnbansNextMinute(t *testing.T) {
 	f := newProbeFixture(t, 3)
 	ctx := context.Background()
@@ -68,8 +69,124 @@ func TestProbeGuardUnbansNextMinute(t *testing.T) {
 	}
 
 	f.now = f.now.Add(time.Minute + time.Second)
+	if banned, _ := f.guard.Blocked(ip); !banned {
+		t.Fatal("跨过计数窗口后仍应封禁（封禁时长独立于窗口）")
+	}
+
+	f.now = f.now.Add(probeBanBase)
 	if banned, _ := f.guard.Blocked(ip); banned {
-		t.Fatal("跨过窗口后应自动解封")
+		t.Fatal("超过 probeBanBase 后应解封")
+	}
+}
+
+// TestProbeGuardUnbansAfterBanDuration 验证：封禁是**固定时长**（10 分钟起），
+// 不是「封到当前分钟结束」。
+//
+// 用户口径（2026-12-10）：「404 必须封一段时间」。旧实现只封到窗口结束（≤60 秒），
+// 攻击者等一分钟就能继续，那只是限速不是封禁。
+func TestProbeGuardUnbansAfterBanDuration(t *testing.T) {
+	f := newProbeFixture(t, 3)
+	ctx := context.Background()
+	ip := "203.0.113.11"
+
+	for i := 0; i < 4; i++ {
+		f.guard.Observe(ctx, ip)
+	}
+	banned, retry := f.guard.Blocked(ip)
+	if !banned {
+		t.Fatal("应已封禁")
+	}
+	// 首次封禁时长应为 probeBanBase（10 分钟），不是窗口剩余（≤1 分钟）。
+	if retry < probeBanBase-time.Second {
+		t.Fatalf("首次封禁应约 %v，实际只剩 %v（说明还在按窗口封）", probeBanBase, retry)
+	}
+
+	// 封禁期内：跨过 1 分钟窗口仍然封着。
+	f.now = f.now.Add(time.Minute + time.Second)
+	if banned, _ := f.guard.Blocked(ip); !banned {
+		t.Fatal("跨过 1 分钟窗口后仍应封禁（固定时长，不是窗口时长）")
+	}
+
+	// 超过 10 分钟后解封。
+	f.now = f.now.Add(probeBanBase)
+	if banned, _ := f.guard.Blocked(ip); banned {
+		t.Fatal("超过封禁时长后应解封")
+	}
+}
+
+// TestProbeGuardEscalatesOnRepeat 验证：重犯时长翻倍（10min → 20min → 40min），封顶 24h。
+func TestProbeGuardEscalatesOnRepeat(t *testing.T) {
+	f := newProbeFixture(t, 1)
+	ctx := context.Background()
+	ip := "203.0.113.12"
+
+	// 第 1 次封禁：10 分钟。
+	f.guard.Observe(ctx, ip)
+	f.guard.Observe(ctx, ip)
+	_, retry1 := f.guard.Blocked(ip)
+	if retry1 < probeBanBase-time.Second {
+		t.Fatalf("第 1 次封禁应约 %v，实际 %v", probeBanBase, retry1)
+	}
+
+	// 解封后再犯：应翻倍到 20 分钟（需要先让计数窗口过期，否则 count 早已超限）。
+	f.now = f.now.Add(probeBanBase + time.Second)
+	if banned, _ := f.guard.Blocked(ip); banned {
+		t.Fatal("前置条件：应已解封")
+	}
+	// 跨过计数窗口，重新攒 404。
+	f.now = f.now.Add(probeWindow + time.Second)
+	f.guard.Observe(ctx, ip)
+	f.guard.Observe(ctx, ip)
+	_, retry2 := f.guard.Blocked(ip)
+	if retry2 < 2*probeBanBase-time.Second {
+		t.Fatalf("第 2 次封禁应约 %v（翻倍），实际 %v", 2*probeBanBase, retry2)
+	}
+}
+
+// TestProbeGuardBanCappedAtMax 验证：持续重犯不会无限翻倍，封顶 probeBanMax。
+func TestProbeGuardBanCappedAtMax(t *testing.T) {
+	f := newProbeFixture(t, 1)
+	ctx := context.Background()
+	ip := "203.0.113.13"
+
+	var last time.Duration
+	for round := 0; round < 20; round++ {
+		// 跨过计数窗口后重新攒 404（每次只打 2 次，超过 limit=1）。
+		f.now = f.now.Add(probeWindow + time.Second)
+		f.guard.Observe(ctx, ip)
+		f.guard.Observe(ctx, ip)
+		_, last = f.guard.Blocked(ip)
+		// 立即解封以便下一轮（把时钟推到封禁之后）。
+		f.now = f.now.Add(last + time.Second)
+	}
+	if last > probeBanMax {
+		t.Fatalf("封禁时长不该超过封顶 %v，实际 %v", probeBanMax, last)
+	}
+}
+
+// TestProbeGuardStrikesForgotten 验证：24 小时不再犯则清零累进，下次从 base 开始。
+func TestProbeGuardStrikesForgotten(t *testing.T) {
+	f := newProbeFixture(t, 1)
+	ctx := context.Background()
+	ip := "203.0.113.14"
+
+	// 先攒到第 3 级。
+	for round := 0; round < 3; round++ {
+		f.now = f.now.Add(probeWindow + time.Second)
+		f.guard.Observe(ctx, ip)
+		f.guard.Observe(ctx, ip)
+		_, d := f.guard.Blocked(ip)
+		f.now = f.now.Add(d + time.Second)
+	}
+
+	// 过了 probeBanForget 不再犯：累进清零。
+	f.now = f.now.Add(probeBanForget + time.Minute)
+	f.now = f.now.Add(probeWindow + time.Second)
+	f.guard.Observe(ctx, ip)
+	f.guard.Observe(ctx, ip)
+	_, retry := f.guard.Blocked(ip)
+	if retry < probeBanBase-time.Second || retry > probeBanBase+time.Second {
+		t.Fatalf("24h 不再犯后应回到 base=%v，实际 %v", probeBanBase, retry)
 	}
 }
 

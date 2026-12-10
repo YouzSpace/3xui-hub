@@ -30,18 +30,20 @@ func TestGlobalRateLimiterWindowCounts(t *testing.T) {
 	if ok {
 		t.Fatal("第 4 次应被拒（窗口上限 3）")
 	}
-	if retry <= 0 || retry > globalRateWindow {
-		t.Fatalf("Retry-After 应在窗口范围内，得到 %v", retry)
+	// 超速会触发累进封禁（第 1 次封 banFirstMinutes），所以 Retry-After 是封禁时长，
+	// 不再局限于窗口长度。
+	if retry <= 0 || retry > time.Duration(l.banFirstMinutes)*time.Minute {
+		t.Fatalf("Retry-After 应在封禁时长内，得到 %v", retry)
 	}
 	// 换个 IP 不受影响
 	if ok, _ := l.Allow(context.Background(), "2.2.2.2"); !ok {
 		t.Fatal("另一个 IP 不该受影响")
 	}
-	// 窗口过期后重新放行，并开新窗口
-	now = now.Add(globalRateWindow + time.Second)
+	// 封禁到期后重新放行（封禁期内即使窗口过期也拒 —— 见 TestGlobalRateBanProgression）
+	now = now.Add(time.Duration(l.banFirstMinutes)*time.Minute + time.Second)
 	for i := 0; i < 3; i++ {
 		if ok, _ := l.Allow(context.Background(), "1.1.1.1"); !ok {
-			t.Fatalf("窗口过期后第 %d 次应放行", i+1)
+			t.Fatalf("封禁到期后第 %d 次应放行", i+1)
 		}
 	}
 	if ok, _ := l.Allow(context.Background(), "1.1.1.1"); ok {
@@ -207,9 +209,14 @@ func TestGlobalRateLimitResponseShape(t *testing.T) {
 	if body := w.Body.String(); !containsAll(body, `"code":429`, `"msg"`, `"data":null`) {
 		t.Fatalf("429 响应体格式不对: %s", body)
 	}
+	// 超速会触发封禁，Retry-After 是封禁时长（默认 5 分钟 = 300 秒），不再是窗口剩余。
 	seconds, err := strconv.Atoi(w.Header().Get("Retry-After"))
-	if err != nil || seconds < 1 || seconds > 60 {
-		t.Fatalf("Retry-After 应为 1~60 的秒数，得到 %q", w.Header().Get("Retry-After"))
+	if err != nil || seconds < 1 || seconds > 24*3600 {
+		t.Fatalf("Retry-After 应为正数秒（封禁时长），得到 %q", w.Header().Get("Retry-After"))
+	}
+	// 提示文案要告诉用户「多久后能再来」，而不是干巴巴一句「请求过于频繁」。
+	if msg := w.Body.String(); !containsAll(msg, "分钟") && !containsAll(msg, "小时") && !containsAll(msg, "秒") {
+		t.Fatalf("429 提示应带可读时长，得到 %s", msg)
 	}
 }
 

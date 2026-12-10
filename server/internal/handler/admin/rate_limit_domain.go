@@ -28,14 +28,19 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// rateLimitKeys 是对外暴露的 5 个键（Issue #187：42 → 5，顺序即 GET 输出顺序）。
+// rateLimitKeys 是对外暴露的 8 个键（Issue #187：42 → 8，顺序即 GET 输出顺序）。
 //
 // 全部按**分钟 / 次**计数，没有任何「每秒」量纲（用户口径 2026-12-10）。
 var rateLimitKeys = []string{
 	// 全站防护：每 IP 每分钟总请求数（唯一的全局数值，覆盖一切未列明的路径）
 	"rate_ip_per_minute",
-	// 扫描防护：每 IP 每分钟允许的 404 次数，超过即封到本分钟结束
+	// 扫描防护：每 IP 每分钟允许的 404 次数，超过即封禁
 	"rate_probe_per_minute",
+	// 扫描防护：首次封禁时长（分钟）
+	"rate_probe_ban_minutes",
+	// 全站防护：超速封禁（第 1、2 次封几分钟；第 3 次起封几小时）
+	"rate_ban_minutes",
+	"rate_ban_hours",
 	// 登录防护：连续失败锁定（既有语义不动）
 	"rate_login_max_attempts",
 	"rate_login_lock_seconds",
@@ -49,10 +54,18 @@ var rateLimitKeys = []string{
 //   - rate_ip_per_minute 默认 60（每分钟总请求数；8 是地板，100 是天花板）
 //   - rate_probe_per_minute 默认 8（每分钟 404 次数上限，取地板值）
 //
+// 封禁时长（用户口径：保留宽容，防误封）：
+//   - rate_probe_ban_minutes 默认 10（404 探测首次封禁 10 分钟，重犯翻倍，封顶 24h）
+//   - rate_ban_minutes 默认 5（全局超速第 1、2 次各封 5 分钟）
+//   - rate_ban_hours 默认 24（全局超速第 3 次起封 24 小时）
+//
 // 其余 3 项与 internal/handler/api/ratelimit.go 的 defaultRate* 常量同值。
 var rateLimitDefaults = map[string]string{
 	"rate_ip_per_minute":      "60",
 	"rate_probe_per_minute":   "8",
+	"rate_probe_ban_minutes":  "10",
+	"rate_ban_minutes":        "5",
+	"rate_ban_hours":          "24",
 	"rate_login_max_attempts": "5",
 	"rate_login_lock_seconds": "300",
 	"rate_register_ip_hourly": "10",

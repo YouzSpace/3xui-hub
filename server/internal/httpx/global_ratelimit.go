@@ -60,11 +60,13 @@ const (
 	globalRateMemMaxIPs = 20000
 )
 
-// globalRateCfgKeys 是从 site_configs 读的键：新键 + 旧键兜底 + 开关。
+// globalRateCfgKeys 是从 site_configs 读的键：新键 + 旧键兜底 + 开关 + 封禁时长。
 var globalRateCfgKeys = []string{
 	"rate_ip_per_minute",
 	"rate_global_enabled",
-	"rate_global_rps", // 旧键读取兜底：新键未配置时按 rps*60 折算
+	"rate_global_rps",   // 旧键读取兜底：新键未配置时按 rps*60 折算
+	"rate_ban_minutes",  // 超速第 1、2 次的封禁分钟数
+	"rate_ban_hours",    // 超速第 3 次起的封禁小时数
 }
 
 // RateConfigSource 是读配置的接缝（cmd/server 注入一个查 site_configs 的闭包，
@@ -78,14 +80,22 @@ type GlobalRateStore interface {
 	BumpWindow(ctx context.Context, key string, window time.Duration) (count int64, windowEnd time.Time, err error)
 }
 
-// globalRateSkipPrefixes 不参与限流的路径前缀。
+// globalRateSkipPrefixes 是**不占用全局限流额度**的路径前缀。
 //
-//   - /api/node-api/：节点 agent 的注册 / 拉配置 / 心跳 / 长轮询，限了会掉线
-//   - /api/ping：健康检查（监控探活）
-//   - /node-ws：节点长连接通道
-//   - /api/sub/：订阅分发（Issue #187 验收 4：订阅层已有 60 次/小时/token +
-//     60 秒渲染缓存两层独立保护，按 token 计数不按 IP，独立成桶互不挤占）
-//   - /api/payment/notify：第三方支付方固定来源的回调，不能被当扫描器限掉
+// ⚠️ 这不是「不设防」—— 每条豁免都必须有自己的桶（见下方注释），
+// 否则就成了一条免费通道（攻击者只打这些路径即可完全绕过限流）。
+//
+//   - /api/node-api/：节点 agent 注册/拉配置/心跳/长轮询，24h 实测 20,231 次
+//     （约 14 次/分，单节点 288 次/天）。限了会掉线。**防护**：WS 鉴权 + 节点 token。
+//   - /api/ping：健康检查（监控探活），24h 168 次。**防护**：无状态、极轻。
+//   - /node-ws：节点长连接通道。**防护**：WS 鉴权。
+//   - /api/sub/：订阅分发，24h 374 次。**防护**：订阅层 60 次/小时/token + 60 秒渲染缓存
+//     （按 token 计数不按 IP，共享出口也不会互相挤）。
+//   - /api/payment/notify：支付网关回调，24h 236 次。**防护**：paymentNotifyPerMinute
+//     写死 30 次/分/IP（独立桶）+ 下游验签。
+//
+// 静态资源（/assets/、/images/、/vendor/、favicon、robots.txt）不在此表：
+// 它们由 isStaticAssetRequest 判定，同样不占额度 —— 浏览器首屏会批量拉几十个。
 var globalRateSkipPrefixes = []string{
 	"/api/node-api/",
 	"/api/ping",
@@ -220,6 +230,17 @@ type GlobalRateLimiter struct {
 	// store 是计数后端；构造时必得一个实现（未注入 store 就用进程内 MemRateStore）。
 	store GlobalRateStore
 
+	// ban 是「超速累进封禁」器（Issue #187 追加）。
+	//
+	// 规则（用户口径 2026-12-10）：第 1 次超速封 5 分钟，第 2 次仍封 5 分钟，
+	// 第 3 次起封 24 小时 —— 前两次给误封留容错（正常用户可能一时手快多点几下），
+	// 第三次就是明确恶意了。封禁时长可由后台 rate_ban_minutes / rate_ban_hours 调。
+	ban *StrikeBan
+	// banFirstMinutes 是第 1、2 次超速的封禁分钟数（后台 rate_ban_minutes，默认 5）。
+	banFirstMinutes int64
+	// banThirdHours 是第 3 次起超速的封禁小时数（后台 rate_ban_hours，默认 24）。
+	banThirdHours int64
+
 	mu   sync.Mutex // 保护下面这些可热更的字段
 	now  func() time.Time
 	logf func(string, ...any)
@@ -243,24 +264,44 @@ type GlobalRateOptions struct {
 	SharedMult int
 	// Store 计数后端；nil 用进程内 MemRateStore 兜底。
 	Store GlobalRateStore
-	Now   func() time.Time
-	Logf  func(string, ...any)
+	// BanFirstMinutes 是第 1、2 次超速的封禁分钟数；<= 0 走默认 5。
+	BanFirstMinutes int64
+	// BanThirdHours 是第 3 次起超速的封禁小时数；<= 0 走默认 24。
+	BanThirdHours int64
+	Now           func() time.Time
+	Logf          func(string, ...any)
 }
+
+// 全局超速封禁的默认值（用户口径 2026-12-10）。
+const (
+	// defaultBanFirstMinutes：第 1、2 次超速各封 5 分钟 —— 前两次给误封容错。
+	defaultBanFirstMinutes = 5
+	// defaultBanThirdHours：第 3 次起封 24 小时 —— 第三次就是明确恶意了。
+	defaultBanThirdHours = 24
+)
 
 // NewGlobalRateLimiter 构造限流器。
 func NewGlobalRateLimiter(opts GlobalRateOptions) *GlobalRateLimiter {
 	l := &GlobalRateLimiter{
-		perMinute:  opts.PerMinute,
-		enabled:    true,
-		shared:     opts.Shared,
-		sharedMult: opts.SharedMult,
-		store:      opts.Store,
-		now:        opts.Now,
-		logf:       opts.Logf,
-		lastWarn:   make(map[string]time.Time),
+		perMinute:       opts.PerMinute,
+		enabled:         true,
+		shared:          opts.Shared,
+		sharedMult:      opts.SharedMult,
+		store:           opts.Store,
+		banFirstMinutes: opts.BanFirstMinutes,
+		banThirdHours:   opts.BanThirdHours,
+		now:             opts.Now,
+		logf:            opts.Logf,
+		lastWarn:        make(map[string]time.Time),
 	}
 	if l.perMinute <= 0 {
 		l.perMinute = defaultGlobalRatePerMinute
+	}
+	if l.banFirstMinutes <= 0 {
+		l.banFirstMinutes = defaultBanFirstMinutes
+	}
+	if l.banThirdHours <= 0 {
+		l.banThirdHours = defaultBanThirdHours
 	}
 	if l.sharedMult <= 0 {
 		l.sharedMult = defaultGlobalRateSharedMult
@@ -276,6 +317,19 @@ func NewGlobalRateLimiter(opts GlobalRateOptions) *GlobalRateLimiter {
 	if l.logf == nil {
 		l.logf = func(string, ...any) {}
 	}
+	// 封禁调度：第 1、2 次 = banFirstMinutes，第 3 次起 = banThirdHours。
+	// 用闭包读字段，后台改完配置后下一次 Strike 立即按新值算。
+	l.ban = NewStrikeBan(StrikeBanOptions{
+		Schedule: func(strike int) time.Duration {
+			if strike < 3 {
+				return time.Duration(l.banFirstMinutes) * time.Minute
+			}
+			return time.Duration(l.banThirdHours) * time.Hour
+		},
+		Tag:  "全局限流超速",
+		Now:  l.now,
+		Logf: l.logf,
+	})
 	return l
 }
 
@@ -371,6 +425,14 @@ func (l *GlobalRateLimiter) RefreshFromConfig(ctx context.Context) {
 	if raw, ok := values["rate_global_enabled"]; ok && raw != "" {
 		l.enabled = raw != "0"
 	}
+	// 封禁时长（用户口径：保留宽容，防误封）。
+	// 用户配置值原样生效，不做区间钳制 —— 8~100 只约束代码默认值。
+	if v, ok := cfgFloat(values["rate_ban_minutes"]); ok && v > 0 {
+		l.banFirstMinutes = int64(v)
+	}
+	if v, ok := cfgFloat(values["rate_ban_hours"]); ok && v > 0 {
+		l.banThirdHours = int64(v)
+	}
 	l.cfgFetched, l.cfgAt, l.cfgVersion = true, l.now(), version
 	l.mu.Unlock()
 }
@@ -388,42 +450,83 @@ func cfgFloat(raw string) (float64, bool) {
 	return v, true
 }
 
-// Allow 判断该 IP 本次请求是否放行。被拒时返回窗口剩余时间（供 Retry-After）。
+// AllowResult 是一次限流判定的结果。
+type AllowResult struct {
+	// Allowed 为 false 时表示本次应拒绝。
+	Allowed bool
+	// RetryAfter 是建议的退避时长（供 Retry-After 头）。
+	RetryAfter time.Duration
+	// Banned 为 true 表示该 IP 已进入封禁期（不是单纯超这一次窗口）。
+	Banned bool
+	// BanDuration 是本次触发的封禁时长（Banned 时有效，用于提示用户）。
+	BanDuration time.Duration
+}
+
+// Allow 判断该 IP 本次请求是否放行。
+//
+// 超速时会触发**累进封禁**（用户口径 2026-12-10）：
+// 第 1、2 次各封 5 分钟（保留宽容，防误封），第 3 次起封 24 小时。
+// 封禁期内所有请求都直接拒绝，不再逐次判窗口 —— 否则攻击者等窗口过期就能继续。
+//
 // ctx 透传给计数后端：客户端中途断开时 SQL 不会白跑。
 func (l *GlobalRateLimiter) Allow(ctx context.Context, ip string) (bool, time.Duration) {
+	res := l.Check(ctx, ip)
+	return res.Allowed, res.RetryAfter
+}
+
+// Check 是 Allow 的完整版，额外返回「是否被封禁」与「封了多久」，供上层拼提示文案。
+func (l *GlobalRateLimiter) Check(ctx context.Context, ip string) AllowResult {
 	now := l.now()
 
 	// 快照判定参数，计数不在锁内做（DB 计数绝不能串行化所有请求）。
 	l.mu.Lock()
-	enabled, perMinute, shared, mult, store := l.enabled, l.perMinute, l.shared, l.sharedMult, l.store
+	enabled, perMinute, shared, mult, store, ban := l.enabled, l.perMinute, l.shared, l.sharedMult, l.store, l.ban
 	l.mu.Unlock()
 
 	// 开关关闭 = 全部放行（不计数）。
 	if !enabled {
-		return true, 0
+		return AllowResult{Allowed: true}
 	}
+
+	// 封禁期内：直接拒，不打库。Retry-After 用剩余封禁时长。
+	if ban != nil {
+		if blocked, left := ban.Blocked(ip); blocked {
+			return AllowResult{Allowed: false, RetryAfter: left, Banned: true, BanDuration: left}
+		}
+	}
+
 	limit := perMinute
 	if shared != nil && shared(ip) && limit > 0 {
 		limit *= int64(mult)
 	}
 	if limit <= 0 {
-		return true, 0
+		return AllowResult{Allowed: true}
 	}
 
 	count, windowEnd, err := store.BumpWindow(ctx, "rate:global:"+ip, globalRateWindow)
 	if err != nil {
 		// 存储异常 → 放行 + 告警（限流组件故障不能把用户挡在门外）。
 		l.warnThrottled(ip, "store-error: "+err.Error())
-		return true, 0
+		return AllowResult{Allowed: true}
 	}
 	if count > limit {
+		// 超速：先给窗口剩余时间（本次退避），再触发累进封禁（下次开始就是封禁期）。
 		retry := windowEnd.Sub(now)
 		if retry < 0 {
 			retry = 0
 		}
-		return false, retry
+		res := AllowResult{Allowed: false, RetryAfter: retry}
+		if ban != nil {
+			if dur := ban.Strike(ip); dur > 0 {
+				res.Banned = true
+				res.BanDuration = dur
+				// 封禁时长比窗口剩余更长，提示按封禁算。
+				res.RetryAfter = dur
+			}
+		}
+		return res
 	}
-	return true, 0
+	return AllowResult{Allowed: true}
 }
 
 // InGlobalRateScope 报告 p 是否属于「参与全局限流」的路径。
@@ -474,19 +577,68 @@ func (l *GlobalRateLimiter) Handler() gin.HandlerFunc {
 		// 命中限流范围才刷新 DB 配置（60 秒缓存），节点心跳/静态资源不触发查库。
 		l.RefreshFromConfig(c.Request.Context())
 		ip := c.ClientIP()
-		allowed, retryAfter := l.Allow(c.Request.Context(), ip)
-		if allowed {
+		res := l.Check(c.Request.Context(), ip)
+		if res.Allowed {
 			c.Next()
 			return
 		}
 		l.warnThrottled(ip, path)
 		// 429 带标准 Retry-After 头（Issue #187 验收 10）：客户端能正确退避，
-		// 减少无脑重试。
-		if retryAfter > 0 {
-			c.Header("Retry-After", strconv.Itoa(int(retryAfter.Seconds())))
+		// 减少无脑重试。封禁期内用剩余封禁时长，超速瞬间用窗口剩余时间。
+		if res.RetryAfter > 0 {
+			c.Header("Retry-After", strconv.Itoa(int(res.RetryAfter.Seconds())))
+		}
+		// 提示文案（用户口径 2026-12-10：「超速需要提示给用户」）：
+		// 明确告诉用户「多久后能再来」，而不是干巴巴一句「请求过于频繁」。
+		// 被封禁时还要说明这是临时限制、不是账号问题，减少用户困惑与重复尝试。
+		msg := "请求过于频繁，请稍后再试"
+		if res.Banned {
+			msg = "操作太快了，已暂时限制访问 " + humanDuration(res.BanDuration) +
+				"（这是临时的，到时间自动恢复；请放慢操作节奏）"
+		} else if res.RetryAfter > 0 {
+			msg = "请求过于频繁，请在 " + humanDuration(res.RetryAfter) + "后重试"
 		}
 		c.AbortWithStatusJSON(http.StatusTooManyRequests,
-			gin.H{"code": 429, "msg": "请求过于频繁，请稍后再试", "data": nil})
+			gin.H{"code": 429, "msg": msg, "data": nil})
+	}
+}
+
+// humanDuration 把时长转成中文可读文案（用于给用户看的提示）。
+//
+// 整时长按整数说（5 分钟就是「5 分钟」）；不足整数的向上取整
+// （90 秒 → 「2 分钟」、30.5 秒 → 「31 秒」），避免用户觉得「说 1 分钟却等了更久」。
+func humanDuration(d time.Duration) string {
+	if d <= 0 {
+		return "片刻"
+	}
+	ceilMin := func(v time.Duration) int {
+		m := int(v / time.Minute)
+		if v%time.Minute != 0 {
+			m++
+		}
+		return m
+	}
+	switch {
+	case d >= time.Hour:
+		h := int(d / time.Hour)
+		if rem := d % time.Hour; rem > 0 && h < 24 {
+			if m := ceilMin(rem); m > 0 && m < 60 {
+				return strconv.Itoa(h) + " 小时 " + strconv.Itoa(m) + " 分钟"
+			}
+		}
+		return strconv.Itoa(h) + " 小时"
+	case d >= time.Minute:
+		m := ceilMin(d)
+		if m >= 60 {
+			return "1 小时"
+		}
+		return strconv.Itoa(m) + " 分钟"
+	default:
+		s := int(d / time.Second)
+		if d%time.Second != 0 {
+			s++
+		}
+		return strconv.Itoa(s) + " 秒"
 	}
 }
 

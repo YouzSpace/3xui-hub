@@ -36,7 +36,17 @@ const GROUPS = [
     tip: '每个 IP 每分钟最多请求这么多次（60 秒固定窗口，不管访问哪条路径）。超了就全 429；订阅、节点心跳、支付回调、静态资源不占这个额度。',
     params: [
       { key: 'rate_ip_per_minute', label: '每 IP 每分钟最多请求', unit: '次', def: '60' },
+      { key: 'rate_ban_minutes', label: '超速封禁时长（前两次）', unit: '分钟', def: '5' },
+      { key: 'rate_ban_hours', label: '超速封禁时长（第三次起）', unit: '小时', def: '24' },
+    ],
+  },
+  {
+    key: 'probe',
+    title: '扫描防护',
+    tip: '同一个 IP 每分钟猜错地址（访问不存在的页面）超过次数就封禁。重犯时长翻倍，最长 24 小时。',
+    params: [
       { key: 'rate_probe_per_minute', label: '每分钟猜错几次就封', unit: '次', def: '8' },
+      { key: 'rate_probe_ban_minutes', label: '首次封禁时长', unit: '分钟', def: '10' },
     ],
   },
   {

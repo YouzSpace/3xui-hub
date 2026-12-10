@@ -36,6 +36,10 @@ type Handler struct {
 
 	// limiter 是单 token 限流器（nil = 关闭，SUB_RATE_LIMIT_PER_HOUR=0）。
 	limiter *tokenLimiter
+	// ipLimiter 是按来源 IP 的兜底限流器（nil = 关闭，SUB_RATE_LIMIT_IP_PER_MINUTE=0）。
+	// 存在的理由：tokenLimiter 按 token 计数，攻击者用海量随机 token 时每个都是
+	// 「第一次」，等于没有限制。这一层按 IP 兜住。
+	ipLimiter *tokenLimiter
 	// cache 是生成结果缓存（nil = 关闭，SUB_CACHE_SECONDS=0）。
 	cache *renderCache
 	// now 是时钟（测试注入固定时刻；limiter/cache 通过闭包读它，替换后立即生效）。
@@ -49,14 +53,23 @@ type Handler struct {
 //
 // 限流与缓存额度走环境变量（不引外部依赖，进程内 map + mutex）：
 //
-//	SUB_RATE_LIMIT_PER_HOUR  单 token 每小时允许的请求数，默认 60，0 = 关闭
-//	SUB_CACHE_SECONDS        生成结果缓存秒数，默认 60，0 = 关闭
+//	SUB_RATE_LIMIT_PER_HOUR     单 token 每小时允许的请求数，默认 60，0 = 关闭
+//	SUB_RATE_LIMIT_IP_PER_MINUTE 单 IP 每分钟允许的请求数，默认 60，0 = 关闭
+//	                             （兜住「海量随机 token」：按 token 计数时每个新 token
+//	                              都是第一次，换 token 就能无限刷）
+//	SUB_CACHE_SECONDS           生成结果缓存秒数，默认 60，0 = 关闭
 //
 // 多实例部署时各自独立计数（没有共享存储）。
 func NewHandler(repo Repository) *Handler {
 	svc := NewService(repo)
 	h := &Handler{Service: svc, Repo: repo, now: time.Now, generator: svc.generate}
 	h.limiter = newTokenLimiter(envInt64("SUB_RATE_LIMIT_PER_HOUR", 60), clockOf(&h.now))
+	// 按 IP 的窗口是 1 分钟（与全局限流同口径），上限 60 次/分：
+	// 24h 实测正常订阅 374 次（0.26 次/分），60 是 200 倍余量；
+	// 而随机 token 扫描会立刻撞线。
+	if perMin := envInt64("SUB_RATE_LIMIT_IP_PER_MINUTE", 60); perMin > 0 {
+		h.ipLimiter = newTokenLimiterWindow(perMin, time.Minute, clockOf(&h.now))
+	}
 	h.cache = newRenderCache(envInt64("SUB_CACHE_SECONDS", 60), clockOf(&h.now))
 	return h
 }
@@ -134,7 +147,24 @@ func (h *Handler) Show(c *gin.Context) {
 	ctx := c.Request.Context()
 	token := c.Param("token")
 
-	// 限流放在最前面：不存在的 token 也计数，否则用随机 token 就能把库打满。
+	// 两层限流，先 IP 后 token（顺序有讲究）：
+	//
+	//   1. **按 IP**（ipLimiter）：拦住「海量随机 token」——按 token 计数的话，
+	//      每个新 token 都是「第一次」，攻击者换 token 就能无限刷，库和 CPU 都遭殃。
+	//      24h 实测正常订阅 374 次（0.26 次/分），按 IP 兜底阈值可以很宽松。
+	//   2. **按 token**（limiter）：拦住「同一个 token 被反复拉」。
+	//
+	// 先判 IP 更省：随机 token 攻击在第一步就被挡，不进 token 桶、不建桶。
+	ip := c.ClientIP()
+	if h.ipLimiter != nil {
+		if ok, wait := h.ipLimiter.allow(ip); !ok {
+			c.Header("Retry-After", strconv.Itoa(retryAfterSeconds(wait)))
+			h.textStatus(c, http.StatusTooManyRequests, "[429] 请求过于频繁", 429, "请求过于频繁")
+			return
+		}
+	}
+
+	// token 桶放在 IP 桶之后：不存在的 token 也计数，否则用随机 token 就能把库打满。
 	if h.limiter != nil {
 		if ok, wait := h.limiter.allow(token); !ok {
 			c.Header("Retry-After", strconv.Itoa(retryAfterSeconds(wait)))
@@ -370,8 +400,16 @@ const (
 )
 
 // newTokenLimiter 构造限流器；limit <= 0 表示关闭（返回 nil）。
+// 窗口固定 1 小时（单 token 的默认口径）。
 func newTokenLimiter(limit int64, now func() time.Time) *tokenLimiter {
-	if limit <= 0 {
+	return newTokenLimiterWindow(limit, time.Hour, now)
+}
+
+// newTokenLimiterWindow 构造指定窗口的限流器；limit <= 0 或 window <= 0 返回 nil。
+//
+// 按 IP 的兜底限流用 1 分钟窗口（与全局限流同口径），按 token 的用 1 小时。
+func newTokenLimiterWindow(limit int64, window time.Duration, now func() time.Time) *tokenLimiter {
+	if limit <= 0 || window <= 0 {
 		return nil
 	}
 	if now == nil {
@@ -379,7 +417,7 @@ func newTokenLimiter(limit int64, now func() time.Time) *tokenLimiter {
 	}
 	return &tokenLimiter{
 		limit:   limit,
-		window:  time.Hour,
+		window:  window,
 		now:     now,
 		buckets: make(map[string]*limiterBucket),
 	}
