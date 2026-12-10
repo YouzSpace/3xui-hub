@@ -207,32 +207,8 @@ func (s *notifyFailStore) OrderByNo(context.Context, string) (*Order, error) {
 	return nil, nil
 }
 
-func TestPaymentNotifyRateLimit(t *testing.T) {
-	h, _ := newNotifyFixture(t, map[string]string{"rate_payment_notify_per_minute": "1"})
-
-	first := doPOST(h.handlePaymentNotify, "/api/payment/notify", "198.51.100.30", "")
-	if first.Code != http.StatusOK {
-		t.Fatalf("回调应答必须 HTTP 200，得到 %d", first.Code)
-	}
-	second := doPOST(h.handlePaymentNotify, "/api/payment/notify", "198.51.100.30", "")
-	if second.Code != http.StatusOK {
-		t.Fatalf("限流时也必须 HTTP 200（网关语义），得到 %d", second.Code)
-	}
-	if got := strings.TrimSpace(second.Body.String()); got != "FAIL" {
-		t.Fatalf("超限应答应为纯文本 FAIL，得到 %q", got)
-	}
-
-	// 开关关闭：第 2 次也照常走业务（订单不存在 → 也是 FAIL，但计数不再增长）。
-	h2, _ := newNotifyFixture(t, map[string]string{
-		"rate_payment_notify_enabled":    "0",
-		"rate_payment_notify_per_minute": "1",
-	})
-	for i := 0; i < 3; i++ {
-		if rec := doPOST(h2.handlePaymentNotify, "/api/payment/notify", "198.51.100.31", ""); rec.Code != http.StatusOK {
-			t.Fatalf("开关关闭时不应限流，第 %d 次得到 %d", i+1, rec.Code)
-		}
-	}
-}
+// 支付回调的限流用例见 payment_notify_ratelimit_test.go（Issue #187 后阈值写死，
+// 不再从 site_configs 读，相关断言集中在那份文件里）。
 
 // ---- 支付操作（按用户 id 计）----
 

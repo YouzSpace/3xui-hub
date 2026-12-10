@@ -289,22 +289,24 @@ func (h *PaymentHandlers) handlePaymentCreateReset(c *gin.Context) {
 // handlePaymentNotify 对齐 PaymentController::notify：
 // 应答是**纯文本**（payindex: OK/FAIL，epay: success/fail），不是 JSON —— 网关只认这几个字母。
 //
-// 限流（安全改造 2026-12，契约 1.1/1.2）：按来源 IP 每分 rate_payment_notify_per_minute。
+// 限流（Issue #187）：每 IP 每分钟 paymentNotifyPerMinute（**写死，不暴露成配置**）。
 // 超限**不返回 429**，而是回纯文本 "FAIL" + HTTP 200 —— 网关只看这个字母，
 // 返回 429 会被当成「暂时故障」无限重推，反而放大流量。
+//
+// 防伪造的主防线不是这里，而是下游 HandleNotify：driver.HandleCallback 验签 →
+// 金额比对 → CompleteOrder 幂等。限流只负责把爆破速率压下来。
 func (h *PaymentHandlers) handlePaymentNotify(c *gin.Context) {
 	ctx := c.Request.Context()
 	if h.cfg != nil {
 		ip := clientIP(c)
-		limits := h.cfg.loadRateLimits(ctx)
-		if blocked, err := h.cfg.paymentNotifyBlocked(ctx, ip, limits); err != nil {
+		if blocked, err := h.cfg.paymentNotifyBlocked(ctx, ip); err != nil {
 			h.logf("payment/notify 限流查询失败: %v", err)
 		} else if blocked {
 			h.logf("payment/notify 限流命中 ip=%s，返回 FAIL", ip)
 			c.Data(http.StatusOK, "text/html; charset=UTF-8", []byte("FAIL"))
 			return
 		}
-		if err := h.cfg.recordPaymentNotify(ctx, ip, limits); err != nil {
+		if err := h.cfg.recordPaymentNotify(ctx, ip); err != nil {
 			h.logf("payment/notify 记数失败: %v", err)
 		}
 	}

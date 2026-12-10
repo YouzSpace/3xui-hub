@@ -120,7 +120,6 @@ type rateLimits struct {
 
 	TokenLoginPerMinute       int // rate_token_login_per_minute（Token 登录每 IP 每分钟）
 	CaptchaChallengePerMinute int // rate_captcha_challenge_per_minute（altcha 取挑战每 IP 每分钟）
-	PaymentNotifyPerMinute    int // rate_payment_notify_per_minute（支付回调每 IP 每分钟）
 	PaymentOpsPerMinute       int // rate_payment_ops_per_minute（支付操作 / 同步流量）
 	SubResetIntervalHours     int // rate_sub_reset_interval_hours（订阅重置最小间隔小时）
 
@@ -146,10 +145,13 @@ type rateLimits struct {
 	Toggles rateToggles
 }
 
-// rateToggles 是 10 组限流的开关（契约 1.1）。true = 开启。
+// rateToggles 是限流开关（契约 1.1）。true = 开启。
+//
+// 支付回调（payment_notify）没有开关：Issue #187 §六 把它列为「必须写死、不暴露成
+// 配置的排除项」—— 回调来自支付网关固定来源，关掉限流没有正当场景。
 type rateToggles struct {
 	Login, TokenLogin, Register, Verify, CaptchaChallenge,
-	PaymentNotify, PaymentOps, SubReset, AdminLogin, Global bool
+	PaymentOps, SubReset, AdminLogin, Global bool
 }
 
 // 默认值逐字取自 config/panel.php 的 ratelimit 段（.env 未覆盖时）；
@@ -169,7 +171,6 @@ const (
 
 	defaultRateTokenLoginPerMinute       = 30
 	defaultRateCaptchaChallengePerMinute = 30
-	defaultRatePaymentNotifyPerMinute    = 60
 	defaultRatePaymentOpsPerMinute       = 20
 	defaultRateSubResetIntervalHours     = 24
 
@@ -200,7 +201,6 @@ var siteConfigRateKeys = []string{
 	"rate_code_global_hourly",
 	"rate_token_login_per_minute",
 	"rate_captcha_challenge_per_minute",
-	"rate_payment_notify_per_minute",
 	"rate_payment_ops_per_minute",
 	"rate_sub_reset_interval_hours",
 	// 管理端登录 8 项
@@ -222,7 +222,6 @@ var siteConfigRateKeys = []string{
 	"rate_register_enabled",
 	"rate_verify_enabled",
 	"rate_captcha_challenge_enabled",
-	"rate_payment_notify_enabled",
 	"rate_payment_ops_enabled",
 	"rate_sub_reset_enabled",
 	"rate_admin_login_enabled",
@@ -273,7 +272,6 @@ func (h *Handler) loadRateLimits(ctx context.Context) rateLimits {
 
 		TokenLoginPerMinute:       pick("rate_token_login_per_minute", defaultRateTokenLoginPerMinute),
 		CaptchaChallengePerMinute: pick("rate_captcha_challenge_per_minute", defaultRateCaptchaChallengePerMinute),
-		PaymentNotifyPerMinute:    pick("rate_payment_notify_per_minute", defaultRatePaymentNotifyPerMinute),
 		PaymentOpsPerMinute:       pick("rate_payment_ops_per_minute", defaultRatePaymentOpsPerMinute),
 		SubResetIntervalHours:     pick("rate_sub_reset_interval_hours", defaultRateSubResetIntervalHours),
 
@@ -296,7 +294,6 @@ func (h *Handler) loadRateLimits(ctx context.Context) rateLimits {
 			Register:         toggle("rate_register_enabled"),
 			Verify:           toggle("rate_verify_enabled"),
 			CaptchaChallenge: toggle("rate_captcha_challenge_enabled"),
-			PaymentNotify:    toggle("rate_payment_notify_enabled"),
 			PaymentOps:       toggle("rate_payment_ops_enabled"),
 			SubReset:         toggle("rate_sub_reset_enabled"),
 			AdminLogin:       toggle("rate_admin_login_enabled"),
@@ -746,17 +743,33 @@ func (h *Handler) recordCaptchaChallenge(ctx context.Context, ip string, l rateL
 	return h.limiter.hit(ctx, keyCaptchaChallenge(ip), time.Minute)
 }
 
+// paymentNotifyPerMinute 是支付回调（POST /api/payment/notify）每 IP 每分钟上限，
+// **写死、不暴露成配置**（Issue #187 §五：payment_notify 的 2 个键并入收敛表，
+// 从设置页与 site_configs 一起消失）。
+//
+// 为什么不跟随全局限流的 rate_ip_per_minute：§六 把支付回调列为「必须写死、不暴露
+// 成配置的排除项」—— 它来自支付网关固定来源，既不能与扫描器共用计数桶（共用的话，
+// 扫描器把网关回调挤掉 = 丢单），也不能被运维误调。
+//
+// 为什么是 30：生产升级前的实际值是 30（2026-12-10 查 site_configs 所得），
+// 写死时沿用这个值 —— 收敛参数不该顺手放宽阈值。一笔订单网关回调一次（偶有重推，
+// 靠 out_trade_no 幂等），每分钟 30 次对正常业务仍极宽松。
+//
+// **验签才是主防线**（HandleNotify → driver.HandleCallback 验签 + 金额校验 +
+// CompleteOrder 幂等），限流只负责把伪造回调的爆破速率压下来。
+const paymentNotifyPerMinute = 30
+
 // paymentNotifyBlocked 判支付回调（POST /api/payment/notify）是否超限。
 // 回调来自网关，没有登录态，只能按来源 IP 计。
-func (h *Handler) paymentNotifyBlocked(ctx context.Context, ip string, l rateLimits) (bool, error) {
-	if !h.isRateLimitReady() || !l.Toggles.PaymentNotify || strings.TrimSpace(ip) == "" {
+func (h *Handler) paymentNotifyBlocked(ctx context.Context, ip string) (bool, error) {
+	if !h.isRateLimitReady() || strings.TrimSpace(ip) == "" {
 		return false, nil
 	}
-	return h.limiter.tooManyAttempts(ctx, keyPaymentNotify(ip), l.PaymentNotifyPerMinute)
+	return h.limiter.tooManyAttempts(ctx, keyPaymentNotify(ip), paymentNotifyPerMinute)
 }
 
-func (h *Handler) recordPaymentNotify(ctx context.Context, ip string, l rateLimits) error {
-	if !h.isRateLimitReady() || !l.Toggles.PaymentNotify || l.PaymentNotifyPerMinute <= 0 || strings.TrimSpace(ip) == "" {
+func (h *Handler) recordPaymentNotify(ctx context.Context, ip string) error {
+	if !h.isRateLimitReady() || strings.TrimSpace(ip) == "" {
 		return nil
 	}
 	return h.limiter.hit(ctx, keyPaymentNotify(ip), time.Minute)
