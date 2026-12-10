@@ -37,13 +37,14 @@ beforeEach(() => {
 })
 
 describe('RateLimit.vue — 渲染', () => {
-  it('渲染 3 张卡片、4 个输入框，没有开关', async () => {
+  it('渲染 3 张卡片、5 个输入框，没有开关', async () => {
     const wrapper = await mountPage({})
     const cards = wrapper.findAll('[data-group]')
     expect(cards).toHaveLength(3)
     expect(cards.map((c) => c.attributes('data-group'))).toEqual(GROUP_KEYS)
     for (const key of [
       'rate_ip_per_minute',
+      'rate_probe_per_minute',
       'rate_login_max_attempts',
       'rate_login_lock_seconds',
       'rate_register_ip_hourly',
@@ -51,8 +52,8 @@ describe('RateLimit.vue — 渲染', () => {
       expect(inputByKey(wrapper, key).exists()).toBe(true)
     }
     expect(wrapper.find('[data-test^="toggle-"]').exists()).toBe(false)
-    // 全量键数：4
-    expect(Number(wrapper.find('.rl-groups').attributes('data-keys'))).toBe(4)
+    // 全量键数：5
+    expect(Number(wrapper.find('.rl-groups').attributes('data-keys'))).toBe(5)
     wrapper.unmount()
   })
 
@@ -60,6 +61,7 @@ describe('RateLimit.vue — 渲染', () => {
     const wrapper = await mountPage({ rate_ip_per_minute: '200', rate_login_max_attempts: '8' })
     expect(inputByKey(wrapper, 'rate_ip_per_minute').element.value).toBe('200')
     expect(inputByKey(wrapper, 'rate_login_max_attempts').element.value).toBe('8')
+    expect(inputByKey(wrapper, 'rate_probe_per_minute').element.value).toBe('8')
     expect(inputByKey(wrapper, 'rate_login_lock_seconds').element.value).toBe('300')
     expect(inputByKey(wrapper, 'rate_register_ip_hourly').element.value).toBe('10')
     wrapper.unmount()
@@ -67,7 +69,7 @@ describe('RateLimit.vue — 渲染', () => {
 })
 
 describe('RateLimit.vue — 保存', () => {
-  it('保存提交全部 4 键，值为整数串', async () => {
+  it('保存提交全部 5 键，值为整数串', async () => {
     const wrapper = await mountPage({})
     const btn = wrapper.findAll('button').find((b) => b.text().includes('保存'))
     await btn.trigger('click')
@@ -79,9 +81,11 @@ describe('RateLimit.vue — 保存', () => {
       'rate_ip_per_minute',
       'rate_login_lock_seconds',
       'rate_login_max_attempts',
+      'rate_probe_per_minute',
       'rate_register_ip_hourly',
     ])
-    expect(payload.rate_ip_per_minute).toBe('300')
+    expect(payload.rate_ip_per_minute).toBe('60')
+    expect(payload.rate_probe_per_minute).toBe('8')
     for (const [k, v] of Object.entries(payload)) {
       expect(v, k).toMatch(/^\d+$/)
     }

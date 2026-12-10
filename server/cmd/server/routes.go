@@ -72,6 +72,28 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 		globalLimiter = limiter
 	}
 
+	// 404 探测惩罚（Issue #187 追加）：扫描器按「每分钟猜错次数」封禁。
+	//
+	// 全局限流管「发得太快」，管不住「低频长跑」——线上实测（2026-12-10，24 小时）
+	// 1852 次 404 分摊到上百个 IP，单个 IP 每分钟才 1~2 次，永远碰不到 300 的线，
+	// 但它们打的全是 /env.js、/config.json 这类猜别的面板的路径。这里按
+	// 「每分钟 404 次数」封（默认 8 次，后台 rate_probe_per_minute 可调）。
+	//
+	// 必须挂在 NoRoute 之前：gin 在 NoRoute() 时把当时的全局中间件编进 404 处理器链。
+	var probeGuard *httpx.ProbeGuard
+	if guard := httpx.NewProbeGuardFromEnv(logger.Printf); guard != nil {
+		if app.DB != nil {
+			guard.SetConfigSource(func(ctx context.Context, keys []string) (map[string]string, error) {
+				return admin.NewSQLStore(app.DB).SiteConfigMany(ctx, keys)
+			})
+			if store, ok := api.NewDBCache(app.DB, "controlhub").(httpx.GlobalRateStore); ok {
+				guard.SetStore(store)
+			}
+		}
+		r.Use(guard.Handler())
+		probeGuard = guard
+	}
+
 	// 操作审计中间件（RecordOperationLog）：挂在全局，内部按路径过滤
 	opLog := httpx.NewOperationLogMiddleware(db, logger)
 	r.Use(opLog.Handler())
@@ -127,6 +149,9 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	// 全局中间件在鉴权之前拿不到账号，只读不写）。
 	if globalLimiter != nil {
 		globalLimiter.SetSharedExitProbe(apiHandler.IsSharedExit)
+	}
+	if probeGuard != nil {
+		probeGuard.SetSharedExitProbe(apiHandler.IsSharedExit)
 	}
 
 	// ── 地区调度器（#地区功能-14）──

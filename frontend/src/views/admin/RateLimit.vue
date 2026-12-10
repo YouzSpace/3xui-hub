@@ -1,14 +1,17 @@
 <script setup>
 /**
- * 安全 · 限流规则（Issue #187 限流参数减负：42 → 4）。
+ * 安全 · 限流规则（Issue #187 限流参数减负：42 → 5）。
  *
  * 全部键都是字符串（与 site_configs 一致），读写走 /admin-api/rate-limits：
- *   GET  → {key: value}（只含 4 个暴露键）
+ *   GET  → {key: value}（只含 5 个暴露键，首次部署自动回填默认值）
  *   PUT  → body 同形状，逐键校验后落库，保存后立即生效
  *
  * 架构：全站防护只有一个数值（rate_ip_per_minute，每 IP 每分钟总请求数），
- * 不管请求打到哪条路径 —— 判据是「这个 IP 发得太频繁」。登录 / 注册防护保留
- * 既有语义。其余旧键不再暴露（后端各处仍按旧键读取兜底，历史值继续生效）。
+ * 不管请求打到哪条路径 —— 判据是「这个 IP 发得太频繁」。扫描防护按「每分钟猜错
+ * 几次」封禁扫描器。登录 / 注册防护保留既有语义。其余旧键不再暴露（后端各处
+ * 仍按旧键读取兜底，历史值继续生效）。
+ *
+ * 量纲统一是「每分钟」，界面上不出现任何「每秒」的说法。
  */
 import { computed, onMounted, reactive, ref } from 'vue'
 import Card from '@/components/ui/Card.vue'
@@ -24,15 +27,16 @@ const toast = useToast()
 const MAX_VALUE = 1000000
 
 /**
- * 3 张卡片、4 个输入框。tip 写清楚「触发后会怎样」，而不是复述字段名。
+ * 3 张卡片、5 个输入框。tip 写清楚「触发后会怎样」，而不是复述字段名。
  */
 const GROUPS = [
   {
     key: 'global',
     title: '全站防护',
-    tip: '每个 IP 每分钟最多请求这么多次（60 秒固定窗口，不管访问哪条路径）。抄了频率就全 429；订阅、节点心跳、支付回调、静态资源不占这个额度。',
+    tip: '每个 IP 每分钟最多请求这么多次（60 秒固定窗口，不管访问哪条路径）。超了就全 429；订阅、节点心跳、支付回调、静态资源不占这个额度。',
     params: [
-      { key: 'rate_ip_per_minute', label: '每 IP 每分钟最多请求', unit: '次', def: '300' },
+      { key: 'rate_ip_per_minute', label: '每 IP 每分钟最多请求', unit: '次', def: '60' },
+      { key: 'rate_probe_per_minute', label: '每分钟猜错几次就封', unit: '次', def: '8' },
     ],
   },
   {
@@ -190,8 +194,7 @@ onMounted(load)
     <p class="rl-tip rl-foot">
       <Badge variant="info">说明</Badge>
       数值范围 1 ~ {{ MAX_VALUE }}。全站防护的计数在数据库里，重启不丢；订阅、节点心跳、支付回调、静态资源自动豁免。
-    </p>
-  </div>
+    </p>  </div>
 </template>
 
 <style scoped>

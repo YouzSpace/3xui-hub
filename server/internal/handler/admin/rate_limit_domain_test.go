@@ -1,19 +1,21 @@
 package admin
 
-// 限流配置读写 API 的用例（Issue #187 限流参数减负：42 → 4）。
+// 限流配置读写 API 的用例（Issue #187 限流参数减负：42 → 5）。
 //
 // 覆盖：
-//  1. GET 返回且仅返回 4 个键，缺失的补默认值；
+//  1. GET 返回且仅返回 5 个键，缺失的补默认值（默认值由代码填，落在 8~100）；
 //  2. PUT 非法值整单拒绝（非整数、超范围、0）；
 //  3. PUT 合法值写入 site_configs，返回保存后的全量；
-//  4. 未知键忽略（不报错、不写入；旧键由后端各处读取兜底，不从这里暴露）；
-//  5. 保存后推进配置版本号（cache 失效的机制）。
+//  4. 用户配置不受默认值区间约束（配 300 也照样保存，那是用户的决定）；
+//  5. 未知键忽略（不报错、不写入；旧键由后端各处读取兜底，不从这里暴露）；
+//  6. 保存后推进配置版本号（cache 失效的机制）。
 
 import (
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -79,8 +81,8 @@ func callRateLimits(t *testing.T, d *RateLimitDomain, method, body string) (int,
 	return rec.Code, parsed
 }
 
-// TestRateLimitsGetReturnsExactlyFourKeys：GET 返回且仅返回 4 个键，缺失的补默认值。
-func TestRateLimitsGetReturnsExactlyFourKeys(t *testing.T) {
+// TestRateLimitsGetReturnsExactlyFiveKeys：GET 返回且仅返回 5 个键，缺失的补默认值。
+func TestRateLimitsGetReturnsExactlyFiveKeys(t *testing.T) {
 	d, store := newRateDomain(t)
 	store.vals["rate_login_max_attempts"] = "7"
 
@@ -95,7 +97,7 @@ func TestRateLimitsGetReturnsExactlyFourKeys(t *testing.T) {
 	if data == nil {
 		t.Fatalf("响应缺少 data，body=%v", body)
 	}
-	// 键数必须正好 4（Issue #187 验收 6：42 → 4）。
+	// 键数必须正好等于 rateLimitKeys（Issue #187：42 → 少数几个）。
 	if len(data) != len(rateLimitKeys) {
 		t.Fatalf("GET 应返回 %d 个键，实际 %d 个: %v", len(rateLimitKeys), len(data), data)
 	}
@@ -103,11 +105,12 @@ func TestRateLimitsGetReturnsExactlyFourKeys(t *testing.T) {
 	if got := data["rate_login_max_attempts"]; got != "7" {
 		t.Fatalf("rate_login_max_attempts 应为 7，得到 %v", got)
 	}
-	// 缺失的补默认值。
+	// 缺失的补默认值（默认值由代码填）。
 	checks := map[string]string{
-		"rate_ip_per_minute":       "300",
-		"rate_login_lock_seconds":  "300",
-		"rate_register_ip_hourly":  "10",
+		"rate_ip_per_minute":      "60",
+		"rate_probe_per_minute":   "8",
+		"rate_login_lock_seconds": "300",
+		"rate_register_ip_hourly": "10",
 	}
 	for k, want := range checks {
 		if got, _ := data[k].(string); got != want {
@@ -118,6 +121,33 @@ func TestRateLimitsGetReturnsExactlyFourKeys(t *testing.T) {
 	for _, old := range []string{"rate_global_rps", "rate_token_login_per_minute", "rate_code_interval"} {
 		if _, ok := data[old]; ok {
 			t.Fatalf("旧键 %s 不应再出现在 GET 里", old)
+		}
+	}
+}
+
+// TestRateLimitsDefaultsWithinEightToHundred：代码里填的默认值必须落在 8~100 之间。
+//
+// 这是「AI 改代码时的约束」，不是用户配置的约束：默认值不许写 3（太紧，正常用户
+// 打不开页面），也不许写 300（太松，等于没限）。用户自己配多少都行。
+//
+// 首次部署（库里还没有这些键）时，GET 会自动回填这些默认值并显示在设置页 ——
+// 所以默认值就是用户第一次看到的值，必须合理。
+func TestRateLimitsDefaultsWithinEightToHundred(t *testing.T) {
+	for _, k := range []string{"rate_ip_per_minute", "rate_probe_per_minute"} {
+		if !perMinuteKeys[k] {
+			t.Fatalf("%s 应属于每分钟类参数", k)
+		}
+		raw, ok := rateLimitDefaults[k]
+		if !ok {
+			t.Fatalf("%s 缺少默认值", k)
+		}
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			t.Fatalf("%s 默认值 %q 不是整数", k, raw)
+		}
+		if n < minRateDefaultPerMinute || n > maxRateDefaultPerMinute {
+			t.Fatalf("%s 默认值 %d 超出 %d~%d 区间", k, n,
+				minRateDefaultPerMinute, maxRateDefaultPerMinute)
 		}
 	}
 }
@@ -150,27 +180,45 @@ func TestRateLimitsPutRejectsInvalid(t *testing.T) {
 // TestRateLimitsPutSavesAndReturnsFull：合法值写入并返回保存后的全量。
 func TestRateLimitsPutSavesAndReturnsFull(t *testing.T) {
 	d, store := newRateDomain(t)
-	body := `{"rate_ip_per_minute":"200","rate_login_max_attempts":"8"}`
+	body := `{"rate_ip_per_minute":"100","rate_login_max_attempts":"8"}`
 	code, resp := callRateLimits(t, d, http.MethodPut, body)
 	if code != http.StatusOK {
 		t.Fatalf("PUT 应 200，得到 %d body=%v", code, resp)
 	}
-	if got := store.vals["rate_ip_per_minute"]; got != "200" {
-		t.Fatalf("未写入 rate_ip_per_minute=200，实际 %q", got)
+	if got := store.vals["rate_ip_per_minute"]; got != "100" {
+		t.Fatalf("未写入 rate_ip_per_minute=100，实际 %q", got)
 	}
 	if got := store.vals["rate_login_max_attempts"]; got != "8" {
 		t.Fatalf("未写入 rate_login_max_attempts=8，实际 %q", got)
 	}
 	data, _ := resp["data"].(map[string]any)
-	if data == nil || data["rate_ip_per_minute"] != "200" {
+	if data == nil || data["rate_ip_per_minute"] != "100" {
 		t.Fatalf("PUT 应返回保存后的全量，body=%v", resp)
+	}
+}
+
+// TestRateLimitsPutAcceptsUserValueOutsideDefaults：用户配置不受默认值区间约束。
+//
+// 8~100 只约束代码填的默认值；用户想配 300（或 5）是他自己的决定，代码照存不误。
+func TestRateLimitsPutAcceptsUserValueOutsideDefaults(t *testing.T) {
+	d, store := newRateDomain(t)
+	body := `{"rate_ip_per_minute":"300","rate_probe_per_minute":"50"}`
+	code, resp := callRateLimits(t, d, http.MethodPut, body)
+	if code != http.StatusOK {
+		t.Fatalf("用户配置超默认区间应允许保存，得到 %d body=%v", code, resp)
+	}
+	if got := store.vals["rate_ip_per_minute"]; got != "300" {
+		t.Fatalf("用户配置 300 应原样写入，实际 %q", got)
+	}
+	if got := store.vals["rate_probe_per_minute"]; got != "50" {
+		t.Fatalf("用户配置 50 应原样写入，实际 %q", got)
 	}
 }
 
 // TestRateLimitsPutIgnoresUnknownKeys：未知键（含旧键）忽略，不报错、不写入。
 func TestRateLimitsPutIgnoresUnknownKeys(t *testing.T) {
 	d, store := newRateDomain(t)
-	body := `{"rate_not_a_key":"5","rate_global_rps":"9","rate_ip_per_minute":"150"}`
+	body := `{"rate_not_a_key":"5","rate_global_rps":"9","rate_ip_per_minute":"100"}`
 	code, resp := callRateLimits(t, d, http.MethodPut, body)
 	if code != http.StatusOK {
 		t.Fatalf("未知键应被忽略而非报错，得到 %d body=%v", code, resp)
@@ -180,7 +228,7 @@ func TestRateLimitsPutIgnoresUnknownKeys(t *testing.T) {
 			t.Fatalf("未知键 %s 不应写入 site_configs", k)
 		}
 	}
-	if got := store.vals["rate_ip_per_minute"]; got != "150" {
+	if got := store.vals["rate_ip_per_minute"]; got != "100" {
 		t.Fatalf("已知键应照常写入，实际 %q", got)
 	}
 }
@@ -189,7 +237,7 @@ func TestRateLimitsPutIgnoresUnknownKeys(t *testing.T) {
 func TestRateLimitsPutBumpsConfigVersion(t *testing.T) {
 	d, _ := newRateDomain(t)
 	before := httpx.RateConfigVersion()
-	callRateLimits(t, d, http.MethodPut, `{"rate_ip_per_minute":"400"}`)
+	callRateLimits(t, d, http.MethodPut, `{"rate_ip_per_minute":"100"}`)
 	after := httpx.RateConfigVersion()
 	if after <= before {
 		t.Fatalf("保存后版本号应推进：before=%d after=%d", before, after)

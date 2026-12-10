@@ -28,10 +28,14 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// rateLimitKeys 是对外暴露的 4 个键（Issue #187：42 → 4，顺序即 GET 输出顺序）。
+// rateLimitKeys 是对外暴露的 5 个键（Issue #187：42 → 5，顺序即 GET 输出顺序）。
+//
+// 全部按**分钟 / 次**计数，没有任何「每秒」量纲（用户口径 2026-12-10）。
 var rateLimitKeys = []string{
 	// 全站防护：每 IP 每分钟总请求数（唯一的全局数值，覆盖一切未列明的路径）
 	"rate_ip_per_minute",
+	// 扫描防护：每 IP 每分钟允许的 404 次数，超过即封到本分钟结束
+	"rate_probe_per_minute",
 	// 登录防护：连续失败锁定（既有语义不动）
 	"rate_login_max_attempts",
 	"rate_login_lock_seconds",
@@ -40,17 +44,38 @@ var rateLimitKeys = []string{
 }
 
 // rateLimitDefaults 是缺失配置时的回填值。
-// 数值逐条对齐：rate_ip_per_minute 默认 300（= 5 次/秒，Issue #187 建议）；
+//
+// 每分钟类参数一律落在 8 ~ 100（用户口径 2026-12-10）：
+//   - rate_ip_per_minute 默认 60（每分钟总请求数；8 是地板，100 是天花板）
+//   - rate_probe_per_minute 默认 8（每分钟 404 次数上限，取地板值）
+//
 // 其余 3 项与 internal/handler/api/ratelimit.go 的 defaultRate* 常量同值。
 var rateLimitDefaults = map[string]string{
-	"rate_ip_per_minute":       "300",
-	"rate_login_max_attempts":  "5",
-	"rate_login_lock_seconds":  "300",
-	"rate_register_ip_hourly":  "10",
+	"rate_ip_per_minute":      "60",
+	"rate_probe_per_minute":   "8",
+	"rate_login_max_attempts": "5",
+	"rate_login_lock_seconds": "300",
+	"rate_register_ip_hourly": "10",
 }
 
 // maxRateLimitValue 是参数上限（契约 1.5：1 ~ 1000000）。
 const maxRateLimitValue = 1000000
+
+// 每分钟类参数的**代码默认值**区间（用户口径 2026-12-10）：
+// 默认值只能落在 8 ~ 100 之间（AI 改代码时不许写 3，也不许写 300）。
+//
+// 注意：这不是用户配置的区间。用户在后台可以配任意 1 ~ 1000000 的值 ——
+// 那是用户的决定，代码不替他钳制，也不拒绝保存。
+const (
+	minRateDefaultPerMinute = 8
+	maxRateDefaultPerMinute = 100
+)
+
+// perMinuteKeys 是按「每分钟次数」语义、默认值受 8~100 约束的键。
+var perMinuteKeys = map[string]bool{
+	"rate_ip_per_minute":    true,
+	"rate_probe_per_minute": true,
+}
 
 // RateLimitStore 是本域对 site_configs 的最小读写依赖。
 // 生产用 admin.NewSQLStore(db)（同时实现 SiteConfigMany / SiteConfigSetMany）。
@@ -137,7 +162,7 @@ func validateRateLimitValue(key string, raw any) (string, bool, string) {
 	}
 	s = strings.TrimSpace(s)
 
-	// 参数键：整数 1 ~ 1000000。
+	// 参数键：整数 1 ~ 1000000（用户可自由配置，不受默认值区间约束）。
 	n, err := strconv.Atoi(s)
 	if err != nil {
 		return "", false, key + " 必须是整数"

@@ -31,11 +31,22 @@ import (
 )
 
 const (
-	// defaultGlobalRatePerMinute 是每 IP 每分钟总请求数的默认值（Issue #187：= 5 次/秒，
-	// 与旧 rps=5 等价；远超单个正常用户的节奏，扫描器在窗口线被拦）。
-	defaultGlobalRatePerMinute = 300
+	// defaultGlobalRatePerMinute 是每 IP 每分钟总请求数的默认值。
+	//
+	// 取值口径（用户 2026-12-10）：**一切按分钟算**。这个「默认值」只能落在
+	// 8 ~ 100 之间（AI 改代码时不许写 3，也不许写 300）；但**用户自己在后台
+	// 配置时可以超出这个区间** —— 那是用户的决定，代码不替他钳制。
+	//
+	// 为什么默认 60：一次页面加载扣掉静态资源（/assets/ 等已豁免）后，真正打到
+	// 后端的 API 约 5~10 个；60 次/分钟够正常用户开 6~10 个页面，而扫描器
+	// 一分钟就被拦。共享出口（CDN / 大 NAT）判定成立后 ×10 = 600，不会误伤。
+	defaultGlobalRatePerMinute = 60
 
-	// globalRateWindow 是固定窗口长度（60 秒）。
+	// 默认值的允许区间（只约束代码里的默认值，不约束用户配置）。
+	minDefaultGlobalRatePerMinute = 8
+	maxDefaultGlobalRatePerMinute = 100
+
+	// globalRateWindow 是固定窗口长度（1 分钟，唯一量纲是分钟）。
 	globalRateWindow = time.Minute
 
 	// defaultGlobalRateSharedMult 是共享出口 IP 的阈值放大倍数（Issue #187 §4.4：
@@ -95,9 +106,34 @@ var globalRateScopePrefixes = []string{
 
 // globalRateSkipExts 是静态资源扩展名：浏览器加载页面时会批量请求，
 // 限流会把正常用户的首屏拖死。
+//
+// 注意：**只在 staticAssetDirs 白名单目录下生效**（见 isStaticAssetRequest）。
+// 不能按「路径带 .js 后缀就豁免」：线上实测扫描器打得最多的正是 /env.js、
+// /config.js、/config.json —— 全是不存在的根级假静态文件，按后缀豁免等于
+// 给它们开了一条不进限流的免费通道（2026-12-10 审计，24 小时 1852 次 404）。
 var globalRateSkipExts = []string{
 	".js", ".css", ".map", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico",
 	".woff", ".woff2", ".ttf", ".webp", ".avif", ".mp4", ".webm",
+}
+
+// staticAssetDirs 是前端构建产物里真实存在的静态资源目录（见 dist 布局：
+// assets/ 放带哈希的 js/css，images/ 放插图，vendor/ 放第三方脚本）。
+// 只有这些目录下的带扩展名请求才算「浏览器正常加载」，其余位置带扩展名的
+// 一律按探测处理 —— 正常用户不会请求 /env.js、/config.json。
+var staticAssetDirs = []string{"/assets/", "/images/", "/vendor/"}
+
+// isStaticAssetRequest 报告 p 是不是「真实的静态资源请求」。
+//
+// 判据：在 staticAssetDirs 白名单目录下，且末段带扩展名。
+// 根级的 /icons.svg 单独放行（dist 根下唯一的静态文件，被前端当图标集引用）。
+func isStaticAssetRequest(p string) bool {
+	if !hasAnySuffix(p, globalRateSkipExts) {
+		return false
+	}
+	if p == "/icons.svg" {
+		return true
+	}
+	return inAnyPrefix(p, staticAssetDirs)
 }
 
 // memWindow 是进程内计数的一个窗口条目。
@@ -325,10 +361,10 @@ func (l *GlobalRateLimiter) RefreshFromConfig(ctx context.Context) {
 
 	l.mu.Lock()
 	if v, ok := cfgFloat(values["rate_ip_per_minute"]); ok && v > 0 {
+		// 用户配置值原样生效，不做区间钳制 —— 8~100 只约束代码默认值。
 		l.perMinute = int64(v)
 	} else if v, ok := cfgFloat(values["rate_global_rps"]); ok && v > 0 {
-		// 旧键读取兜底：升级前库里只有 rate_global_rps（如 5），按 rps*60 折算，
-		// 行为与旧令牌桶的稳态速率一致，升级不跳变。
+		// 旧键读取兜底：升级前库里只有 rate_global_rps（如 5），按 rps*60 折算。
 		l.perMinute = int64(v * 60)
 	}
 	// 开关：空值 = 开启；只有 "0" 关闭。
@@ -390,12 +426,48 @@ func (l *GlobalRateLimiter) Allow(ctx context.Context, ip string) (bool, time.Du
 	return true, 0
 }
 
+// InGlobalRateScope 报告 p 是否属于「参与全局限流」的路径。
+//
+// 抽出来共享：全局限流（按请求数）与 404 探测惩罚（按猜错次数）用同一套前缀判据，
+// 避免两处各写一份、早晚漂移成「限流跳过的路径被 404 惩罚」。
+//
+// 判据：命中 scope 前缀，且不在 skip 前缀清单里，且不是真实静态资源请求。
+func InGlobalRateScope(p string) bool {
+	if !inAnyPrefix(p, globalRateScopePrefixes) {
+		return false
+	}
+	if inAnyPrefix(p, globalRateSkipPrefixes) {
+		return false
+	}
+	return !isStaticAssetRequest(p)
+}
+
+// InProbeGuardScope 报告 p 的 404 是否该计入探测惩罚。
+//
+// 与 InGlobalRateScope 的差别是**不套用扩展名豁免**：扫描器打的就是 /env.js、
+// /config.json 这类假静态文件，按扩展名豁免会让这些 404 完全不计账。
+//
+// 豁免只保留「正常用户真的会请求、且真可能 404」的两类：
+//   - /assets/：升级后浏览器拿着旧 index.html 请求老哈希文件（每次发版都会撞几次）
+//   - /favicon、/robots.txt：浏览器与爬虫的固定探测，已在 skip 前缀里
+//
+// 注意 /images/、/vendor/ 不豁免：它们有固定文件名，正常用户不会撞 404，
+// 真撞了就是有人在猜路径，该记账。
+func InProbeGuardScope(p string) bool {
+	if !inAnyPrefix(p, globalRateScopePrefixes) {
+		return false
+	}
+	if inAnyPrefix(p, globalRateSkipPrefixes) {
+		return false
+	}
+	return !strings.HasPrefix(p, "/assets/")
+}
+
 // Handler 返回 gin 中间件。
 func (l *GlobalRateLimiter) Handler() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		path := c.Request.URL.Path
-		if !inAnyPrefix(path, globalRateScopePrefixes) || inAnyPrefix(path, globalRateSkipPrefixes) ||
-			hasAnySuffix(path, globalRateSkipExts) {
+		if !InGlobalRateScope(path) {
 			c.Next()
 			return
 		}
