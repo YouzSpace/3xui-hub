@@ -2,11 +2,12 @@
 /**
  * 用户登录 — 精致优雅风格
  */
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Input from '@/components/ui/Input.vue'
 import Icon from '@/components/ui/Icon.vue'
 import ThemeToggle from '@/components/ui/ThemeToggle.vue'
+import CaptchaWidget from '@/components/ui/CaptchaWidget.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useSiteConfigStore } from '@/stores/siteConfig'
 import { useToast } from '@/components/ui/Toast.vue'
@@ -23,6 +24,15 @@ const password = ref('')
 const token = ref('')
 const loading = ref(false)
 
+// 人机验证（Turnstile / ALTCHA / Cap，由后端配置决定）。provider 为空就不渲染、也不校验
+// —— 后端未配置时同样放行，行为与升级前一致（Issue #187 不足 7，最轻档）。
+// payload 一次性 + 有有效期，所以每次提交失败都要 reset 换新的。
+const captchaToken = ref('')
+const captchaRef = ref(null)
+const captchaProvider = computed(() => siteConfig.captchaProvider)
+const captchaFallback = computed(() => siteConfig.captchaFallback)
+const captchaPending = computed(() => !!captchaProvider.value && !captchaToken.value)
+
 const onEmailLogin = async () => {
   if (!email.value.trim() || !password.value) {
     toast.error('请输入邮箱和密码')
@@ -30,12 +40,14 @@ const onEmailLogin = async () => {
   }
   loading.value = true
   try {
-    await auth.loginEmail(email.value.trim(), password.value)
+    await auth.loginEmail(email.value.trim(), password.value, captchaToken.value)
     await auth.fetchMe()
     toast.success('登录成功')
     router.push(route.query.redirect || '/dashboard')
   } catch (e) {
     toast.error(e.message || '登录失败')
+    // token 是一次性的：失败后必须换新的，否则下一次提交会被判 timeout-or-duplicate
+    if (captchaProvider.value) captchaRef.value?.reset()
   } finally {
     loading.value = false
   }
@@ -48,12 +60,13 @@ const onTokenLogin = async () => {
   }
   loading.value = true
   try {
-    await auth.login(token.value.trim())
+    await auth.login(token.value.trim(), captchaToken.value)
     await auth.fetchMe()
     toast.success('登录成功')
     router.push(route.query.redirect || '/dashboard')
   } catch (e) {
     toast.error(e.message || '登录失败')
+    if (captchaProvider.value) captchaRef.value?.reset()
   } finally {
     loading.value = false
   }
@@ -97,9 +110,22 @@ const onTokenLogin = async () => {
           </div>
           <Input v-model="password" type="password" autocomplete="current-password" placeholder="请输入密码" :disabled="loading" />
         </label>
-        <button type="submit" class="login-btn" :disabled="loading">
+        <!-- 后端配了人机验证时必过：与注册页同一套组件与口径 -->
+        <label v-if="captchaProvider" class="login-field">
+          <span>人机验证</span>
+          <CaptchaWidget
+            ref="captchaRef"
+            v-model="captchaToken"
+            :provider="captchaProvider"
+            :fallback="captchaFallback"
+            :turnstile-site-key="siteConfig.turnstileSiteKey"
+            :cap-endpoint="siteConfig.capEndpoint"
+            :cap-site-key="siteConfig.capSiteKey"
+          />
+        </label>
+        <button type="submit" class="login-btn" :disabled="loading || captchaPending">
           <span v-if="loading" class="login-btn-spinner"></span>
-          <span v-else>登录</span>
+          <span v-else>{{ captchaPending ? '验证中…' : '登录' }}</span>
         </button>
         <div class="login-links">
           <a class="login-link" @click.prevent="mode = 'token'">或使用 Token 登录</a>
@@ -112,9 +138,21 @@ const onTokenLogin = async () => {
           <span>订阅 Token</span>
           <Input v-model="token" mono placeholder="sub_xxxxxxxx" :disabled="loading" />
         </label>
-        <button type="submit" class="login-btn" :disabled="loading">
+        <label v-if="captchaProvider" class="login-field">
+          <span>人机验证</span>
+          <CaptchaWidget
+            ref="captchaRef"
+            v-model="captchaToken"
+            :provider="captchaProvider"
+            :fallback="captchaFallback"
+            :turnstile-site-key="siteConfig.turnstileSiteKey"
+            :cap-endpoint="siteConfig.capEndpoint"
+            :cap-site-key="siteConfig.capSiteKey"
+          />
+        </label>
+        <button type="submit" class="login-btn" :disabled="loading || captchaPending">
           <span v-if="loading" class="login-btn-spinner"></span>
-          <span v-else>登录</span>
+          <span v-else>{{ captchaPending ? '验证中…' : '登录' }}</span>
         </button>
         <div class="login-links">
           <a class="login-link" @click.prevent="mode = 'email'">返回邮箱登录</a>

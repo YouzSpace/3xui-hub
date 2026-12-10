@@ -4,8 +4,18 @@ import client from './client'
  * 用户端 API（/api/*，Bearer 鉴权）。
  */
 export const userApi = {
-  login: (token) => client.post('/api/login', { token }).then((r) => r),
-  loginEmail: (email, password) => client.post('/api/login-email', { email, password }).then((r) => r),
+  // 人机验证 token（turnstile_token）：后端配置了 provider 时登录必须携带（Issue #187 不足 7），
+  // 未配置时后端不看这个字段，行为与升级前一致。
+  login: (token, turnstileToken) => {
+    const data = { token }
+    if (turnstileToken) data.turnstile_token = turnstileToken
+    return client.post('/api/login', data).then((r) => r)
+  },
+  loginEmail: (email, password, turnstileToken) => {
+    const data = { email, password }
+    if (turnstileToken) data.turnstile_token = turnstileToken
+    return client.post('/api/login-email', data).then((r) => r)
+  },
   register: (email, password, captcha, emailCode, turnstileToken) => {
     const data = { email, password }
     if (emailCode) {

@@ -50,18 +50,26 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	// API JSON）都带上 HSTS / XFO / nosniff / Referrer-Policy 与 Report-Only CSP。
 	r.Use(httpx.SecurityHeaders())
 
-	// 全局限流（安全审计 6.2）：挂在审计之前 —— 被限流的请求不写 operation_logs，
-	// 否则单 IP 一分钟 762 次扫描能把审计表刷满。参数默认走 env；配了库后由
-	// site_configs 的 rate_global_* 覆盖（60 秒缓存，改完立即生效），不依赖 nginx。
+	// 全局限流（Issue #187 限流参数减负）：挂在审计之前 —— 被限流的请求不写
+	// operation_logs，否则单 IP 一分钟几百次扫描能把审计表刷满。
+	// 参数只有一个 rate_ip_per_minute（默认 300，60 秒固定窗口计数）；计数后端接
+	// MySQL cache 表（api.DBCache.BumpWindow，跨重启不丢）；共享出口（CDN / 大 NAT）
+	// 判定复用 api.Handler 的检测表，判定成立阈值 ×10。site_configs 60 秒缓存，
+	// 改完立即生效，不依赖 nginx。
+	var globalLimiter *httpx.GlobalRateLimiter
 	if limiter := httpx.NewGlobalRateLimiterFromEnv(logger.Printf); limiter != nil {
-		r.Use(limiter.Handler())
-		// DB 配置来源：读 site_configs 的 4 个键。app.DB 在只测路由的单测里可能为 nil，
-		// 此时不注入 —— 限流器退回 env/默认值，行为与升级前一致。
+		// DB 配置与计数来源：app.DB 在只测路由的单测里可能为 nil，此时不注入 ——
+		// 限流器退回进程内兜底计数（MemRateStore），行为与升级前一致。
 		if app.DB != nil {
 			limiter.SetConfigSource(func(ctx context.Context, keys []string) (map[string]string, error) {
 				return admin.NewSQLStore(app.DB).SiteConfigMany(ctx, keys)
 			})
+			if store, ok := api.NewDBCache(app.DB, "controlhub").(httpx.GlobalRateStore); ok {
+				limiter.SetStore(store)
+			}
 		}
+		r.Use(limiter.Handler())
+		globalLimiter = limiter
 	}
 
 	// 操作审计中间件（RecordOperationLog）：挂在全局，内部按路径过滤
@@ -114,6 +122,12 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 		Logger:         logger,
 	})
 	apiHandler.Register(r)
+
+	// 共享出口判定：全局限流复用 api 侧的检测表（code_ip / register 的 observe 维护，
+	// 全局中间件在鉴权之前拿不到账号，只读不写）。
+	if globalLimiter != nil {
+		globalLimiter.SetSharedExitProbe(apiHandler.IsSharedExit)
+	}
 
 	// ── 地区调度器（#地区功能-14）──
 	// 一个实例覆盖两处用到的地方：支付成功后的自动分配（下面的 AssignUserNodes）

@@ -1,12 +1,12 @@
 package admin
 
-// 限流配置读写 API 的用例（安全改造 2026-12，任务 A5/A6）。
+// 限流配置读写 API 的用例（Issue #187 限流参数减负：42 → 4）。
 //
 // 覆盖：
-//  1. GET 返回全部 rate_* 键，缺失的补默认值；
-//  2. PUT 非法值整单拒绝（开关非 0/1、参数非整数、参数超范围）；
+//  1. GET 返回且仅返回 4 个键，缺失的补默认值；
+//  2. PUT 非法值整单拒绝（非整数、超范围、0）；
 //  3. PUT 合法值写入 site_configs，返回保存后的全量；
-//  4. 开关关闭时参数允许写 0（契约 1.5）；
+//  4. 未知键忽略（不报错、不写入；旧键由后端各处读取兜底，不从这里暴露）；
 //  5. 保存后推进配置版本号（cache 失效的机制）。
 
 import (
@@ -79,8 +79,8 @@ func callRateLimits(t *testing.T, d *RateLimitDomain, method, body string) (int,
 	return rec.Code, parsed
 }
 
-// TestRateLimitsGetFillsDefaults：库里只有一项时，其余键全部按契约默认值补齐。
-func TestRateLimitsGetFillsDefaults(t *testing.T) {
+// TestRateLimitsGetReturnsExactlyFourKeys：GET 返回且仅返回 4 个键，缺失的补默认值。
+func TestRateLimitsGetReturnsExactlyFourKeys(t *testing.T) {
 	d, store := newRateDomain(t)
 	store.vals["rate_login_max_attempts"] = "7"
 
@@ -95,31 +95,30 @@ func TestRateLimitsGetFillsDefaults(t *testing.T) {
 	if data == nil {
 		t.Fatalf("响应缺少 data，body=%v", body)
 	}
+	// 键数必须正好 4（Issue #187 验收 6：42 → 4）。
+	if len(data) != len(rateLimitKeys) {
+		t.Fatalf("GET 应返回 %d 个键，实际 %d 个: %v", len(rateLimitKeys), len(data), data)
+	}
 	// 库里有的用库值。
 	if got := data["rate_login_max_attempts"]; got != "7" {
 		t.Fatalf("rate_login_max_attempts 应为 7，得到 %v", got)
 	}
-	// 缺失的补默认值（抽查几个新键与开关）。
+	// 缺失的补默认值。
 	checks := map[string]string{
-		"rate_token_login_per_minute":              "30",
-		"rate_payment_notify_per_minute":           "60",
-		"rate_sub_reset_interval_hours":            "24",
-		"rate_code_global_hourly":                  "200",
-		"rate_admin_login_global_cooldown_seconds": "120",
-		"rate_global_rps":                          "5",
-		"rate_global_burst":                        "20",
-		"rate_global_max_ips":                      "20000",
-		"rate_login_enabled":                       "1",
-		"rate_global_enabled":                      "1",
+		"rate_ip_per_minute":       "300",
+		"rate_login_lock_seconds":  "300",
+		"rate_register_ip_hourly":  "10",
 	}
 	for k, want := range checks {
 		if got, _ := data[k].(string); got != want {
 			t.Fatalf("%s 默认值应为 %q，得到 %v", k, want, data[k])
 		}
 	}
-	// 契约 1.3 的既有项也要在 GET 里出现（前端统一呈现）。
-	if _, ok := data["rate_code_interval"]; !ok {
-		t.Fatal("GET 应包含既有项 rate_code_interval")
+	// 旧键不再暴露（设置页隐藏；后端各处读取兜底）。
+	for _, old := range []string{"rate_global_rps", "rate_token_login_per_minute", "rate_code_interval"} {
+		if _, ok := data[old]; ok {
+			t.Fatalf("旧键 %s 不应再出现在 GET 里", old)
+		}
 	}
 }
 
@@ -129,11 +128,10 @@ func TestRateLimitsPutRejectsInvalid(t *testing.T) {
 		name string
 		body string
 	}{
-		{"开关非 0/1", `{"rate_login_enabled":"2"}`},
-		{"参数非整数", `{"rate_login_max_attempts":"abc"}`},
-		{"参数超上限", `{"rate_global_rps":"1000001"}`},
+		{"参数非整数", `{"rate_ip_per_minute":"abc"}`},
+		{"参数超上限", `{"rate_ip_per_minute":"1000001"}`},
 		{"参数负数", `{"rate_register_ip_hourly":"-1"}`},
-		{"开关开启时参数写 0", `{"rate_login_max_attempts":"0"}`},
+		{"参数写 0", `{"rate_login_max_attempts":"0"}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -152,48 +150,37 @@ func TestRateLimitsPutRejectsInvalid(t *testing.T) {
 // TestRateLimitsPutSavesAndReturnsFull：合法值写入并返回保存后的全量。
 func TestRateLimitsPutSavesAndReturnsFull(t *testing.T) {
 	d, store := newRateDomain(t)
-	body := `{"rate_login_max_attempts":"8","rate_token_login_per_minute":"12","rate_global_enabled":"0"}`
+	body := `{"rate_ip_per_minute":"200","rate_login_max_attempts":"8"}`
 	code, resp := callRateLimits(t, d, http.MethodPut, body)
 	if code != http.StatusOK {
 		t.Fatalf("PUT 应 200，得到 %d body=%v", code, resp)
 	}
+	if got := store.vals["rate_ip_per_minute"]; got != "200" {
+		t.Fatalf("未写入 rate_ip_per_minute=200，实际 %q", got)
+	}
 	if got := store.vals["rate_login_max_attempts"]; got != "8" {
 		t.Fatalf("未写入 rate_login_max_attempts=8，实际 %q", got)
 	}
-	if got := store.vals["rate_global_enabled"]; got != "0" {
-		t.Fatalf("未写入 rate_global_enabled=0，实际 %q", got)
-	}
 	data, _ := resp["data"].(map[string]any)
-	if data == nil || data["rate_login_max_attempts"] != "8" {
+	if data == nil || data["rate_ip_per_minute"] != "200" {
 		t.Fatalf("PUT 应返回保存后的全量，body=%v", resp)
 	}
 }
 
-// TestRateLimitsPutAllowsZeroWhenToggleOff：同一请求里把开关关掉 + 参数写 0 是合法的。
-func TestRateLimitsPutAllowsZeroWhenToggleOff(t *testing.T) {
-	d, store := newRateDomain(t)
-	body := `{"rate_sub_reset_enabled":"0","rate_sub_reset_interval_hours":"0"}`
-	code, resp := callRateLimits(t, d, http.MethodPut, body)
-	if code != http.StatusOK {
-		t.Fatalf("开关关闭时参数写 0 应允许，得到 %d body=%v", code, resp)
-	}
-	if got := store.vals["rate_sub_reset_interval_hours"]; got != "0" {
-		t.Fatalf("应写入 0，实际 %q", got)
-	}
-}
-
-// TestRateLimitsPutIgnoresUnknownKeys：未知键忽略，不报错、不写入。
+// TestRateLimitsPutIgnoresUnknownKeys：未知键（含旧键）忽略，不报错、不写入。
 func TestRateLimitsPutIgnoresUnknownKeys(t *testing.T) {
 	d, store := newRateDomain(t)
-	body := `{"rate_not_a_key":"5","rate_login_max_attempts":"6"}`
+	body := `{"rate_not_a_key":"5","rate_global_rps":"9","rate_ip_per_minute":"150"}`
 	code, resp := callRateLimits(t, d, http.MethodPut, body)
 	if code != http.StatusOK {
 		t.Fatalf("未知键应被忽略而非报错，得到 %d body=%v", code, resp)
 	}
-	if _, ok := store.vals["rate_not_a_key"]; ok {
-		t.Fatal("未知键不应写入 site_configs")
+	for _, k := range []string{"rate_not_a_key", "rate_global_rps"} {
+		if _, ok := store.vals[k]; ok {
+			t.Fatalf("未知键 %s 不应写入 site_configs", k)
+		}
 	}
-	if got := store.vals["rate_login_max_attempts"]; got != "6" {
+	if got := store.vals["rate_ip_per_minute"]; got != "150" {
 		t.Fatalf("已知键应照常写入，实际 %q", got)
 	}
 }
@@ -202,7 +189,7 @@ func TestRateLimitsPutIgnoresUnknownKeys(t *testing.T) {
 func TestRateLimitsPutBumpsConfigVersion(t *testing.T) {
 	d, _ := newRateDomain(t)
 	before := httpx.RateConfigVersion()
-	callRateLimits(t, d, http.MethodPut, `{"rate_login_max_attempts":"9"}`)
+	callRateLimits(t, d, http.MethodPut, `{"rate_ip_per_minute":"400"}`)
 	after := httpx.RateConfigVersion()
 	if after <= before {
 		t.Fatalf("保存后版本号应推进：before=%d after=%d", before, after)

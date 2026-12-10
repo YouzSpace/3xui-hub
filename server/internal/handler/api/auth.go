@@ -106,6 +106,14 @@ func (h *Handler) handleLogin(c *gin.Context) {
 		return
 	}
 
+	// 人机验证（Issue #187 不足 7，最轻档）：provider 未配置时直接放行（与注册同口径，
+	// verifyCaptchaPayload 对 not-enabled 返回 true）。配置后不带有效 payload 一律拒。
+	turnstileToken, _ := input["turnstile_token"].(string)
+	if !h.captchaGate(c, turnstileToken) {
+		fail(c, "请先完成人机验证", 400)
+		return
+	}
+
 	user, err := h.store.UserByToken(ctx, token)
 	if err != nil && !IsNoRows(err) {
 		h.logger.Printf("login 查询 user 失败: %v", err)
@@ -138,6 +146,14 @@ func (h *Handler) handleLoginEmail(c *gin.Context) {
 	// PHP 的判定是 !$email || !$password：null / 空串 / "0" / 0 都算未填。
 	if !emailOK || !passwordOK || phpFalsy(input["email"]) || phpFalsy(input["password"]) {
 		fail(c, "邮箱和密码必填", 400)
+		return
+	}
+
+	// 人机验证（Issue #187 不足 7，最轻档）：provider 未配置时直接放行（与注册同口径）。
+	// 配置后不带有效 payload 一律拒 —— 弱密码撞库 / 自动化撞 token 的机器门槛。
+	turnstileToken, _ := input["turnstile_token"].(string)
+	if !h.captchaGate(c, turnstileToken) {
+		fail(c, "请先完成人机验证", 400)
 		return
 	}
 

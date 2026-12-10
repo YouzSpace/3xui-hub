@@ -208,6 +208,48 @@ func (c *DBCache) Increment(ctx context.Context, key string) (int64, bool, error
 	return n, true, nil
 }
 
+// BumpWindow 原子地把 key 在固定窗口内的计数 +1，返回 (当前计数, 窗口结束时刻)。
+//
+// 全局限流（Issue #187）的计数后端：与 PHP 共存同一张 cache 表，但键由 Go 独占
+// （rate:global:*），不与 Laravel 的键冲突。首次命中开新窗（expiration = now+window，
+// value = i:1;）；窗口未过期则计数原子累加、expiration 不动（固定窗口：窗口从第一次
+// 命中开始算，不因后续命中顺延）。两条 SQL，无需事务：upsert 本身按行原子。
+//
+// 行值不是 "i:N;" 标量整数时（键被其它写入方占用 / 历史残留）不报错，
+// 计数直接重置回 i:1;（自愈）—— 保证任何情况下该键都能继续工作。
+func (c *DBCache) BumpWindow(ctx context.Context, key string, window time.Duration) (int64, time.Time, error) {
+	full := c.fullKey(key)
+	nowUnix := c.now().Unix()
+	end := c.now().Add(window).Unix()
+	if _, err := c.db.ExecContext(ctx,
+		"INSERT INTO cache (`key`, value, expiration) VALUES (?, ?, ?) "+
+			"ON DUPLICATE KEY UPDATE "+
+			// 窗口内计数 +1；REGEXP 守卫保证 CAST 只吃 "i:N;" 形态的值，
+			// 脏值（键被别的写入方占用 / 历史残留）不报错、直接重置回 i:1;（自愈）。
+			"value = IF(expiration <= ?, VALUES(value), "+
+			"IF(value REGEXP '^i:[0-9]+;$', CONCAT('i:', CAST(SUBSTRING(value, 3, LENGTH(value) - 3) AS UNSIGNED) + 1, ';'), VALUES(value))), "+
+			"expiration = IF(expiration <= ?, VALUES(expiration), expiration)",
+		full, phpSerializeScalar(int64(1)), end, nowUnix, nowUnix); err != nil {
+		return 0, time.Time{}, fmt.Errorf("cache bump %q: %w", key, err)
+	}
+	var value string
+	var expiration int64
+	err := c.db.QueryRowContext(ctx,
+		"SELECT value, expiration FROM cache WHERE `key` = ?", full).Scan(&value, &expiration)
+	if err != nil {
+		return 0, time.Time{}, fmt.Errorf("cache bump %q: %w", key, err)
+	}
+	v, err := phpUnserializeScalar(value)
+	if err != nil {
+		return 0, time.Time{}, fmt.Errorf("cache bump %q: %w", key, err)
+	}
+	n, ok := v.(int64)
+	if !ok {
+		return 0, time.Time{}, fmt.Errorf("cache bump %q: 值不是整数: %q", key, value)
+	}
+	return n, time.Unix(expiration, 0), nil
+}
+
 // ---- PHP serialize/unserialize（只覆盖本包写入的标量）----
 
 // phpSerializeScalar 生成 PHP serialize() 文本。

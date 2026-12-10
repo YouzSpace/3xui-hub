@@ -2,13 +2,13 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 
 /**
- * 安全 · 限流规则页。
+ * 安全 · 限流规则页（Issue #187 限流参数减负：42 → 4）。
  *
  * 守三件事：
- *  1. 9 组卡片都渲染出来，开关 + 参数键齐全；
- *  2. 开关关闭时该组参数输入框 disabled（值保留，重新打开不用重填）；
- *  3. 保存提交的是一份「全部键都是 '0'/'1' 或 0~1000000 整数串」的对象；
- *     非法值前端就拦下，不发请求。
+ *  1. 3 张卡片都渲染出来，4 个参数键齐全（无开关 —— 开关已随旧参数一起收敛）；
+ *  2. 后端值回填（缺省展示默认值）；
+ *  3. 保存提交的是一份「全部键都是 1~1000000 整数串」的对象；
+ *     非法值（0 / 空 / 超上限）前端就拦下，不发请求。
  */
 
 const { adminApi, toast } = vi.hoisted(() => ({
@@ -20,7 +20,7 @@ vi.mock('@/components/ui/Toast.vue', () => ({ default: { template: '<div />' }, 
 
 import RateLimit from '@/views/admin/RateLimit.vue'
 
-const GROUP_KEYS = ['login', 'token', 'register', 'verify', 'payment_notify', 'payment_ops', 'sub_reset', 'admin_login', 'global']
+const GROUP_KEYS = ['global', 'login', 'register']
 
 const mountPage = async (server = {}) => {
   adminApi.getRateLimits = vi.fn(() => Promise.resolve(server))
@@ -37,72 +37,61 @@ beforeEach(() => {
 })
 
 describe('RateLimit.vue — 渲染', () => {
-  it('渲染 9 组卡片，每组都有关闭/开启开关', async () => {
+  it('渲染 3 张卡片、4 个输入框，没有开关', async () => {
     const wrapper = await mountPage({})
     const cards = wrapper.findAll('[data-group]')
-    expect(cards).toHaveLength(9)
+    expect(cards).toHaveLength(3)
     expect(cards.map((c) => c.attributes('data-group'))).toEqual(GROUP_KEYS)
-    for (const key of GROUP_KEYS) {
-      expect(wrapper.find(`[data-test="toggle-${key}"]`).exists()).toBe(true)
+    for (const key of [
+      'rate_ip_per_minute',
+      'rate_login_max_attempts',
+      'rate_login_lock_seconds',
+      'rate_register_ip_hourly',
+    ]) {
+      expect(inputByKey(wrapper, key).exists()).toBe(true)
     }
-    // 全量键数：9 个组开关 + 取挑战子开关 1 个 + 21 个参数键
-    expect(Number(wrapper.find('.rl-groups').attributes('data-keys'))).toBe(31)
+    expect(wrapper.find('[data-test^="toggle-"]').exists()).toBe(false)
+    // 全量键数：4
+    expect(Number(wrapper.find('.rl-groups').attributes('data-keys'))).toBe(4)
     wrapper.unmount()
   })
 
-  it('后端值回填：关闭的组显示关闭状态', async () => {
-    const wrapper = await mountPage({ rate_login_enabled: '0', rate_login_max_attempts: '8' })
+  it('后端值回填：缺省时展示默认值', async () => {
+    const wrapper = await mountPage({ rate_ip_per_minute: '200', rate_login_max_attempts: '8' })
+    expect(inputByKey(wrapper, 'rate_ip_per_minute').element.value).toBe('200')
     expect(inputByKey(wrapper, 'rate_login_max_attempts').element.value).toBe('8')
-    expect(wrapper.find('[data-test="toggle-login"]').element.checked).toBe(false)
-    wrapper.unmount()
-  })
-})
-
-describe('RateLimit.vue — 开关关闭时置灰', () => {
-  it('关闭的组输入 disabled，其它组不受影响', async () => {
-    const wrapper = await mountPage({ rate_login_enabled: '0' })
-    expect(inputByKey(wrapper, 'rate_login_max_attempts').element.disabled).toBe(true)
-    expect(inputByKey(wrapper, 'rate_login_lock_seconds').element.disabled).toBe(true)
-    // 其它组仍可编辑
-    expect(inputByKey(wrapper, 'rate_token_login_per_minute').element.disabled).toBe(false)
-    wrapper.unmount()
-  })
-
-  it('重新打开开关后输入恢复可编辑，且原值保留', async () => {
-    const wrapper = await mountPage({ rate_login_enabled: '0', rate_login_max_attempts: '7' })
-    await wrapper.find('[data-test="toggle-login"]').setValue(true, true)
-    await flushPromises()
-    const el = inputByKey(wrapper, 'rate_login_max_attempts')
-    expect(el.element.disabled).toBe(false)
-    expect(el.element.value).toBe('7')
+    expect(inputByKey(wrapper, 'rate_login_lock_seconds').element.value).toBe('300')
+    expect(inputByKey(wrapper, 'rate_register_ip_hourly').element.value).toBe('10')
     wrapper.unmount()
   })
 })
 
 describe('RateLimit.vue — 保存', () => {
-  it('保存提交全部键，开关为 0/1 字符串、参数为整数串', async () => {
-    const wrapper = await mountPage({ rate_login_enabled: '0' })
+  it('保存提交全部 4 键，值为整数串', async () => {
+    const wrapper = await mountPage({})
     const btn = wrapper.findAll('button').find((b) => b.text().includes('保存'))
     await btn.trigger('click')
     await flushPromises()
 
     expect(adminApi.saveRateLimits).toHaveBeenCalledTimes(1)
     const payload = adminApi.saveRateLimits.mock.calls[0][0]
-    expect(payload.rate_login_enabled).toBe('0')
-    expect(payload.rate_token_login_enabled).toBe('1')
-    expect(payload.rate_captcha_challenge_enabled).toBe('1')
-    expect(payload.rate_global_max_ips).toBe('20000')
+    expect(Object.keys(payload).sort()).toEqual([
+      'rate_ip_per_minute',
+      'rate_login_lock_seconds',
+      'rate_login_max_attempts',
+      'rate_register_ip_hourly',
+    ])
+    expect(payload.rate_ip_per_minute).toBe('300')
     for (const [k, v] of Object.entries(payload)) {
-      expect(typeof v, k).toBe('string')
-      if (k.endsWith('_enabled')) expect(['0', '1']).toContain(v)
-      else expect(v).toMatch(/^\d+$/)
+      expect(v, k).toMatch(/^\d+$/)
     }
     expect(toast.success).toHaveBeenCalled()
     wrapper.unmount()
   })
 
-  it('参数非法（超上限）就地拦下，不发请求', async () => {
-    const wrapper = await mountPage({ rate_global_rps: '9999999' })
+  it('参数为 0 就地拦下，不发请求', async () => {
+    const wrapper = await mountPage({})
+    await inputByKey(wrapper, 'rate_ip_per_minute').setValue('0')
     const btn = wrapper.findAll('button').find((b) => b.text().includes('保存'))
     await btn.trigger('click')
     await flushPromises()
@@ -113,9 +102,8 @@ describe('RateLimit.vue — 保存', () => {
   })
 
   it('参数为空就地拦下，不发请求', async () => {
-    const wrapper = await mountPage({ rate_global_burst: '' })
-    const input = inputByKey(wrapper, 'rate_global_burst')
-    await input.setValue('')
+    const wrapper = await mountPage({})
+    await inputByKey(wrapper, 'rate_ip_per_minute').setValue('')
     const btn = wrapper.findAll('button').find((b) => b.text().includes('保存'))
     await btn.trigger('click')
     await flushPromises()
@@ -127,10 +115,9 @@ describe('RateLimit.vue — 保存', () => {
 
   it('输入阶段剔除非数字字符', async () => {
     const wrapper = await mountPage({})
-    const input = inputByKey(wrapper, 'rate_global_rps')
-    await input.setValue('-1a2')
+    await inputByKey(wrapper, 'rate_ip_per_minute').setValue('-1a2')
     await flushPromises()
-    expect(inputByKey(wrapper, 'rate_global_rps').element.value).toBe('12')
+    expect(inputByKey(wrapper, 'rate_ip_per_minute').element.value).toBe('12')
     wrapper.unmount()
   })
 })

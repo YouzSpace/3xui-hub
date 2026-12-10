@@ -51,6 +51,6 @@ describe('useAuthStore', () => {
     const data = await auth.login('sub_input')
     expect(data.access_token).toBe('tok-xyz')
     expect(auth.token).toBe('tok-xyz')
-    expect(loginMock).toHaveBeenCalledWith('sub_input')
+    expect(loginMock).toHaveBeenCalledWith('sub_input', undefined)
   })
 })

@@ -153,6 +153,14 @@ func (h *Handler) handleAuthCheck(c *gin.Context) {
 	success(c, jo("user_id", u.ID))
 }
 
+// IsSharedExit 供全局限流查询（cmd/server 装配时注入 httpx.GlobalRateLimiter）：
+// 该 IP 是否已被认定为共享出口（CDN 未还原真实 IP / 大 NAT）。
+// 判定表由 code_ip / register 的 observe 维护，这里只读不写 —— 全局中间件
+// 在鉴权之前运行，拿不到账号，无法登记。
+func (h *Handler) IsSharedExit(ip string) bool {
+	return h.sharedExits.isShared(ip)
+}
+
 // currentUser 取中间件注入的用户（鉴权组内必然非 nil）。
 func currentUser(c *gin.Context) *User {
 	if v, ok := c.Get(ctxUserKey); ok {
