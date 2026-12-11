@@ -147,7 +147,7 @@ func plan15Call(t *testing.T, engine *gin.Engine, method, path, body string) pla
 	}
 	rec := httptest.NewRecorder()
 	engine.ServeHTTP(rec, req)
-		var resp plan15Response
+	var resp plan15Response
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("%s %s 响应不是合法 JSON: %v（body=%s）", method, path, err, rec.Body.String())
 	}
@@ -166,6 +166,24 @@ func plan15RawRegionIDs(t *testing.T, db *sql.DB, planID uint64) sql.NullString 
 		t.Fatalf("读取 plans.region_ids 失败: %v", err)
 	}
 	return raw
+}
+
+// plan15RawRegionIDsEqual 判断库里的 JSON 列语义上等于 want。
+//
+// 不比字符串：JSON 列的文本形态由服务端决定 —— MySQL 8 回显 "[1, 3]"（带空格），
+// MariaDB 11.8 回显 "[1,3]"（紧凑）。生产与本机集成测试都跑 MariaDB 11.8，
+// 按空格形态断言必然失败，而那跟被测代码无关。该钉的是「存进去的是哪些 id」。
+func plan15RawRegionIDsEqual(t *testing.T, db *sql.DB, planID uint64, want ...int64) {
+	t.Helper()
+	raw := plan15RawRegionIDs(t, db, planID)
+	if !raw.Valid {
+		t.Fatalf("库里 region_ids 为 NULL，期望 %v", want)
+	}
+	var got []int64
+	if err := json.Unmarshal([]byte(raw.String), &got); err != nil {
+		t.Fatalf("库里 region_ids 不是合法 JSON 数组（%q）: %v", raw.String, err)
+	}
+	plan15RequireRegionIDs(t, got, want...)
 }
 
 func plan15RequireRegionIDs(t *testing.T, got []int64, want ...int64) {
@@ -201,10 +219,7 @@ func TestPlan15CreateWithRegionIDs(t *testing.T) {
 	}
 	plan15RequireRegionIDs(t, created.RegionIDs, 1, 3)
 
-	raw := plan15RawRegionIDs(t, db, created.ID)
-	if !raw.Valid || raw.String != "[1, 3]" {
-		t.Fatalf("库里 region_ids = %q（valid=%v），期望 [1, 3]", raw.String, raw.Valid)
-	}
+	plan15RawRegionIDsEqual(t, db, created.ID, 1, 3)
 
 	// 列表接口同样要带上 region_ids（读路径扫的是同一列）。
 	list := plan15Call(t, engine, http.MethodGet, "/admin-api/plans?all=1", "")
@@ -270,9 +285,7 @@ func TestPlan15UpdateRegionIDsOnlyWhenProvided(t *testing.T) {
 	if upd.Code != 0 {
 		t.Fatalf("改价格失败: code=%d msg=%s", upd.Code, upd.Msg)
 	}
-	if raw := plan15RawRegionIDs(t, db, created.ID); !raw.Valid || raw.String != "[1, 2]" {
-		t.Fatalf("只改价格不该动地区，库里 region_ids = %q（valid=%v）", raw.String, raw.Valid)
-	}
+	plan15RawRegionIDsEqual(t, db, created.ID, 1, 2)
 
 	// 传空数组 → 改成不限地区（NULL）。
 	upd = plan15Call(t, engine, http.MethodPut, path,

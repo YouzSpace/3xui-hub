@@ -13,7 +13,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 )
@@ -221,22 +220,25 @@ func TestStd02AddItemsAndNormalize(t *testing.T) {
 
 	task := createTask(t, svc, TypeTrafficSync, []string{"node:1"}, 3)
 
-	// ⚠️ 已核实的生产代码 bug（交付报告 待拍板 #3）：
-	// AddItems 的 UPDATE 语句只有 2 个占位符（total 的子查询 + updated_at），
-	// 但传了 3 个参数（taskID, now, now）—— 第三个参数（时间）被绑到 id 上，
-	// MySQL 报 1292 Truncated incorrect DOUBLE value，整个事务回滚。
-	// 当前仓库里没有任何生产调用点，所以线上没炸；一旦有人接上「追加子项」就会必现。
+	// AddItems：去重后追加，total 回填成「子项实际条数」。
 	//
-	// 这里锁现状：修好之后本用例会红，届时把断言改成「成功 + total=3」即可。
-	err := svc.AddItems(ctx, task.ID, []string{"node:2", "node:2", "node:3"})
-	if err == nil {
-		t.Fatal("AddItems 当前应报错（SQL 参数个数与占位符不匹配，见代码注释）；若已修复请更新本用例")
+	// 历史上这里锁的是「AddItems 必报错」的现状 —— 当时 UPDATE 只有 2 个占位符却传了
+	// 3 个参数（第三个时间被绑到 id 上，MySQL 报 1292），因为仓库里没有生产调用点所以
+	// 线上没炸。那条 SQL 已经修好（`... updated_at = ? WHERE id = ?`），所以断言改成
+	// 正确行为：追加成功、去重、total 回填。
+	if err := svc.AddItems(ctx, task.ID, []string{"node:2", "node:2", "node:3"}); err != nil {
+		t.Fatalf("AddItems 失败: %v", err)
 	}
-	if !strings.Contains(err.Error(), "1292") && !strings.Contains(err.Error(), "DOUBLE") {
-		t.Logf("AddItems 报错文案变了（%v），但确实是错误路径", err)
+	// 原有 node:1 + 新增 node:2 / node:3（node:2 重复只算一条）= 3。
+	if got := countRows(t, db, "SELECT COUNT(*) FROM async_task_items WHERE task_id = ?", task.ID); got != 3 {
+		t.Fatalf("追加后子项数应为 3（node:2 去重），实际 %d", got)
 	}
-	if got := countRows(t, db, "SELECT COUNT(*) FROM async_task_items WHERE task_id = ?", task.ID); got != 1 {
-		t.Fatalf("AddItems 失败后子项数应保持 1，实际 %d（事务没回滚）", got)
+	var total int
+	if err := db.QueryRow("SELECT total FROM async_tasks WHERE id = ?", task.ID).Scan(&total); err != nil {
+		t.Fatalf("读 total 失败: %v", err)
+	}
+	if total != 3 {
+		t.Fatalf("total 应回填为 3，实际 %d", total)
 	}
 
 	// 去重归一本身是对的（Create 走的是同一条 normalizeItemKeys）。

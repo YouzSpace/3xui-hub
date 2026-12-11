@@ -318,7 +318,7 @@ func TestEnsureSchemaRegionsIdempotent(t *testing.T) {
 		Scan(&inboundRegionType, &inboundRegionNullable); err != nil {
 		t.Fatalf("ensureSchema 没给 xray_inbounds 加 region_id 列: %v", err)
 	}
-	if inboundRegionType != "bigint unsigned" {
+	if normColumnType(inboundRegionType) != "bigint unsigned" {
 		t.Fatalf("xray_inbounds.region_id 类型 = %s，期望 bigint unsigned", inboundRegionType)
 	}
 	if inboundRegionNullable != "YES" {
@@ -343,7 +343,7 @@ func TestEnsureSchemaRegionsIdempotent(t *testing.T) {
 		Scan(&regionIDsType, &regionIDsNullable); err != nil {
 		t.Fatalf("ensureSchema 没给 plans 加 region_ids 列: %v", err)
 	}
-	if regionIDsType != "json" {
+	if normColumnType(regionIDsType) != "json" {
 		t.Fatalf("plans.region_ids 类型 = %s，期望 json", regionIDsType)
 	}
 	if regionIDsNullable != "YES" {

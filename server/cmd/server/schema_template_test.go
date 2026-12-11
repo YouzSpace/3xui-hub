@@ -57,7 +57,7 @@ func TestEnsureSchemaXrayTemplatesIdempotent(t *testing.T) {
 		Scan(&columnType, &nullable, &columnDefault); err != nil {
 		t.Fatalf("ensureSchema 没给 nodes 加 is_custom_config 列: %v", err)
 	}
-	if columnType != "tinyint" {
+	if normColumnType(columnType) != "tinyint" {
 		t.Fatalf("nodes.is_custom_config 类型 = %s，期望 tinyint", columnType)
 	}
 	if nullable != "NO" {
@@ -100,7 +100,7 @@ func TestEnsureSchemaDispatchModeColumns(t *testing.T) {
 	}
 
 	mode := read("nodes", "dispatch_mode")
-	if mode.columnType != "varchar(16)" || mode.nullable != "NO" || mode.def != "inherit" {
+	if mode.columnType != "varchar(16)" || mode.nullable != "NO" || normColumnDefault(mode.def) != "inherit" {
 		t.Fatalf("nodes.dispatch_mode = %+v，期望 varchar(16) NOT NULL DEFAULT 'inherit'", mode)
 	}
 	strict := read("regions", "strict")
