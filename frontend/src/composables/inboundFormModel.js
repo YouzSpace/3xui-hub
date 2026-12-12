@@ -112,6 +112,30 @@ export const emptyForm = () => ({
   tls_server_name: '',
   tls_certificate: '',
   tls_key: '',
+  // TLS 入站参数（对齐 3x-ui TlsStreamSettingsSchema）。
+  // 全部默认空 = 「跟随内核默认」：保存时不提交空值，库里也就不会落键（内核按自己默认走）。
+  tls_min_version: '',
+  tls_max_version: '',
+  // alpn / 曲线是「空数组也有含义」的多选：[] 可能是「管理员显式清空」也可能是「库里压根没有」。
+  // 两个 *_touched 是纯表单状态（不进 payload）：回显库值为空时为 false，管理员动过多选才置 true。
+  // 只有 touched 才把空数组提交上去 —— 否则编辑老入站会凭空写入 alpn: []。
+  tls_alpn: [],
+  tls_alpn_touched: false,
+  tls_reject_unknown_sni: false,
+  tls_disable_system_root: false,
+  tls_session_resumption: false,
+  // 库里原本为 true 的开关：取消勾选时必须显式提交 false，否则后端「没带 = 沿用旧值」关不掉。
+  tls_bools_had_true: false,
+  // 高级可选（折叠区）：留空 = 不落键
+  tls_cipher_suites: '',
+  tls_ech_server_keys: '',
+  tls_ech_config_list: '',
+  tls_master_key_log: '',
+  tls_curve_preferences: [],
+  tls_curve_touched: false,
+  tls_fingerprint: '',
+  tls_pinned_peer_cert_sha256: '',
+  tls_verify_peer_cert_by_name: '',
   ss_method: '2022-blake3-aes-256-gcm',
   ss_password: '',
   // socks / http（传统代理）：单组账号密码，密码编辑时留空 = 不改
@@ -284,6 +308,29 @@ export const formFromInbound = (ib) => ({
   tls_server_name: ib.tls_server_name || '',
   tls_certificate: '',
   tls_key: '',
+  // TLS 新字段回显：库里有值用库值；没有就留空（表单显示「跟随内核默认」）。
+  // 不回落硬编码默认 —— 否则「编辑老入站不改配置」也会把默认值写进库。
+  tls_min_version: ib.tls_min_version || '',
+  tls_max_version: ib.tls_max_version || '',
+  // 库里有值 → 回显并把 touched 置 true（原样保存要把它带回去，不然会被当成「没带」）；
+  // 库里没有 → [] + touched=false（保存时不提交，后端不落键）。
+  tls_alpn: Array.isArray(ib.tls_alpn) ? [...ib.tls_alpn] : [],
+  // 注意：呈现层把「库里没有 alpn 键」也回成 []（arrayValues 的口径），前端分不出
+  // 「没有」和「显式 []」——所以只有非空才算有过值。编辑老入站因此绝不会提交 alpn。
+  tls_alpn_touched: Array.isArray(ib.tls_alpn) && ib.tls_alpn.length > 0,
+  tls_reject_unknown_sni: !!ib.tls_reject_unknown_sni,
+  tls_disable_system_root: !!ib.tls_disable_system_root,
+  tls_session_resumption: !!ib.tls_session_resumption,
+  tls_bools_had_true: !!(ib.tls_reject_unknown_sni || ib.tls_disable_system_root || ib.tls_session_resumption),
+  tls_cipher_suites: ib.tls_cipher_suites || '',
+  tls_ech_server_keys: ib.tls_ech_server_keys || '',
+  tls_ech_config_list: ib.tls_ech_config_list || '',
+  tls_master_key_log: ib.tls_master_key_log || '',
+  tls_curve_preferences: Array.isArray(ib.tls_curve_preferences) ? [...ib.tls_curve_preferences] : [],
+  tls_curve_touched: Array.isArray(ib.tls_curve_preferences) && ib.tls_curve_preferences.length > 0,
+  tls_fingerprint: ib.tls_fingerprint || '',
+  tls_pinned_peer_cert_sha256: Array.isArray(ib.tls_pinned_peer_cert_sha256) ? ib.tls_pinned_peer_cert_sha256.join(', ') : '',
+  tls_verify_peer_cert_by_name: ib.tls_verify_peer_cert_by_name || '',
   ss_method: ib.ss_method || '2022-blake3-aes-256-gcm',
   // 回显落库的服务端 PSK：后端保存时可能自动生成（2022 档），编辑时必须带回来，
   // 否则「不改留空」会让人以为密码还在、实际提交空串。

@@ -117,6 +117,22 @@ func presentXrayInbound(ib *XrayInboundRecord, userCounts map[string]int64) *jsO
 		"xhttp_xmux_h_keep_alive_period", jsonDefaultString(xs, "", "xmux", "hKeepAlivePeriod"),
 		"tls_server_name", nullablePath(stream, "tlsSettings", "serverName"),
 		"has_tls_cert", jsonArrayLen(jsonGet(stream, "tlsSettings", "certificates")) > 0,
+		// TLS 入站新字段回显（对齐 3x-ui 表单口径）：编辑时表单要能显示当前生效值。
+		// 库里没有的键回落空串 / 空数组 —— 前端据此显示「跟随内核默认」。
+		"tls_min_version", jsonDefaultString(jsonGet(stream, "tlsSettings"), "", "minVersion"),
+		"tls_max_version", jsonDefaultString(jsonGet(stream, "tlsSettings"), "", "maxVersion"),
+		"tls_alpn", arrayValues(jsonGet(stream, "tlsSettings", "alpn")),
+		"tls_reject_unknown_sni", jsonBoolAt(stream, "tlsSettings", "rejectUnknownSni"),
+		"tls_disable_system_root", jsonBoolAt(stream, "tlsSettings", "disableSystemRoot"),
+		"tls_session_resumption", jsonBoolAt(stream, "tlsSettings", "enableSessionResumption"),
+		"tls_cipher_suites", jsonDefaultString(jsonGet(stream, "tlsSettings"), "", "cipherSuites"),
+		"tls_ech_server_keys", jsonDefaultString(jsonGet(stream, "tlsSettings"), "", "echServerKeys"),
+		"tls_ech_config_list", jsonDefaultString(jsonGet(stream, "tlsSettings", "settings"), "", "echConfigList"),
+		"tls_master_key_log", jsonDefaultString(jsonGet(stream, "tlsSettings"), "", "masterKeyLog"),
+		"tls_curve_preferences", arrayValues(jsonGet(stream, "tlsSettings", "curvePreferences")),
+		"tls_fingerprint", jsonDefaultString(jsonGet(stream, "tlsSettings", "settings"), "", "fingerprint"),
+		"tls_pinned_peer_cert_sha256", arrayValues(jsonGet(stream, "tlsSettings", "settings", "pinnedPeerCertSha256")),
+		"tls_verify_peer_cert_by_name", jsonDefaultString(jsonGet(stream, "tlsSettings", "settings"), "", "verifyPeerCertByName"),
 		"ss_method", ssMethod(ib, settings),
 		"ss_password_set", ssPasswordSet(ib, settings),
 		// ss 的服务端 PSK 回显原文：它不是「管理员私有」的密钥 —— 每个用户的订阅链接里
