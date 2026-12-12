@@ -51,6 +51,13 @@ describe('useAuthStore', () => {
     const data = await auth.login('sub_input')
     expect(data.access_token).toBe('tok-xyz')
     expect(auth.token).toBe('tok-xyz')
-    expect(loginMock).toHaveBeenCalledWith('sub_input')
+    // 第二个参数是人机验证 payload（入口开关关闭时为 undefined）
+    expect(loginMock.mock.calls[0][0]).toBe('sub_input')
+  })
+
+  it('login forwards the captcha payload', async () => {
+    const auth = useAuthStore()
+    await auth.login('sub_input', 'captcha-payload')
+    expect(loginMock).toHaveBeenCalledWith('sub_input', 'captcha-payload')
   })
 })

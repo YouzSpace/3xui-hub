@@ -17,14 +17,15 @@ export const useAuthStore = defineStore('auth', () => {
     else localStorage.removeItem('access_token')
   }
 
-  const login = async (inputToken) => {
-    const data = await userApi.login(inputToken)
+  // turnstileToken 可为空：后台对应入口开关关闭时不校验。
+  const login = async (inputToken, turnstileToken) => {
+    const data = await userApi.login(inputToken, turnstileToken)
     setToken(data.access_token)
     return data
   }
 
-  const loginEmail = async (email, password) => {
-    const data = await userApi.loginEmail(email, password)
+  const loginEmail = async (email, password, turnstileToken) => {
+    const data = await userApi.loginEmail(email, password, turnstileToken)
     setToken(data.access_token)
     return data
   }

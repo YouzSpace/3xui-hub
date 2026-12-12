@@ -53,7 +53,27 @@ const form = ref({
   altcha_ttl_minutes: '',
   cap_endpoint: '',
   cap_site_key: '',
+  captcha_on_register: '0',
+  captcha_on_send_code: '0',
+  captcha_on_user_email_login: '0',
+  captcha_on_user_token_login: '0',
+  captcha_on_forgot_password: '0',
+  captcha_on_admin_login: '0',
 })
+
+/**
+ * 入口开关：配了服务商不等于处处强制，每个入口单独开。
+ * 值统一用 '1'/'0' 字符串（后端 validator 只收这两个值），
+ * 不用 v-model 直接绑 checkbox 的布尔值 —— 那样会把 true/false 写进配置。
+ */
+const SCOPES = [
+  { key: 'captcha_on_register', label: '注册', hint: '注册账号时校验（邮箱模式下发码那步已校验过的，注册不再重复）' },
+  { key: 'captcha_on_send_code', label: '发送邮箱验证码', hint: '注册 / 找回密码共用的发码接口' },
+  { key: 'captcha_on_user_email_login', label: '用户邮箱登录', hint: '用户端用邮箱 + 密码登录' },
+  { key: 'captcha_on_user_token_login', label: '用户 Token 登录', hint: '用户端用订阅 Token 登录' },
+  { key: 'captcha_on_forgot_password', label: '找回密码发码', hint: '忘记密码时发送验证码' },
+  { key: 'captcha_on_admin_login', label: '管理员登录', hint: '后台登录页' },
+]
 const loading = ref(false)
 const saving = ref(false)
 // 密钥类字段回显的是解密后的明文；留空提交表示「不改」，避免改个 site key 把密钥清掉
@@ -103,7 +123,11 @@ async function save() {
 
   saving.value = true
   try {
+    const scopes = {}
+    for (const s of SCOPES) scopes[s.key] = form.value[s.key] === '1' ? '1' : '0'
     await adminApi.saveCaptcha({
+      // 入口开关：始终提交完整 6 个键，避免「只改开关却没带某个键」时漏写
+      ...scopes,
       captcha_provider: p,
       captcha_fallback: fb,
       turnstile_site_key: form.value.turnstile_site_key.trim(),
@@ -171,6 +195,36 @@ onMounted(load)
         <Badge variant="info">说明</Badge>
         不启用时登录和注册完全不受影响，适合还没准备好 key 的部署。
       </p>
+
+      <!-- 入口开关：只拦你勾选的地方，避免「只想挡注册」却让管理员登录也算一遍 -->
+      <div class="cap-group" data-test="captcha-scopes">
+        <h2 class="cap-group-title">在哪些入口启用</h2>
+        <p class="cap-hint">
+          勾选的入口在用户提交前要求完成验证；没勾的入口即使上面选了服务商也直接放行。
+          还没选服务商时，这里的开关不会生效。
+        </p>
+        <div class="cap-scope-list">
+          <label
+            v-for="s in SCOPES"
+            :key="s.key"
+            class="cap-scope"
+            :class="{ 'cap-scope--disabled': !enabled }"
+          >
+            <input
+              type="checkbox"
+              class="cap-scope-input"
+              :data-test="`scope-${s.key}`"
+              :checked="form[s.key] === '1'"
+              :disabled="loading || saving || !enabled"
+              @change="form[s.key] = $event.target.checked ? '1' : '0'"
+            />
+            <span class="cap-scope-body">
+              <span class="cap-scope-label">{{ s.label }}</span>
+              <span class="cap-scope-hint">{{ s.hint }}</span>
+            </span>
+          </label>
+        </div>
+      </div>
 
       <template v-if="showTurnstile">
         <div class="cap-group">
@@ -355,6 +409,42 @@ onMounted(load)
   background: var(--bg-elevated);
   font-family: var(--font-mono, monospace);
   font-size: 11px;
+}
+.cap-scope-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+.cap-scope {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.cap-scope--disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.cap-scope-input {
+  margin-top: 2px;
+  accent-color: var(--primary);
+}
+.cap-scope-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cap-scope-label {
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+}
+.cap-scope-hint {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
 }
 @media (max-width: 767px) {
   .cap-head {

@@ -6,6 +6,7 @@ package task
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -264,7 +265,7 @@ func (r *commandRunner) renderNotify(ctx context.Context, scene string, u *notif
 	siteTitle := r.siteConfig(ctx, "site_title", "ControlHub")
 	subURL := ""
 	if u.Token != "" {
-		subURL = "/api/sub/" + u.Token
+		subURL = r.subscriptionURL(ctx, u.Token)
 	}
 
 	planName := "无"
@@ -295,6 +296,35 @@ func (r *commandRunner) renderNotify(ctx context.Context, scene string, u *notif
 		Body:    strtr(body, vars),
 		ToType:  toType,
 	}
+}
+
+// subscriptionURL 把订阅链接拼成绝对地址（https://<主域>/api/sub/<token>）。
+//
+// 邮件在第三方客户端里打开：相对路径没有 origin，点开就是空白/404，用户以为订阅坏了。
+// 主域名查不到（还没配 domains 表）时退回相对路径，保持旧行为、不报错 ——
+// 宁可邮件里是个相对链接，也不要因为查域名失败把整封通知丢掉。
+//
+// 复用 r.deps.DB（命令运行器已有连接池），不新开连接。
+func (r *commandRunner) subscriptionURL(ctx context.Context, token string) string {
+	rel := "/api/sub/" + token
+	if r.deps.DB == nil {
+		return rel
+	}
+	var domain sql.NullString
+	err := r.deps.DB.QueryRowContext(ctx,
+		"SELECT domain FROM domains WHERE is_primary = 1 AND enabled = 1 ORDER BY id LIMIT 1").Scan(&domain)
+	if err != nil || !domain.Valid {
+		// sql.ErrNoRows = 还没配主域名，属于正常状态，不刷日志。
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			r.logf("读取主域名失败，订阅链接退回相对路径: %v", err)
+		}
+		return rel
+	}
+	domain.String = strings.TrimSpace(domain.String)
+	if domain.String == "" {
+		return rel
+	}
+	return "https://" + domain.String + rel
 }
 
 // mailClaimKey 对齐 MailNotifyService::claimKey()。

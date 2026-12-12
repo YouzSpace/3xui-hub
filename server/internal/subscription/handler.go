@@ -214,6 +214,12 @@ func (h *Handler) Show(c *gin.Context) {
 
 	c.Header("Content-Type", contentType)
 	c.Header("Subscription-Userinfo", userinfo)
+	// 正文随 User-Agent 变（UA 决定默认格式），中间缓存必须按 UA 分键，
+	// 否则「先来一个 Clash 客户端、再来一个浏览器」会拿到对方的格式。
+	c.Header("Vary", "User-Agent")
+	// 订阅里含用户流量与到期时间：不让 CDN / 浏览器把它缓存下来再发给别人。
+	// 进程内的 60 秒正文缓存（SUB_CACHE_SECONDS）是另一回事，不受这行影响。
+	c.Header("Cache-Control", "no-store")
 	c.Header("X-CH-Code", "0")
 	c.Header("X-CH-Msg", "ok")
 	// X-CH-Skipped：本次渲染因客户端能力缺口被跳过的节点数（issue #152）。
@@ -233,8 +239,11 @@ func (h *Handler) text(c *gin.Context, body string, code int, msg string) {
 }
 
 // textStatus 同 text()，但使用指定 HTTP 状态码（目前只有 429 用非 200）。
+//
+// 错误/限流正文同样不能被缓存：一次 429 被 CDN 缓存住，正常请求也会跟着吃 429。
 func (h *Handler) textStatus(c *gin.Context, status int, body string, code int, msg string) {
 	c.Header("Content-Type", "text/plain; charset=UTF-8")
+	c.Header("Cache-Control", "no-store")
 	c.Header("X-CH-Code", strconv.Itoa(code))
 	c.Header("X-CH-Msg", msg)
 	c.String(status, body)

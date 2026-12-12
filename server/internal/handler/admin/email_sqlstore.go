@@ -8,6 +8,7 @@ package admin
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -60,6 +61,21 @@ func (s *mailSQLStore) MailConfigMany(ctx context.Context, keys []string) (map[s
 		out[k] = v.String
 	}
 	return out, rows.Err()
+}
+
+// PrimaryDomain 取主域名（domains 表 is_primary=1 且 enabled=1 的第一行）。
+// 没有配置时返回空串（不报错）：调用方据此退回相对链接。
+func (s *mailSQLStore) PrimaryDomain(ctx context.Context) (string, error) {
+	var domain sql.NullString
+	err := s.db.QueryRowContext(ctx,
+		"SELECT domain FROM domains WHERE is_primary = 1 AND enabled = 1 ORDER BY id LIMIT 1").Scan(&domain)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return domain.String, nil
 }
 
 func (s *mailSQLStore) MailConfigSetMany(ctx context.Context, kv map[string]string) error {

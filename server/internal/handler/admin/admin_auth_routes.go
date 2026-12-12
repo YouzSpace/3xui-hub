@@ -148,7 +148,7 @@ func (h *AdminAuthRoutes) Login(c *gin.Context) {
 
 	// 人机验证：放在查库之前，没过就不碰凭据（省一次 bcrypt，也不给爆破方任何信号）。
 	// 未启用时 turnstileGate 直接返回 true，老部署行为不变。
-	if !h.captchaGate(c, body.TurnstileToken) {
+	if !h.captchaGate(c, body.TurnstileToken, "admin_login") {
 		h.loginFailure(c, ip, body.Username, "请先完成人机验证")
 		return
 	}

@@ -132,6 +132,8 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 		ProtocolSwitch: apiSwitcher,
 		UserHub:        userHub,
 		Logger:         logger,
+		// 人机验证入口开关的升级补写要直接写 site_configs（store 接口没有这个能力）。
+		DB: db,
 	})
 	apiHandler.Register(r)
 
@@ -277,7 +279,12 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 
 	// 人机验证配置独立成域：key 跟 SMTP 无关，后面接 hCaptcha/reCAPTCHA 都往这里加。
 	captchaStore := admin.NewMailSQLStoreWithKey(db, cfg.AppKey)
-	admin.NewCaptchaDomain(admin.CaptchaDeps{Store: captchaStore, AppKey: cfg.AppKey}).Register(adminGroup)
+	admin.NewCaptchaDomain(admin.CaptchaDeps{
+		Store:  captchaStore,
+		AppKey: cfg.AppKey,
+		DB:     db,
+		Logger: logger,
+	}).Register(adminGroup)
 
 	// 管理端路径前缀（安全改造 · 任务 C）：SET / GET /admin-path，保存后立即生效。
 	admin.NewAdminPathDomain(admin.AdminPathDeps{Store: captchaStore}).Register(adminGroup)

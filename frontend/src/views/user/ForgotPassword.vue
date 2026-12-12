@@ -2,11 +2,12 @@
 /**
  * 找回密码 — 与登录/注册同款精致优雅风格
  */
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import Input from '@/components/ui/Input.vue'
 import Icon from '@/components/ui/Icon.vue'
 import ThemeToggle from '@/components/ui/ThemeToggle.vue'
+import CaptchaWidget from '@/components/ui/CaptchaWidget.vue'
 import { useSiteConfigStore } from '@/stores/siteConfig'
 import { userApi } from '@/api/user'
 import { useToast } from '@/components/ui/Toast.vue'
@@ -14,6 +15,14 @@ import { useToast } from '@/components/ui/Toast.vue'
 const siteConfig = useSiteConfigStore()
 const router = useRouter()
 const toast = useToast()
+
+// 找回密码发码入口的开关（captcha_on_forgot_password）+ 服务商；
+// 任一缺失都不渲染、也不拦（后端 captchaGate 同口径）。
+const forgotProvider = computed(() =>
+  siteConfig.forgotCaptcha ? siteConfig.captchaProvider : '',
+)
+const captchaToken = ref('')
+const captchaRef = ref(null)
 
 const email = ref('')
 const emailCode = ref('')
@@ -46,9 +55,10 @@ const onReset = async () => {
 const sendEmailCode = async () => {
   if (!email.value.trim()) { toast.error('请输入邮箱'); return }
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.value.trim())) { toast.error('邮箱格式不正确'); return }
+  if (forgotProvider.value && !captchaToken.value) { toast.error('请先完成人机验证'); return }
   emailCodeSending.value = true
   try {
-    await userApi.sendResetCode(email.value.trim())
+    await userApi.sendResetCode(email.value.trim(), captchaToken.value)
     emailCodeCountdown.value = 60
     emailCodeTimer = setInterval(() => {
       emailCodeCountdown.value--
@@ -60,7 +70,14 @@ const sendEmailCode = async () => {
     toast.success('验证码已发送')
   } catch (e) {
     toast.error(e.message || '发送失败')
-  } finally { emailCodeSending.value = false }
+  } finally {
+    emailCodeSending.value = false
+    // token 一次性：发完（成功或失败）都换新的
+    if (forgotProvider.value) {
+      captchaToken.value = ''
+      captchaRef.value?.reset()
+    }
+  }
 }
 </script>
 
@@ -93,6 +110,16 @@ const sendEmailCode = async () => {
             <span>邮箱验证码</span>
             <span class="fp-field-tip">收不到邮箱？检查垃圾箱</span>
           </div>
+          <CaptchaWidget
+            v-if="forgotProvider"
+            ref="captchaRef"
+            v-model="captchaToken"
+            :provider="forgotProvider"
+            :fallback="siteConfig.captchaFallback"
+            :turnstile-site-key="siteConfig.turnstileSiteKey"
+            :cap-endpoint="siteConfig.capEndpoint"
+            :cap-site-key="siteConfig.capSiteKey"
+          />
           <div class="fp-captcha-row">
             <Input v-model="emailCode" placeholder="输入邮箱验证码" :disabled="loading" class="fp-captcha-input" />
             <button type="button" class="fp-send-code-btn" :disabled="emailCodeSending || emailCodeCountdown > 0" @click="sendEmailCode">

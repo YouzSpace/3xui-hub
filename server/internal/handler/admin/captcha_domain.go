@@ -15,15 +15,67 @@ package admin
 //   altcha_ttl_minutes   challenge 有效期（分钟），过期 payload 直接作废
 //   cap_endpoint         Cap 服务 API 地址，形如 http://127.0.0.1:3000/cap
 //   cap_site_key         Cap widget 用的公开标识
+//
+// 入口开关（值 '1'/'0'，空按关闭处理）：
+//   captcha_on_register         注册
+//   captcha_on_send_code        发送邮箱验证码（注册 / 找回密码共用发码接口）
+//   captcha_on_user_email_login 用户端邮箱密码登录
+//   captcha_on_user_token_login 用户端 Token 登录
+//   captcha_on_forgot_password  找回密码发码
+//   captcha_on_admin_login      管理员登录
+//
+// 配了 provider 不等于处处强制：每个入口单独开，避免「只想挡注册」的站被迫
+// 让管理员登录也算一遍 PoW。
 
 import (
+	"context"
+	"database/sql"
+	"log"
 	"strconv"
 	"strings"
+	"time"
 
 	lcrypto "controlhub-server/internal/crypto"
 
 	"github.com/gin-gonic/gin"
 )
+
+// 入口开关的 site_configs 键。
+const (
+	CaptchaOnRegister       = "captcha_on_register"
+	CaptchaOnSendCode       = "captcha_on_send_code"
+	CaptchaOnUserEmailLogin = "captcha_on_user_email_login"
+	CaptchaOnUserTokenLogin = "captcha_on_user_token_login"
+	CaptchaOnForgotPassword = "captcha_on_forgot_password"
+	CaptchaOnAdminLogin     = "captcha_on_admin_login"
+)
+
+// captchaScopeKeys 是入口 scope → 开关键。scope 由各调用点显式传入。
+var captchaScopeKeys = map[string]string{
+	"register":         CaptchaOnRegister,
+	"send_code":        CaptchaOnSendCode,
+	"user_email_login": CaptchaOnUserEmailLogin,
+	"user_token_login": CaptchaOnUserTokenLogin,
+	"forgot_password":  CaptchaOnForgotPassword,
+	"admin_login":      CaptchaOnAdminLogin,
+}
+
+// captchaScopeKeyList 是 6 个开关键的固定顺序（惰性补写用）。
+var captchaScopeKeyList = []string{
+	CaptchaOnRegister,
+	CaptchaOnSendCode,
+	CaptchaOnUserEmailLogin,
+	CaptchaOnUserTokenLogin,
+	CaptchaOnForgotPassword,
+	CaptchaOnAdminLogin,
+}
+
+// CaptchaScopeKey 把入口 scope 映射成 site_configs 开关键。
+// 第二个返回值为 false 表示 scope 未登记（调用方应保守按旧行为处理）。
+func CaptchaScopeKey(scope string) (string, bool) {
+	k, ok := captchaScopeKeys[strings.TrimSpace(scope)]
+	return k, ok
+}
 
 // captchaConfigKeys 是本域读写的全部键。
 // provider 单独一列：以后加新厂商时老配置不用迁移，改这一列即可切换。
@@ -37,6 +89,86 @@ var captchaConfigKeys = []string{
 	"altcha_ttl_minutes",
 	"cap_endpoint",
 	"cap_site_key",
+	CaptchaOnRegister,
+	CaptchaOnSendCode,
+	CaptchaOnUserEmailLogin,
+	CaptchaOnUserTokenLogin,
+	CaptchaOnForgotPassword,
+	CaptchaOnAdminLogin,
+}
+
+// captchaScopeDefaultOn 记录升级前「配了 provider 就强制」的三个入口。
+// 其余三个是本次新增的入口，升级默认关闭（加功能不改变既有体验）。
+var captchaScopeDefaultOn = map[string]bool{
+	CaptchaOnRegister:   true,
+	CaptchaOnSendCode:   true,
+	CaptchaOnAdminLogin: true,
+}
+
+// EnsureCaptchaScopeDefaults 是升级兼容的惰性补写：
+// 6 个入口开关一个都不存在、且 captcha_provider 非空时，按升级前行为写入默认值
+// （register / send_code / admin_login 为 '1'，其余为 '0'）。已存在任一键则完全不动。
+//
+// 幂等：重复调用只会读到已存在的键并直接返回。失败由调用方记日志，不阻断请求。
+func EnsureCaptchaScopeDefaults(ctx context.Context, db *sql.DB) error {
+	if db == nil {
+		return nil
+	}
+	probe := append(append([]string{}, captchaScopeKeyList...), "captcha_provider")
+	marks := make([]string, 0, len(probe))
+	args := make([]any, 0, len(probe))
+	for _, k := range probe {
+		marks = append(marks, "?")
+		args = append(args, k)
+	}
+	rows, err := db.QueryContext(ctx,
+		"SELECT `key`, value FROM site_configs WHERE `key` IN ("+strings.Join(marks, ",")+")", args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	existing := map[string]string{}
+	for rows.Next() {
+		var k string
+		var v sql.NullString
+		if err := rows.Scan(&k, &v); err != nil {
+			return err
+		}
+		existing[k] = v.String
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	for _, k := range captchaScopeKeyList {
+		if _, ok := existing[k]; ok {
+			return nil // 已存在任一开关：说明不是本次升级前的旧库，不动
+		}
+	}
+	if strings.TrimSpace(existing["captcha_provider"]) == "" {
+		return nil // 没启用过人机验证：不需要补写
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, k := range captchaScopeKeyList {
+		v := "0"
+		if captchaScopeDefaultOn[k] {
+			v = "1"
+		}
+		// INSERT IGNORE：并发下管理员刚好先保存了该键时，不能把管理员的值覆盖回默认值。
+		if _, err := tx.ExecContext(ctx,
+			"INSERT IGNORE INTO site_configs (`key`, value, created_at, updated_at) VALUES (?, ?, ?, ?)",
+			k, v, now, now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // captchaSecretKeys 是需要加密存储的键（其余按明文存）。
@@ -57,12 +189,19 @@ var captchaProviders = map[string]bool{
 type CaptchaDomain struct {
 	store  MailStore // 复用邮件域的站点配置读写（同一张 site_configs 表）
 	appKey []byte    // 加密 secret，和 smtp_password 同一套
+	// db 只用于升级兼容的惰性补写（EnsureCaptchaScopeDefaults）。nil 时跳过补写，
+	// 配置读写仍走 store（单测可不提供 DB）。
+	db     *sql.DB
+	logger loggerLike
 }
 
 // CaptchaDeps 组装依赖。
 type CaptchaDeps struct {
 	Store  MailStore
 	AppKey []byte
+	// DB 可选：提供时 show 会做一次升级兼容的入口开关补写。
+	DB     *sql.DB
+	Logger loggerLike
 }
 
 // NewCaptchaDomain 构造。Store 为空直接 panic：配置读写不能静默降级。
@@ -70,7 +209,11 @@ func NewCaptchaDomain(d CaptchaDeps) *CaptchaDomain {
 	if d.Store == nil {
 		panic("admin: CaptchaStore 不能为空")
 	}
-	return &CaptchaDomain{store: d.Store, appKey: d.AppKey}
+	logger := d.Logger
+	if logger == nil {
+		logger = log.Default()
+	}
+	return &CaptchaDomain{store: d.Store, appKey: d.AppKey, db: d.DB, logger: logger}
 }
 
 // ok / fail 是这一个小域的响应捷径，和 MailDomain 的那两个同款。
@@ -90,7 +233,14 @@ func (d *CaptchaDomain) Register(r gin.IRouter) {
 
 // show 读配置。secret 解密后回显（管理员要能看到自己填了什么；空值就是空）。
 func (d *CaptchaDomain) show(c *gin.Context) {
-	cfg, err := d.store.MailConfigMany(ctxOf(c), captchaConfigKeys)
+	ctx := ctxOf(c)
+	// 老站升级：6 个入口开关一个都没有时按升级前行为补写一次（幂等，失败只记日志）。
+	if d.db != nil {
+		if err := EnsureCaptchaScopeDefaults(ctx, d.db); err != nil {
+			d.logger.Printf("人机验证入口开关补写失败: %v", err)
+		}
+	}
+	cfg, err := d.store.MailConfigMany(ctx, captchaConfigKeys)
 	if err != nil {
 		d.fail(c, "读取人机验证配置失败", 500)
 		return
@@ -132,6 +282,10 @@ func (d *CaptchaDomain) save(c *gin.Context) {
 	v.field("altcha_ttl_minutes", "nullable", "integer")
 	v.field("cap_endpoint", "nullable", "string", "max:255")
 	v.field("cap_site_key", "nullable", "string", "max:255")
+	// 入口开关：前端传 '1'/'0'（checkbox 的 true-value/false-value），只收这两个值。
+	for _, k := range captchaScopeKeyList {
+		v.field(k, "nullable", "string", "in:0,1")
+	}
 	if !v.passes() {
 		if err := v.storeFailure(); err != nil {
 			d.fail(c, "校验人机验证配置失败", 500)
@@ -174,9 +328,31 @@ func (d *CaptchaDomain) save(c *gin.Context) {
 			return
 		}
 	}
+	// 入口开关：缺省不写（保持库内原值），传了必须是 '1'/'0'。
+	// 归一成这两个值再落库，避免前端传 true/false 之类把配置写脏。
+	for _, k := range captchaScopeKeyList {
+		raw, exists := data[k]
+		if !exists || raw == nil {
+			continue
+		}
+		s, _ := raw.(string)
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		if s != "0" && s != "1" {
+			d.fail(c, "人机验证入口开关的取值不合法", 422)
+			return
+		}
+		kv[k] = s
+	}
+
 	for _, k := range captchaConfigKeys {
 		if k == "captcha_provider" || k == "captcha_fallback" {
 			continue
+		}
+		if _, isScope := captchaScopeKeys[strings.TrimPrefix(k, "captcha_on_")]; isScope {
+			continue // 入口开关已在上面单独处理
 		}
 		raw, exists := data[k]
 		if !exists {
