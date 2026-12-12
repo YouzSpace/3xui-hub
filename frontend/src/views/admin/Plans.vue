@@ -34,6 +34,8 @@ const form = ref({
   name: '',
   price: 0,
   reset_price: 0,
+  // 允许用户自助重置流量（plans.reset_enabled）：关闭时用户端不显示按钮、后端拒绝下单
+  reset_enabled: false,
   type: 'period',
   months: 1,
   monthly_traffic_gb: 0,
@@ -213,6 +215,7 @@ const openCreate = () => {
     name: '',
     price: 0,
     reset_price: 0,
+    reset_enabled: false,
     type: 'period',
     months: 1,
     monthly_traffic_gb: 0,
@@ -233,6 +236,7 @@ const openEdit = (p) => {
     name: p.name,
     price: p.price || 0,
     reset_price: p.reset_price || 0,
+    reset_enabled: p.reset_enabled === true,
     type: p.type,
     months: p.months || 1,
     monthly_traffic_gb: p.monthly_traffic ? Math.round((p.monthly_traffic / GB) * 100) / 100 : 0,
@@ -264,6 +268,8 @@ const save = async () => {
       name: form.value.name,
       price: Number(form.value.price),
       reset_price: Number(form.value.reset_price),
+      // 自助重置是套餐级开关：关 = 用户端不显示按钮、后端 create-reset 直接拒绝
+      reset_enabled: !!form.value.reset_enabled,
       type: form.value.type,
       include_local: !!form.value.include_local,
       third_party_sub_ids: [...form.value.third_ids],
@@ -435,9 +441,19 @@ onActivated(load)
           <Input v-model="form.price" type="number" mono placeholder="0" />
         </label>
         <label v-if="form.type === 'period' && !pureThird" class="ch-field">
-          <span>重置流量价格（元，留空或 0 按保底价 ¥999 收）</span>
-          <Input v-model="form.reset_price" type="number" mono placeholder="0 = 999" />
+          <span>重置流量价格（元，开启自助重置后必须大于 0）</span>
+          <Input v-model="form.reset_price" type="number" mono placeholder="如 5" />
         </label>
+        <label v-if="form.type === 'period' && !pureThird" class="pl-nodes-row">
+          <input type="checkbox" v-model="form.reset_enabled" data-test="plan-reset-enabled" />
+          <span>允许用户自助重置流量（关闭则用户端不显示按钮）</span>
+        </label>
+        <span
+          v-if="form.type === 'period' && !pureThird && form.reset_enabled && !(Number(form.reset_price) > 0)"
+          class="pl-warn"
+        >
+          已开启自助重置但价格没填，用户下单会被拒绝（「该套餐未设置重置价格」）。
+        </span>
         <label class="ch-field">
           <span>类型</span>
           <Select v-model="form.type" :options="typeOptions" :disabled="!!editing || pureThird" />

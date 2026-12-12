@@ -56,6 +56,8 @@ type Plan struct {
 	TotalTraffic   sql.NullInt64
 	Price          float64
 	ResetPrice     float64
+	// ResetEnabled 是「允许用户自助重置流量」开关（plans.reset_enabled）。
+	ResetEnabled   bool
 	IncludeLocal   bool
 	ThirdPartyIDs  []int64 // third_party_sub_ids（JSON 数组；空 = 不含第三方）
 }

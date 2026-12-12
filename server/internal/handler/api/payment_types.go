@@ -67,6 +67,9 @@ type PlanRow struct {
 	TotalTraffic   sql.NullInt64
 	Price          string
 	ResetPrice     string
+	// ResetEnabled 是「允许用户自助重置流量」开关（plans.reset_enabled）。
+	// 关闭时 CreateResetOrder 直接拒绝（用户端也不显示按钮）。
+	ResetEnabled   bool
 	IncludeLocal   bool
 }
 

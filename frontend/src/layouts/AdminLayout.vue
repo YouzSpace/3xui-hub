@@ -84,6 +84,7 @@ const groups = [
     items: [
       { to: adminUrl('/site'), name: 'admin-site', label: '站点', icon: 'edit' },
       { to: adminUrl('/xray'), name: 'admin-xray', label: 'Xray', icon: 'activity' },
+      { to: adminUrl('/traffic-archive'), name: 'admin-traffic-archive', label: '流量归档', icon: 'inbox' },
       { to: adminUrl('/system'), name: 'admin-system', label: '设置', icon: 'settings' },
     ],
   },

@@ -1,0 +1,83 @@
+.tarc {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.tarc-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.tarc-title {
+  margin: 0 0 4px;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.tarc-sub {
+  margin: 0;
+  max-width: 640px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+/* 筛选条：窄屏自动换行，输入框保持可点 */
+.tarc-filter-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.tarc-filter {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.tarc-input {
+  width: 150px;
+}
+.tarc-input--date {
+  width: 160px;
+}
+.tarc-filter-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tarc-primary {
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 流量三列右对齐 + 等宽数字：上下行的小数点能对齐，便于逐行比对 */
+.tarc-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* 计费流量是扣费依据（乘过倍率），比原始上下行更重一档 */
+.tarc-weighted {
+  font-weight: 600;
+}
+
+@media (max-width: 720px) {
+  .tarc-head > :first-child {
+    width: 100%;
+  }
+  .tarc-filter,
+  .tarc-input,
+  .tarc-input--date {
+    width: 100%;
+  }
+  .tarc-primary {
+    max-width: 140px;
+  }
+}

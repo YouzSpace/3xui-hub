@@ -174,6 +174,9 @@ export function buildRoutes(adminUrlFn = adminUrl) {
       { path: 'email', redirect: { path: adminUrlFn('/system'), query: { section: 'email' } } },
       { path: 'telegram', redirect: { path: adminUrlFn('/system'), query: { section: 'telegram' } } },
       { path: 'backup', redirect: { path: adminUrlFn('/system'), query: { section: 'backup' } } },
+
+      // ── 流量归档（只读取证：删节点前保存的按天/按小时流水）──
+      { path: 'traffic-archive', name: 'admin-traffic-archive', component: () => import('@/views/admin/TrafficArchive.vue') },
     ],
   },
   ]

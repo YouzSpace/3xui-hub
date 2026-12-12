@@ -4,11 +4,12 @@ package api
 //
 //  1. 只有周期（period）套餐能买重置 —— 总量（total）套餐「无重置」是产品口径
 //     （用户 2026-12-12 定），前端按钮已隐藏，这里锁死后端分叉，防止哪天被绕过；
-//  2. 重置没有免费档 —— 套餐重置价 0/NULL（甚至负数）一律按保底价 999.00 元下单。
-//     曾经「0 = 免费直接完成」等于给用户开了无限免费重置、每单还白加一个月流量。
+//  2. 重置没有免费档 —— 套餐重置价 0/NULL（甚至负数）不再自动抬价，而是直接拒绝下单。
+//     曾经「0 = 免费直接完成」等于给用户开了无限免费重置、每单还白加一个月流量；
+//     现在价格完全由站长在套餐里自填（见 payment_reset_switch_test.go）。
 //
 // 变异测试锚点：把 CreateResetOrder 的 !plan.IsPeriod() 分叉删掉、或把
-// resetOrderPrice 改回原样，下面的用例分别变红。
+// ResetPriceMoney().cents <= 0 的拒绝改回放行，下面的用例分别变红。
 
 import (
 	"context"
@@ -78,9 +79,8 @@ func TestCreateResetOrderRejectsTotalPlan(t *testing.T) {
 	}
 }
 
-// TestCreateResetOrderZeroPriceChargedAtFloor：重置价 0 → 按 999.00 元建**待支付**单，
-// 绝不免费完成（不 MarkOrderPaid、不加流量）。
-func TestCreateResetOrderZeroPriceChargedAtFloor(t *testing.T) {
+// TestCreateResetOrderZeroPriceRejected：重置价 0 → 直接拒绝，不建单、不免费完成。
+func TestCreateResetOrderZeroPriceRejected(t *testing.T) {
 	store := &resetStore{fakePaymentStore: fakePaymentStore{
 		plan:  testPlan(), // period，ResetPrice=5.00
 		user:  &User{ID: 7, PlanID: sql.NullInt64{Int64: 3, Valid: true}},
@@ -89,30 +89,17 @@ func TestCreateResetOrderZeroPriceChargedAtFloor(t *testing.T) {
 	svc := newResetService(store)
 
 	res, err := svc.CreateResetOrder(context.Background(), store.user, 1, "1.2.3.4")
-	if err != nil {
-		t.Fatalf("0 元重置价应按保底价下单而不是报错: %v", err)
+	if err == nil {
+		t.Fatalf("0 元重置价应直接拒绝，实际放行: %+v", res)
 	}
-	if res.Status != "pending" {
-		t.Fatalf("状态 = %q，期望 pending（免费直接完成已废除）", res.Status)
+	if !IsPaymentError(err) || err.Error() != "该套餐未设置重置价格" {
+		t.Fatalf("错误 = %v，期望「该套餐未设置重置价格」", err)
 	}
-	if len(store.created) != 1 {
-		t.Fatalf("应恰好建 1 笔订单，实际 %d 笔", len(store.created))
-	}
-	if got := store.created[0].Amount; got != "999.00" {
-		t.Fatalf("订单金额 = %q，期望保底价 999.00", got)
-	}
-	if store.created[0].OrderNo[:3] != "RST" {
-		t.Fatalf("订单号前缀 = %q，期望 RST", store.created[0].OrderNo)
+	if len(store.created) != 0 {
+		t.Fatalf("被拒时不该建订单，实际建了 %d 笔", len(store.created))
 	}
 	if len(store.marked) != 0 {
 		t.Fatalf("不该把订单标记成已支付，实际 %v", store.marked)
-	}
-	if store.user.MonthlyTrafficUsed != 0 || store.user.TrafficLimit != 0 {
-		t.Fatalf("免费完成会改用户流量字段，实际 limit=%d monthlyUsed=%d（都不该动）",
-			store.user.TrafficLimit, store.user.MonthlyTrafficUsed)
-	}
-	if len(store.applied) != 0 {
-		t.Fatalf("不该下发套餐变更，实际 %v", store.applied)
 	}
 }
 

@@ -175,15 +175,16 @@ func (s *PaymentSQLStore) PlanForPayment(ctx context.Context, id uint64) (*PlanR
 	var (
 		p            PlanRow
 		isActive     int
+		resetEnabled sql.NullInt64
 		includeLocal sql.NullInt64
 	)
 	{
 		err := s.db.QueryRowContext(ctx,
 			`SELECT id, name, type, is_active, months, monthly_traffic, period_traffic, total_traffic,
-			        price, reset_price, include_local
+			        price, reset_price, reset_enabled, include_local
 			 FROM plans WHERE id = ?`, id).
 			Scan(&p.ID, &p.Name, &p.Type, &isActive, &p.Months, &p.MonthlyTraffic, &p.PeriodTraffic,
-				&p.TotalTraffic, &p.Price, &p.ResetPrice, &includeLocal)
+				&p.TotalTraffic, &p.Price, &p.ResetPrice, &resetEnabled, &includeLocal)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
@@ -192,6 +193,8 @@ func (s *PaymentSQLStore) PlanForPayment(ctx context.Context, id uint64) (*PlanR
 		}
 	}
 	p.IsActive = isActive != 0
+	// reset_enabled：老库可能还没补列（NULL）→ 按关闭处理，与列默认值一致。
+	p.ResetEnabled = resetEnabled.Valid && resetEnabled.Int64 != 0
 	p.IncludeLocal = !includeLocal.Valid || includeLocal.Int64 != 0
 	return &p, nil
 }

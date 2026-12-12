@@ -99,15 +99,15 @@ func (s *sqlStore) UpdateUserAppVersion(ctx context.Context, id uint64, code int
 }
 
 const planColumns = `id, name, type, months, monthly_traffic, period_traffic, total_traffic,
-	price, reset_price, include_local, third_party_sub_ids`
+	price, reset_price, reset_enabled, include_local, third_party_sub_ids`
 
 func scanPlan(row interface{ Scan(...any) error }) (*Plan, error) {
 	var p Plan
 	var price, resetPrice []byte
-	var includeLocal int
+	var resetEnabled, includeLocal int
 	var thirdParty sql.NullString
 	err := row.Scan(&p.ID, &p.Name, &p.Type, &p.Months, &p.MonthlyTraffic, &p.PeriodTraffic,
-		&p.TotalTraffic, &price, &resetPrice, &includeLocal, &thirdParty)
+		&p.TotalTraffic, &price, &resetPrice, &resetEnabled, &includeLocal, &thirdParty)
 	if err != nil {
 		return nil, err
 	}
@@ -119,6 +119,7 @@ func scanPlan(row interface{ Scan(...any) error }) (*Plan, error) {
 	if p.ResetPrice, err = parseDecimal(resetPrice); err != nil {
 		return nil, err
 	}
+	p.ResetEnabled = resetEnabled != 0
 	p.IncludeLocal = includeLocal != 0
 	if p.ThirdPartyIDs, err = parseIntJSONArray(thirdParty); err != nil {
 		return nil, err

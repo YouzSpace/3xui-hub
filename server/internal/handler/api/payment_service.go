@@ -34,10 +34,10 @@ type PaymentService struct {
 	drivers *payment.Registry
 	http    payment.HTTPDoer
 
-	panel           PanelSyncer
-	proxyOrders     ProxyOrderCompleter
-	assignUserNodes UserNodeAssigner
-	pruneUserNodes  UserNodePruner
+	panel            PanelSyncer
+	proxyOrders      ProxyOrderCompleter
+	assignUserNodes  UserNodeAssigner
+	pruneUserNodes   UserNodePruner
 	cache            PaymentCache
 	siteConfigs      SiteConfigReader
 	returnURL        func(ctx context.Context) string
@@ -1040,21 +1040,6 @@ func (s *PaymentService) QueryOrder(ctx context.Context, order *Order) *QueryOrd
 // 重置流量订单
 // ---------------------------------------------------------------------------
 
-// resetOrderFreePriceCents 是重置价的保底售价（分）：999.00 元。
-//
-// 套餐重置价没配（0/NULL）或配成负数时按这个价收 —— 曾经「0 = 免费直接完成」，
-// 等于给用户开了无限免费重置、每单还白加一个月流量；重置是有节点侧成本的动作，
-// 不再有免费档，想免费用月重置（周期套餐自带的 30 天重置）就好。
-const resetOrderFreePriceCents int64 = 99900
-
-// resetOrderPrice 把套餐重置价抬到保底售价：<=0 → 999.00 元，其余原样。
-func resetOrderPrice(planPrice money) money {
-	if planPrice.cents <= 0 {
-		return money{cents: resetOrderFreePriceCents}
-	}
-	return planPrice
-}
-
 // CreateResetOrderResult 是 createResetOrder 的返回。
 type CreateResetOrderResult struct {
 	OrderNo string
@@ -1063,6 +1048,10 @@ type CreateResetOrderResult struct {
 }
 
 // CreateResetOrder 对齐 PaymentService::createResetOrder：价格 = 套餐重置价，重置量 = 套餐月流量。
+//
+// 自助重置是**套餐级开关 + 站长自填价**：plans.reset_enabled=0 直接拒绝（用户端也不显示
+// 按钮）；打开了但没填价（<=0）同样拒绝 —— 不再有「0 = 免费直接完成」，也不再按保底价
+// 自动抬价，价格完全由站长决定。
 func (s *PaymentService) CreateResetOrder(ctx context.Context, user *User, paymentConfigID uint64, payIP string) (*CreateResetOrderResult, error) {
 	if !user.PlanID.Valid {
 		return nil, NewPaymentError("仅周期套餐可购买重置流量")
@@ -1070,6 +1059,12 @@ func (s *PaymentService) CreateResetOrder(ctx context.Context, user *User, payme
 	plan, err := s.store.PlanForPayment(ctx, uint64(user.PlanID.Int64))
 	if err != nil || plan == nil || !plan.IsPeriod() {
 		return nil, NewPaymentError("仅周期套餐可购买重置流量")
+	}
+	if !plan.ResetEnabled {
+		return nil, NewPaymentError("该套餐不支持自助重置流量")
+	}
+	if plan.ResetPriceMoney().cents <= 0 {
+		return nil, NewPaymentError("该套餐未设置重置价格")
 	}
 
 	payCfg, err := s.pickPaymentConfig(ctx, paymentConfigID)
@@ -1080,7 +1075,7 @@ func (s *PaymentService) CreateResetOrder(ctx context.Context, user *User, payme
 		return nil, NewPaymentError("暂无可用支付方式")
 	}
 
-	resetPrice := resetOrderPrice(plan.ResetPriceMoney())
+	resetPrice := plan.ResetPriceMoney()
 	now := s.now().UTC().Truncate(time.Second)
 	ttl := s.PayTTL(ctx)
 	order, err := s.store.CreateOrder(ctx, NewOrderInput{
