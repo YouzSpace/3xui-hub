@@ -91,9 +91,19 @@ func NormalizeALTCHACost(cost int) int {
 //
 // ttl > 0 时挑战带过期时间，过期 payload 校验直接判失败。
 func NewALTCHAChallenge(hmacKey string, cost int, ttl time.Duration) (map[string]any, error) {
+	return newALTCHAChallengeWithPrefix(hmacKey, cost, ttl, ALTCHAKeyPrefixBytes)
+}
+
+// newALTCHAChallengeWithPrefix 是 NewALTCHAChallenge 的内部分支，prefixBytes 可指定。
+//
+// 只有测试会用非默认值：端到端测试要跑完整 PoW，若用生产的 16 bit，2 核机器上
+// 单次求解实测 3~61 秒（运气差要试几万次），会让测试变成随机 flaky。
+// 测试传 1 字节（8 bit = 256 次，毫秒级）验证「发挑战→求解→校验→防重放」这条链路，
+// 生产难度由 altcha_prefix_test.go 的 TestALTCHAChallengePrefixIs16Bit 单独锁住。
+func newALTCHAChallengeWithPrefix(hmacKey string, cost int, ttl time.Duration, prefixBytes int) (map[string]any, error) {
 	// 每次随机前缀：固定前缀（如 "00"）能被攻击者离线预计算好一批答案，
 	// 随机后必须针对每个新挑战现算，预计算失效。
-	prefixRaw := make([]byte, ALTCHAKeyPrefixBytes)
+	prefixRaw := make([]byte, prefixBytes)
 	if _, err := rand.Read(prefixRaw); err != nil {
 		return nil, err
 	}

@@ -29,11 +29,24 @@ func decodeChallenge(t *testing.T, ch map[string]any) altcha.Challenge {
 
 // solvePayload 用官方求解器算出 widget 会提交的 base64(JSON{challenge, solution})。
 //
-// 超时给 5 分钟而不是 60 秒：16 bit + PBKDF2 cost 1000 最坏要试 65536 次，
-// 2 核服务器上单次求解实测 3~61 秒随机波动（本机 6~14 秒）。60 秒会在慢机器上
-// 偶发假失败（2026-12-12 测试服实测第 3 轮 61 秒撞线）。这是 PoW 固有代价，
-// 不是被测代码的问题，所以放宽测试等待时间，不改产品难度。
-const altchaTestSolveTimeout = 5 * time.Minute
+// 超时 60 秒够用：端到端测试用 altchaTestPrefixBytes（1 字节 = 8 bit = 256 次尝试），
+// 毫秒级就解完。生产难度是 16 bit，但那条链路不靠这个函数验证 ——
+// 见 newALTCHAChallengeWithPrefix 的注释和 TestALTCHAChallengePrefixIs16Bit。
+const (
+	altchaTestPrefixBytes  = 1
+	altchaTestSolveTimeout = 60 * time.Second
+)
+
+// newTestChallenge 用测试难度（1 字节前缀）生成挑战，避免端到端测试跑完整 16 bit PoW。
+// 生产路径 NewALTCHAChallenge 的难度不变，由 TestALTCHAChallengePrefixIs16Bit 锁住。
+func newTestChallenge(t *testing.T, key string, cost int, ttl time.Duration) map[string]any {
+	t.Helper()
+	ch, err := newALTCHAChallengeWithPrefix(key, cost, ttl, altchaTestPrefixBytes)
+	if err != nil {
+		t.Fatalf("生成测试挑战失败: %v", err)
+	}
+	return ch
+}
 
 func solvePayload(t *testing.T, ch map[string]any) string {
 	t.Helper()
@@ -56,10 +69,7 @@ func solvePayload(t *testing.T, ch map[string]any) string {
 // TestALTCHARoundTrip：生成 → 求解 → 校验通过；同一 payload 第二次用是重放。
 func TestALTCHARoundTrip(t *testing.T) {
 	const key = "test-hmac-key-please-change"
-	ch, err := NewALTCHAChallenge(key, ALTCHADefaultCost, 10*time.Minute)
-	if err != nil {
-		t.Fatalf("生成 challenge 失败: %v", err)
-	}
+	ch := newTestChallenge(t, key, ALTCHADefaultCost, 10*time.Minute)
 	// 结构必须是 v2 的嵌套形态（widget 直接吃它）
 	if _, ok := ch["parameters"]; !ok {
 		t.Fatalf("challenge 缺 parameters 字段: %v", ch)
@@ -165,10 +175,7 @@ func TestALTCHARejectsSHA(t *testing.T) {
 // TestALTCHARejectsTampering：签名 / counter / salt / key 被改都必须拒。
 func TestALTCHARejectsTampering(t *testing.T) {
 	const key = "test-hmac-key-please-change"
-	ch, err := NewALTCHAChallenge(key, ALTCHADefaultCost, 10*time.Minute)
-	if err != nil {
-		t.Fatalf("生成 challenge 失败: %v", err)
-	}
+	ch := newTestChallenge(t, key, ALTCHADefaultCost, 10*time.Minute)
 	challenge := decodeChallenge(t, ch)
 	sol, err := altcha.SolveChallenge(altcha.SolveChallengeOptions{
 		Challenge: challenge,
