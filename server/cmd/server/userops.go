@@ -48,11 +48,26 @@ func (o *userPanelOps) ProvisionUser(ctx context.Context, user *admin.UserRow) e
 	if err != nil {
 		return err
 	}
+
+	// 组级过滤：只给「该用户按套餐可见」的节点下发。
+	// 默认组是「每人 1 台（组内跟随）」—— 用户绑到 A 之后，可见集合只剩 A；
+	// 若不过滤，ProvisionUser 会遍历全部启用节点把 client/adu 推到同组其它机器，
+	// 表现就是「新建一个用户，整组都被下发了一遍」（线上问题）。
+	// 查不到可见范围时退回旧行为（全节点下发），宁可多推一次，也不能让人一个节点都连不上。
+	visible, verr := o.col.VisibleNodeIDs(ctx, user.ID)
+	if verr != nil {
+		o.logger.Printf("[userops] 查询可见节点失败，退回全节点下发 user=%d: %v", user.ID, verr)
+		visible = nil
+	}
+
 	email := user.ClientEmail()
 
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, userOpsConcurrency)
 	for _, nd := range drivers {
+		if visible != nil && !visible[nd.NodeID] {
+			continue
+		}
 		if nd.ThreeX != nil && nd.Status != "online" {
 			o.logger.Printf("[userops] 跳过离线 3x-ui 节点 node=%d user=%d（provision）", nd.NodeID, user.ID)
 			continue

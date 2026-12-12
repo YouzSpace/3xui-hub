@@ -64,7 +64,7 @@ func (s *adminUserSQLStore) UserHwids(ctx context.Context, userID uint64) ([]Use
 const userSelectColumns = `u.id, u.email, u.token, u.uuid, u.protocol, u.plan_id,
 	p.type, p.name, p.months,
 	u.traffic_limit, u.traffic_used, u.monthly_traffic_used, u.monthly_traffic_limit,
-	u.next_traffic_reset_at, u.expired_at, u.enabled, u.created_at, u.balance`
+	u.next_traffic_reset_at, u.expired_at, u.enabled, u.created_at, u.balance, u.dispatch_all`
 
 // userBalanceOrderSQL 把「余额排序」口径转成 ORDER BY 片段（白名单，不拼外部输入）。
 //
@@ -204,12 +204,13 @@ func scanUserRow(row interface{ Scan(...any) error }) (*UserRow, error) {
 		nextReset, expiredAt, createdAt sql.NullTime
 		enabled                         int
 		balance                         int64
+		dispatchAll                     int
 	)
 	dest := []any{
 		&u.ID, &email, &token, &uuid, &protocol, &planID,
 		&planType, &planName, &planMonths,
 		&trafficLimit, &trafficUsed, &monthlyUsed, &monthlyLimit,
-		&nextReset, &expiredAt, &enabled, &createdAt, &balance,
+		&nextReset, &expiredAt, &enabled, &createdAt, &balance, &dispatchAll,
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -231,6 +232,7 @@ func scanUserRow(row interface{ Scan(...any) error }) (*UserRow, error) {
 	u.Enabled = enabled != 0
 	u.CreatedAt = nullTimePtr(createdAt)
 	u.Balance = balance
+	u.DispatchAll = dispatchAll != 0
 	return &u, nil
 }
 
@@ -289,12 +291,12 @@ func (s *adminUserSQLStore) CreateUser(ctx context.Context, in UserCreateInput) 
 	res, err := s.db.ExecContext(ctx, `INSERT INTO users
 		(email, password, token, uuid, protocol, plan_id, traffic_limit, traffic_used,
 		 monthly_traffic_used, monthly_traffic_limit, next_traffic_reset_at, expired_at,
-		 enabled, created_at, updated_at)
-		VALUES (?, NULL, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)`,
+		 enabled, dispatch_all, created_at, updated_at)
+		VALUES (?, NULL, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?)`,
 		nullStrValue(in.Email), in.Token, in.UUID, in.Protocol, nullUintValue(in.PlanID),
 		in.TrafficLimit, in.MonthlyTrafficLimit,
 		nullTimeValue(in.NextTrafficResetAt), nullTimeValue(in.ExpiredAt),
-		boolToInt(in.Enabled), in.Now, in.Now)
+		boolToInt(in.Enabled), boolToInt(in.DispatchAll), in.Now, in.Now)
 	if err != nil {
 		return nil, err
 	}
@@ -349,6 +351,10 @@ func (s *adminUserSQLStore) UpdateUser(ctx context.Context, id uint64, patch Use
 	if patch.EnabledSet {
 		set = append(set, "enabled = ?")
 		args = append(args, boolToInt(*patch.Enabled))
+	}
+	if patch.DispatchAllSet {
+		set = append(set, "dispatch_all = ?")
+		args = append(args, boolToInt(*patch.DispatchAll))
 	}
 	if patch.PasswordSet {
 		set = append(set, "password = ?")

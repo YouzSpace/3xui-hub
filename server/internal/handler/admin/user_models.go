@@ -33,6 +33,9 @@ type UserRow struct {
 	ExpiredAt           *time.Time
 	Enabled             bool
 	CreatedAt           *time.Time
+	// DispatchAll 是「全节点下发」开关（users.dispatch_all）：1=无视组级均衡，所有启用
+	// 节点都下发；0=默认组每人 1 台。后台用户配置页可切换，方便测试与特殊线路。
+	DispatchAll bool
 	// Balance 是用户账户余额（分）。管理端余额页按它排序；
 	// 用户列表接口默认不输出该字段（保持原契约），仅 balance_order 生效时回传。
 	Balance int64
@@ -92,7 +95,9 @@ type UserCreateInput struct {
 	NextTrafficResetAt  *time.Time
 	ExpiredAt           *time.Time
 	Enabled             bool
-	Now                 time.Time
+	// DispatchAll = 全节点下发（users.dispatch_all）。建号时可直接打开。
+	DispatchAll bool
+	Now         time.Time
 }
 
 // UserPatch 是 users 表的部分更新（Set 标志区分「未传」与「显式 null」）。
@@ -120,8 +125,11 @@ type UserPatch struct {
 	ExpiredAtSet        bool
 	Enabled             *bool
 	EnabledSet          bool
-	Password            *string
-	PasswordSet         bool
+	// DispatchAll = 全节点下发开关（users.dispatch_all）的部分更新。
+	DispatchAll    *bool
+	DispatchAllSet bool
+	Password       *string
+	PasswordSet    bool
 	// Token / UUID 只服务于「重置订阅」：一次性换掉订阅链接与节点凭据。
 	//
 	// 为什么不并进普通编辑：普通编辑改 token/uuid 会把用户手里的订阅链接和
@@ -247,6 +255,14 @@ type UserDeps struct {
 	// Delivery 把「换套餐后的节点下发」交给后台异步任务（可空：为空则退回同步下发）。
 	// 接口在这里声明、由 cmd/server 注入，admin 包不 import internal/task。
 	Delivery UserDelivery
+	// AssignNodes 建号 / 换套餐后按地区给用户绑 1 台节点（默认组每人 1 台）。
+	// 与支付链路的自动分配是同一个 scheduler 实现，由 cmd/server 注入（可空：跳过分配）。
+	//
+	// 为什么管理端也必须调它：默认组的「组内跟随」判据是 user_nodes；
+	// 新用户没有任何绑定 → 整组可见 → 会被下发到组内全部节点。
+	AssignNodes func(ctx context.Context, userID uint64) error
+	// PruneNodes 换套餐后清理「新套餐不允许地区」的旧绑定（可空：跳过）。
+	PruneNodes func(ctx context.Context, userID uint64) (int64, error)
 	// Notifier 是用户端下行通知（可空）。
 	Notifier UserNotifier
 	// Alerts 解锁邮件提醒防重标记（可空：为空则续费/重置后不再提醒）。

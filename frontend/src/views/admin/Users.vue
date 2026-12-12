@@ -35,7 +35,7 @@ const { page, loading, loadError, pagination, hasPrev, hasNext, prev, next, fetc
 
 const modalOpen = ref(false)
 const editing = ref(null)
-const form = ref({ email: '', plan_id: null, enabled: true })
+const form = ref({ email: '', plan_id: null, enabled: true, dispatch_all: false })
 // 保存提交中：按钮转圈并防重入（节点多时 updateUser 要同步等各节点，不能被反复点击）
 const saving = ref(false)
 const saved = ref(false)
@@ -276,7 +276,7 @@ onUnmounted(() => clearTimeout(searchTimer))
 
 const openCreate = () => {
   editing.value = null
-  form.value = { email: '', plan_id: null, enabled: true }
+  form.value = { email: '', plan_id: null, enabled: true, dispatch_all: false }
   modalOpen.value = true
 }
 
@@ -286,6 +286,7 @@ const openEdit = async (u) => {
     email: u.email || '',
     plan_id: u.plan_id || null,
     enabled: u.enabled,
+    dispatch_all: !!u.dispatch_all,
   }
   modalOpen.value = true
 }
@@ -300,6 +301,7 @@ const save = async () => {
       email: form.value.email,
       plan_id: form.value.plan_id || null,
       enabled: form.value.enabled,
+      dispatch_all: !!form.value.dispatch_all,
     }
     if (editing.value) {
       await adminApi.updateUser(editing.value.id, payload)
@@ -666,6 +668,10 @@ onUnmounted(() => { stopSyncWatch(); stopSilentPoll(); document.removeEventListe
         <label class="ch-field ch-field-row">
           <input v-model="form.enabled" type="checkbox" />
           <span>启用</span>
+        </label>
+        <label class="ch-field ch-field-row">
+          <input v-model="form.dispatch_all" type="checkbox" />
+          <span>全节点下发 <span class="au-muted">（调试用：打开后该用户下发到所有节点；关闭则默认每组只下发一台）</span></span>
         </label>
 
       </div>

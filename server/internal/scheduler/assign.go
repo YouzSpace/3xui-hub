@@ -124,6 +124,10 @@ func (s *Scheduler) unboundRegions(ctx context.Context, userID uint64) ([]int64,
 	if scope.AnyGrants {
 		return nil, nil
 	}
+	// 全节点下发：不分配（该用户所有节点都可见，绑定没有意义）。
+	if scope.AllNodes {
+		return nil, nil
+	}
 
 	query := `
 		SELECT r.id

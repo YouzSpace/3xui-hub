@@ -320,6 +320,10 @@ func ensureSchema(db *sql.DB) error {
 		{"users", "app_version_code", "int DEFAULT NULL COMMENT '客户端上报的版本号（build code）'"},
 		{"users", "app_version_name", "varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '客户端上报的版本名'"},
 		{"users", "app_version_reported_at", "datetime DEFAULT NULL COMMENT '最近一次客户端版本上报时间'"},
+		// 全节点下发（后台「用户配置」开关，调试/特殊用户用）：1=该用户无视组级均衡，
+		// 所有启用节点都下发；0（默认）=默认组「每人 1 台（组内跟随）」、严格组按套餐勾选。
+		// 老数据补 0，行为与升级前一致。
+		{"users", "dispatch_all", "tinyint(1) NOT NULL DEFAULT 0 COMMENT '1=全节点下发（跳过组级均衡），0=每组一台'"},
 		// 兑换码归档到文件夹（对齐优惠码分组）：老库升级时补列，null=未归档。
 		{"giftcards", "folder_id", "bigint unsigned DEFAULT NULL COMMENT '所属文件夹 id，null=未归档'"},
 		// 订单缓存的支付链接：下单时落库，「我的订单」续付直接复用，不再拿原单号去网关
@@ -355,8 +359,8 @@ func ensureSchema(db *sql.DB) error {
 		// 配置模板（#地区功能-19）：1 = 该节点的入站/出站/路由被单独改过，
 		// 套用模板时默认跳过它（勾「覆盖单独配置」才重写）。套用成功会清回 0。
 		// 断崖保护（返工说明 3.1）：上次成功下发的客户端数（-1 = 从未下发过）。
-	{"nodes", "render_clients", "int NOT NULL DEFAULT -1 COMMENT '上次成功下发的客户端数，-1=未知'"},
-	{"nodes", "is_custom_config", "tinyint NOT NULL DEFAULT 0 COMMENT '1=该节点配置已单独改过，不跟随模板'"},
+		{"nodes", "render_clients", "int NOT NULL DEFAULT -1 COMMENT '上次成功下发的客户端数，-1=未知'"},
+		{"nodes", "is_custom_config", "tinyint NOT NULL DEFAULT 0 COMMENT '1=该节点配置已单独改过，不跟随模板'"},
 		// SMTP 账号池的「默认账号」标记：挑号时优先用 is_default=1 的那个（仍受
 		// 日限额 / 冷却 / 停用约束），它不可用时才按「最久未用」轮换其它号。
 		// 默认账号只允许有一个；接口里「设为默认」会把其它行清零。
