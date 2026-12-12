@@ -435,8 +435,8 @@ onActivated(load)
           <Input v-model="form.price" type="number" mono placeholder="0" />
         </label>
         <label v-if="form.type === 'period' && !pureThird" class="ch-field">
-          <span>重置流量价格（元，0 表示免费）</span>
-          <Input v-model="form.reset_price" type="number" mono placeholder="0" />
+          <span>重置流量价格（元，留空或 0 按保底价 ¥999 收）</span>
+          <Input v-model="form.reset_price" type="number" mono placeholder="0 = 999" />
         </label>
         <label class="ch-field">
           <span>类型</span>

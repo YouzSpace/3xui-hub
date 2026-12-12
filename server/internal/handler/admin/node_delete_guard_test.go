@@ -203,8 +203,13 @@ var region24DDL = []string{
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 }
 
-// newRegion24DB 建一个干净的测试库 + 表，跑完自动 DROP。
+// newRegion24DB 建一个干净的测试库 + region24 标准表集，跑完自动 DROP。
 func newRegion24DB(t *testing.T, schema string) *sql.DB {
+	return newRegion24DBWithDDL(t, schema, region24DDL)
+}
+
+// newRegion24DBWithDDL 用给定的 DDL 集建测试库（归档用例要补流量三张表）。
+func newRegion24DBWithDDL(t *testing.T, schema string, ddl []string) *sql.DB {
 	t.Helper()
 
 	admin, err := sql.Open("mysql", region24DSN())
@@ -239,9 +244,9 @@ func newRegion24DB(t *testing.T, schema string) *sql.DB {
 	db.SetMaxOpenConns(4)
 	t.Cleanup(func() { db.Close() })
 
-	for _, ddl := range region24DDL {
-		if _, err := db.Exec(ddl); err != nil {
-			t.Fatalf("建表失败: %v\nSQL: %s", err, ddl)
+	for _, stmt := range ddl {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("建表失败: %v\nSQL: %s", err, stmt)
 		}
 	}
 	return db
