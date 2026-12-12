@@ -28,13 +28,20 @@ func decodeChallenge(t *testing.T, ch map[string]any) altcha.Challenge {
 }
 
 // solvePayload 用官方求解器算出 widget 会提交的 base64(JSON{challenge, solution})。
+//
+// 超时给 5 分钟而不是 60 秒：16 bit + PBKDF2 cost 1000 最坏要试 65536 次，
+// 2 核服务器上单次求解实测 3~61 秒随机波动（本机 6~14 秒）。60 秒会在慢机器上
+// 偶发假失败（2026-12-12 测试服实测第 3 轮 61 秒撞线）。这是 PoW 固有代价，
+// 不是被测代码的问题，所以放宽测试等待时间，不改产品难度。
+const altchaTestSolveTimeout = 5 * time.Minute
+
 func solvePayload(t *testing.T, ch map[string]any) string {
 	t.Helper()
 	challenge := decodeChallenge(t, ch)
 	sol, err := altcha.SolveChallenge(altcha.SolveChallengeOptions{
 		Challenge: challenge,
 		DeriveKey: altcha.DeriveKeyPBKDF2(),
-		Timeout:   60 * time.Second,
+		Timeout:   altchaTestSolveTimeout,
 	})
 	if err != nil || sol == nil {
 		t.Fatalf("求解失败: err=%v sol=%v", err, sol)
@@ -105,7 +112,7 @@ func TestALTCHAExpired(t *testing.T) {
 	sol, err := altcha.SolveChallenge(altcha.SolveChallengeOptions{
 		Challenge: ch,
 		DeriveKey: altcha.DeriveKeyPBKDF2(),
-		Timeout:   60 * time.Second,
+		Timeout:   altchaTestSolveTimeout,
 	})
 	if err != nil || sol == nil {
 		t.Fatalf("求解失败: %v", err)
@@ -166,7 +173,7 @@ func TestALTCHARejectsTampering(t *testing.T) {
 	sol, err := altcha.SolveChallenge(altcha.SolveChallengeOptions{
 		Challenge: challenge,
 		DeriveKey: altcha.DeriveKeyPBKDF2(),
-		Timeout:   60 * time.Second,
+		Timeout:   altchaTestSolveTimeout,
 	})
 	if err != nil || sol == nil {
 		t.Fatalf("求解失败: %v", err)
