@@ -15,6 +15,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"log"
+	"net/http"
 	"reflect"
 	"strings"
 	"time"
@@ -138,6 +139,33 @@ func (m *OperationLogMiddleware) RecordProbe(c *gin.Context, status int) {
 		strings.ToUpper(c.Request.Method)+" /"+path, c.Request.Method, path, status, ip, now,
 	); err != nil {
 		m.logger.Printf("记录探测请求失败: %v", err)
+	}
+}
+
+// RecordBan 记录一次「触发封禁」审计（限流封禁 / 404 探测封禁）。
+//
+// 只封禁的那一刻写一条，不逐请求写：扫描器打满阈值后每个请求都 429，
+// 逐条落库会把 operation_logs 刷爆（issue #188）。归类 type=system ——
+// 封禁对象不是任何真实用户/管理员。
+func (m *OperationLogMiddleware) RecordBan(ev BanEvent) {
+	if m == nil || m.db == nil {
+		return
+	}
+	path := strings.TrimPrefix(ev.Path, "/")
+	method := ev.Method
+	at := ev.At
+	if at.IsZero() {
+		at = time.Now().UTC()
+	} else {
+		at = at.UTC()
+	}
+	detail := ev.Detail()
+	if _, err := m.db.ExecContext(context.Background(),
+		`INSERT INTO operation_logs (type, actor_id, actor_name, action, method, path, status, error, ip, created_at)
+		 VALUES ('system', NULL, NULL, ?, ?, ?, ?, ?, ?, ?)`,
+		ev.Action, method, path, http.StatusTooManyRequests, detail, ev.IP, at,
+	); err != nil {
+		m.logger.Printf("记录封禁审计失败: %v", err)
 	}
 }
 

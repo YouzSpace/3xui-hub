@@ -11,11 +11,17 @@ package httpx
 //   - nginx 改配置要重载；应用层改 env 重启即生效
 //   - 节点 agent 心跳必须排除在外（限了会让节点掉线），这个只有应用层知道
 //
-// 算法：令牌桶，每 IP 一个，惰性计算 + 惰性清理，不挂后台 goroutine。
-// 溢出策略：桶空了就拒（429），不排队 —— 扫描器不该占住等待队列。
+// 算法（2026-12 重写）：**进程内固定窗口计数**，每 IP 每 1 分钟一个窗口。
+// 原实现是令牌桶，按 elapsed*rps 补令牌：4.5 次/秒的慢扫永远补得上，永不触发，
+// 实测扫描器可以无限慢速刷接口。固定窗口只看「这一分钟已经来了多少次」，
+// 慢扫同样会撞线。
+//
+// 超限即封禁：第 1、2 次各封 5 分钟，第 3 次起封 rate_ban_minutes（默认 30 分钟）。
+// 封禁表同样在进程内存，过期自动失效。触发封禁的那一刻写一条审计（type=system）。
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"strconv"
@@ -27,22 +33,63 @@ import (
 )
 
 const (
-	// 默认值：2026-12-01 安全改造从 10/30 降到 5/20，发版前按实际上线风险调回 20/60。
-	// 2026-12 发版前调高：5/20 对「挂 CDN 未还原真实 IP」的部署太紧（全站共享一个
-	// CDN 出口，5 RPS 会把正常用户一起限掉）。20/60 仍远超单个正常用户的节奏，
-	// 扫描器照样在几十次内被拦。
-	defaultGlobalRateRPS   = 20 // 每秒补充的令牌数
-	defaultGlobalRateBurst = 60 // 桶容量：允许的瞬时突发
-	defaultGlobalRateMaxIP = 20000 // IP 表硬上限，防内存被扫描器打爆
+	// 默认值：每 IP 每分钟 300 次。按 4.5 次/秒的慢扫算，40 秒左右撞线；
+	// 正常用户（一次页面加载几十个请求）远到不了这个量级。
+	defaultGlobalRatePerMinute = 300
+	defaultGlobalRateMaxIP     = 20000 // IP 表硬上限，防内存被扫描器打爆
+	defaultGlobalRateBanMinute = 30    // 第 3 次及以后封禁的默认时长（分钟）
+
+	// rateWindowDuration 是固定窗口长度（契约：1 分钟窗口）。
+	rateWindowDuration = time.Minute
+
+	// firstBanDuration 是第 1、2 次触发封禁的时长。
+	firstBanDuration = 5 * time.Minute
 
 	// globalRateCfgTTL 是 DB 配置的内存缓存时长（契约 1.4：60 秒）。
 	globalRateCfgTTL = 60 * time.Second
+
+	// banStrikeRetention 是封禁累进记录的保留时长：超过这个时间没再犯，
+	// 清理时直接丢掉（只影响内存回收，不改变「第几次封」的语义）。
+	banStrikeRetention = 24 * time.Hour
 )
 
-// globalRateCfgKeys 是 A4 从 site_configs 读的 3 个参数 + 1 个开关。
+// 审计动作文案（operation_logs.action）。
+const (
+	BanActionRateLimit = "限流封禁"
+	BanActionProbe     = "404 探测封禁"
+)
+
+// RatePreset 是一档限流模板。
+//
+// PerMinute 写入 rate_ip_per_minute；BanMinutes 写入 rate_ban_minutes
+// （第 3 次及以后封禁的时长；第 1、2 次固定 5 分钟）。
+type RatePreset struct {
+	PerMinute  int
+	BanMinutes int
+}
+
+// ratePresets 是三档模板。键名即 rate_preset 的取值。
+var ratePresets = map[string]RatePreset{
+	"loose":    {PerMinute: 600, BanMinutes: 15},
+	"standard": {PerMinute: 300, BanMinutes: 30},
+	"strict":   {PerMinute: 120, BanMinutes: 60},
+}
+
+// RatePresetByName 按名字取模板；空串或未知名字返回 false。
+func RatePresetByName(name string) (RatePreset, bool) {
+	p, ok := ratePresets[strings.TrimSpace(name)]
+	return p, ok
+}
+
+// globalRateCfgKeys 是 A4 从 site_configs 读的参数 + 开关。
+//
+// rate_global_rps 是旧键，只做读取兜底：per_minute = rps*60。
+// rate_global_burst 属于令牌桶时代的参数，现在不再参与判定（保留在库里不删）。
 var globalRateCfgKeys = []string{
+	"rate_ip_per_minute",
+	"rate_preset",
+	"rate_ban_minutes",
 	"rate_global_rps",
-	"rate_global_burst",
 	"rate_global_max_ips",
 	"rate_global_enabled",
 }
@@ -50,6 +97,48 @@ var globalRateCfgKeys = []string{
 // RateConfigSource 是 A4 读配置的接缝（cmd/server 注入一个查 site_configs 的闭包，
 // 避免 httpx 依赖 handler/admin 包）。
 type RateConfigSource func(ctx context.Context, keys []string) (map[string]string, error)
+
+// BanEvent 描述一次「本次触发封禁」。
+//
+// 由限流器/探测守卫在判定封禁的那一刻构造并同步交给审计回调，
+// 不在 Handler 里逐请求写库。
+type BanEvent struct {
+	Action      string
+	IP          string
+	Path        string
+	Method      string
+	WindowCount int
+	Threshold   int
+	Strike      int
+	Duration    time.Duration
+	At          time.Time
+}
+
+// Detail 是写进 operation_logs.error 的说明文案。
+func (e BanEvent) Detail() string {
+	return fmt.Sprintf("窗口内 %d 次请求，阈值 %d；第 %d 次封禁 %s",
+		e.WindowCount, e.Threshold, e.Strike, humanBanDuration(e.Duration))
+}
+
+// BanAuditFunc 是封禁审计回调（cmd/server 注入 OperationLogMiddleware.RecordBan）。
+type BanAuditFunc func(BanEvent)
+
+// humanBanDuration 把封禁时长说成人话（300s → 5 分钟，1h → 1 小时），只用于文案。
+func humanBanDuration(d time.Duration) string {
+	if d >= time.Hour {
+		if d%time.Hour == 0 {
+			return fmt.Sprintf("%d 小时", int(d/time.Hour))
+		}
+		return fmt.Sprintf("%.1f 小时", d.Hours())
+	}
+	if d >= time.Minute {
+		if d%time.Minute == 0 {
+			return fmt.Sprintf("%d 分钟", int(d/time.Minute))
+		}
+		return fmt.Sprintf("%.1f 分钟", d.Minutes())
+	}
+	return fmt.Sprintf("%d 秒", int(d/time.Second))
+}
 
 // globalRateSkipPrefixes 不参与限流的路径前缀。
 //
@@ -71,7 +160,7 @@ var globalRateSkipPrefixes = []string{
 // 2026-12 起覆盖全站（"/" 匹配一切）：原设计只限 /api/ 和 /admin-api/，
 // 扫描器把请求打到根路径（/admin123、/backup.zip）即可完全绕过限流 ——
 // 实测一分钟 4986 次 404 全部进 Go 进程，写日志、走路由匹配，一个没拦。
-// 现在统一过令牌桶，靠下面的 skip 清单排除不该限的（节点通道/健康检查/静态资源）。
+// 现在统一过固定窗口，靠下面的 skip 清单排除不该限的（节点通道/健康检查/静态资源）。
 var globalRateScopePrefixes = []string{
 	"/",
 }
@@ -83,27 +172,48 @@ var globalRateSkipExts = []string{
 	".woff", ".woff2", ".ttf", ".webp", ".avif", ".mp4", ".webm",
 }
 
-type rateBucket struct {
-	tokens float64
-	last   time.Time
+// rateWindowEntry 是一个 IP 在固定窗口内的计数。
+type rateWindowEntry struct {
+	count     int
+	windowEnd time.Time
 }
 
-// GlobalRateLimiter 是按客户端 IP 的令牌桶限流器。
+// banRecord 是一个 IP 的封禁状态与累进次数。
+//
+// until 过期后记录不立刻删除：strikes 要留着，保证「第 3 次起封更久」的语义
+// 在多次封禁之间连续（清理只在表满/超期时做）。
+type banRecord struct {
+	until   time.Time
+	strikes int
+}
+
+// RateDecision 是一次限流判定的结果。
+type RateDecision struct {
+	Allowed bool
+	// Banned 表示本次被拒是因为处于封禁期（RetryAfter > 0）。
+	Banned bool
+	// RetryAfter 是建议的重试间隔（封禁剩余时长）。
+	RetryAfter time.Duration
+}
+
+// GlobalRateLimiter 是按客户端 IP 的固定窗口限流器。
 //
 // 零值不可用，用 NewGlobalRateLimiter 构造。
 type GlobalRateLimiter struct {
 	mu       sync.Mutex
-	buckets  map[string]*rateBucket
-	rps      float64
-	burst    float64
+	windows  map[string]*rateWindowEntry
+	bans     map[string]*banRecord
+	perMin   int
+	banMin   int
 	maxIPs   int
 	now      func() time.Time
 	logf     func(string, ...any)
 	lastWarn map[string]time.Time // 每个 IP 的 429 日志节流
+	audit    BanAuditFunc
 
 	// enabled 是 rate_global_enabled 的运行时值（默认 true）；false 时全部放行。
 	enabled bool
-	// cfgSource 从 site_configs 读 rate_global_* 四项；nil 表示未接线（只用 env/默认）。
+	// cfgSource 从 site_configs 读 rate_* 参数；nil 表示未接线（只用 env/默认）。
 	cfgSource RateConfigSource
 	// 配置缓存状态（RefreshFromConfig 读写）。
 	cfgFetched bool
@@ -113,30 +223,33 @@ type GlobalRateLimiter struct {
 
 // GlobalRateOptions 构造参数。零值字段走默认值。
 type GlobalRateOptions struct {
-	RPS    float64
-	Burst  float64
-	MaxIPs int
-	Now    func() time.Time
-	Logf   func(string, ...any)
+	// PerMinute 是每 IP 每分钟请求上限。
+	PerMinute int
+	// BanMinutes 是第 3 次及以后封禁的时长（分钟）。
+	BanMinutes int
+	MaxIPs     int
+	Now        func() time.Time
+	Logf       func(string, ...any)
 }
 
 // NewGlobalRateLimiter 构造限流器。
 func NewGlobalRateLimiter(opts GlobalRateOptions) *GlobalRateLimiter {
 	l := &GlobalRateLimiter{
-		buckets:  make(map[string]*rateBucket),
-		rps:      opts.RPS,
-		burst:    opts.Burst,
+		windows:  make(map[string]*rateWindowEntry),
+		bans:     make(map[string]*banRecord),
+		perMin:   opts.PerMinute,
+		banMin:   opts.BanMinutes,
 		maxIPs:   opts.MaxIPs,
 		now:      opts.Now,
 		logf:     opts.Logf,
 		lastWarn: make(map[string]time.Time),
 		enabled:  true,
 	}
-	if l.rps <= 0 {
-		l.rps = defaultGlobalRateRPS
+	if l.perMin <= 0 {
+		l.perMin = defaultGlobalRatePerMinute
 	}
-	if l.burst <= 0 {
-		l.burst = defaultGlobalRateBurst
+	if l.banMin <= 0 {
+		l.banMin = defaultGlobalRateBanMinute
 	}
 	if l.maxIPs <= 0 {
 		l.maxIPs = defaultGlobalRateMaxIP
@@ -154,9 +267,11 @@ func NewGlobalRateLimiter(opts GlobalRateOptions) *GlobalRateLimiter {
 //
 // 可调参数（改完重启生效，不需要 nginx 重载）：
 //
-//	RATE_LIMIT_RPS     每秒补充令牌数，默认 5（安全改造后从 10 降低）
-//	RATE_LIMIT_BURST   桶容量，默认 20（安全改造后从 30 降低）
-//	RATE_LIMIT_MAX_IPS IP 表上限，默认 20000
+//	RATE_LIMIT_PER_MINUTE  每 IP 每分钟请求上限，默认 300
+//	RATE_LIMIT_BAN_MINUTES 第 3 次及以后封禁时长（分钟），默认 30
+//	RATE_LIMIT_MAX_IPS     IP 表上限，默认 20000
+//
+// 兼容旧变量：只配了 RATE_LIMIT_RPS 时按 rps*60 换算每分钟上限。
 func NewGlobalRateLimiterFromEnv(logf func(string, ...any)) *GlobalRateLimiter {
 	if envTruthy("RATE_LIMIT_DISABLED") {
 		if logf != nil {
@@ -164,17 +279,21 @@ func NewGlobalRateLimiterFromEnv(logf func(string, ...any)) *GlobalRateLimiter {
 		}
 		return nil
 	}
+	perMinute := int(envFloat("RATE_LIMIT_PER_MINUTE", 0))
+	if perMinute <= 0 {
+		perMinute = int(envFloat("RATE_LIMIT_RPS", 0) * 60)
+	}
 	opts := GlobalRateOptions{
-		RPS:    envFloat("RATE_LIMIT_RPS", defaultGlobalRateRPS),
-		Burst:  envFloat("RATE_LIMIT_BURST", defaultGlobalRateBurst),
-		MaxIPs: int(envFloat("RATE_LIMIT_MAX_IPS", defaultGlobalRateMaxIP)),
-		Logf:   logf,
+		PerMinute:  perMinute,
+		BanMinutes: int(envFloat("RATE_LIMIT_BAN_MINUTES", defaultGlobalRateBanMinute)),
+		MaxIPs:     int(envFloat("RATE_LIMIT_MAX_IPS", defaultGlobalRateMaxIP)),
+		Logf:       logf,
 	}
 	return NewGlobalRateLimiter(opts)
 }
 
 // SetConfigSource 注入 DB 配置读取接缝（cmd/server 在装配时调用）。
-// 设置后 Allow 会按 60 秒缓存 / 版本号变化从 site_configs 刷新参数。
+// 设置后判定会按 60 秒缓存 / 版本号变化从 site_configs 刷新参数。
 func (l *GlobalRateLimiter) SetConfigSource(src RateConfigSource) {
 	if l == nil {
 		return
@@ -185,10 +304,22 @@ func (l *GlobalRateLimiter) SetConfigSource(src RateConfigSource) {
 	l.mu.Unlock()
 }
 
-// RefreshFromConfig 从 site_configs 重读 rate_global_rps/burst/max_ips/enabled。
+// SetBanAudit 注入封禁审计回调（cmd/server 装配时调用）。
+func (l *GlobalRateLimiter) SetBanAudit(fn BanAuditFunc) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	l.audit = fn
+	l.mu.Unlock()
+}
+
+// RefreshFromConfig 从 site_configs 重读限流参数。
 //
 // 60 秒内存缓存；httpx.BumpRateConfigVersion() 之后下一次调用立即重读。
 // 读库失败保留当前值（不因一次抖动把所有 IP 关在门外）。参数 <= 0 视为非法，保留原值。
+//
+// 每分钟上限的取值顺序：rate_ip_per_minute → 旧键 rate_global_rps*60 → rate_preset 档位。
 func (l *GlobalRateLimiter) RefreshFromConfig(ctx context.Context) {
 	if l == nil {
 		return
@@ -216,30 +347,44 @@ func (l *GlobalRateLimiter) RefreshFromConfig(ctx context.Context) {
 	}
 
 	l.mu.Lock()
-	if v, ok := cfgFloat(values["rate_global_rps"]); ok && v > 0 {
-		l.rps = v
+	l.applyConfigLocked(values)
+	l.cfgFetched, l.cfgAt, l.cfgVersion = true, l.now(), version
+	l.mu.Unlock()
+}
+
+// applyConfigLocked 把 site_configs 的原始值落到运行参数上。调用方必须持有 l.mu。
+func (l *GlobalRateLimiter) applyConfigLocked(values map[string]string) {
+	perMinute := 0
+	if v, ok := cfgInt(values["rate_ip_per_minute"]); ok && v > 0 {
+		perMinute = v
+	} else if v, ok := cfgInt(values["rate_global_rps"]); ok && v > 0 {
+		// 旧键兜底：令牌桶时代按秒配，换算成每分钟。
+		perMinute = v * 60
+	} else if p, ok := RatePresetByName(values["rate_preset"]); ok {
+		perMinute = p.PerMinute
 	}
-	if v, ok := cfgFloat(values["rate_global_burst"]); ok && v > 0 {
-		l.burst = v
+	if perMinute > 0 {
+		l.perMin = perMinute
 	}
-	if v, ok := cfgFloat(values["rate_global_max_ips"]); ok && v > 0 {
-		l.maxIPs = int(v)
+	if v, ok := cfgInt(values["rate_ban_minutes"]); ok && v > 0 {
+		l.banMin = v
+	}
+	if v, ok := cfgInt(values["rate_global_max_ips"]); ok && v > 0 {
+		l.maxIPs = v
 	}
 	// 开关：空值 = 开启；只有 "0" 关闭。
 	if raw, ok := values["rate_global_enabled"]; ok && raw != "" {
 		l.enabled = raw != "0"
 	}
-	l.cfgFetched, l.cfgAt, l.cfgVersion = true, l.now(), version
-	l.mu.Unlock()
 }
 
-// cfgFloat 解析配置浮点；空串/非法返回 false。
-func cfgFloat(raw string) (float64, bool) {
+// cfgInt 解析配置整数；空串/非法返回 false。
+func cfgInt(raw string) (int, bool) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return 0, false
 	}
-	v, err := strconv.ParseFloat(raw, 64)
+	v, err := strconv.Atoi(raw)
 	if err != nil {
 		return 0, false
 	}
@@ -248,51 +393,91 @@ func cfgFloat(raw string) (float64, bool) {
 
 // Allow 判断该 IP 本次请求是否放行。
 func (l *GlobalRateLimiter) Allow(ip string) bool {
-	now := l.now()
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	// 开关关闭 = 全部放行（不查桶、不计数）。
-	if !l.enabled {
-		return true
-	}
-
-	b, ok := l.buckets[ip]
-	if !ok {
-		if len(l.buckets) >= l.maxIPs {
-			l.evictLocked(now)
-			// 清完还是满：放行（宁可漏限一次，也不能把正常用户挡在外面）
-			if len(l.buckets) >= l.maxIPs {
-				return true
-			}
-		}
-		l.buckets[ip] = &rateBucket{tokens: l.burst - 1, last: now}
-		return true
-	}
-
-	// 惰性补充：按经过的秒数加令牌，封顶 burst
-	if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 {
-		b.tokens += elapsed * l.rps
-		if b.tokens > l.burst {
-			b.tokens = l.burst
-		}
-		b.last = now
-	}
-	if b.tokens < 1 {
-		return false
-	}
-	b.tokens--
-	return true
+	return l.Check(ip, "", "").Allowed
 }
 
-// evictLocked 清理「已经补满」的桶（说明该 IP 长时间没来）。
+// Check 判断该 IP 本次请求是否放行；超阈值时触发一次封禁并写审计。
+//
+// path/method 只用于审计记录，可为空。
+func (l *GlobalRateLimiter) Check(ip, path, method string) RateDecision {
+	now := l.now()
+
+	l.mu.Lock()
+	// 开关关闭 = 全部放行（不查窗口、不计数）。
+	if !l.enabled {
+		l.mu.Unlock()
+		return RateDecision{Allowed: true}
+	}
+
+	// 封禁期内直接拒，不计数、不续期。
+	if b, ok := l.bans[ip]; ok && now.Before(b.until) {
+		d := RateDecision{Allowed: false, Banned: true, RetryAfter: b.until.Sub(now)}
+		l.mu.Unlock()
+		return d
+	}
+
+	w, ok := l.windows[ip]
+	if !ok || !now.Before(w.windowEnd) {
+		if !ok && len(l.windows) >= l.maxIPs {
+			l.evictLocked(now)
+			// 清完还是满：放行（宁可漏限一次，也不能把正常用户挡在外面）
+			if len(l.windows) >= l.maxIPs {
+				l.mu.Unlock()
+				return RateDecision{Allowed: true}
+			}
+		}
+		// 固定窗口对齐到整分钟：now 所在分钟的下一个整点。
+		w = &rateWindowEntry{windowEnd: now.Truncate(rateWindowDuration).Add(rateWindowDuration)}
+		l.windows[ip] = w
+	}
+	w.count++
+	if w.count <= l.perMin {
+		l.mu.Unlock()
+		return RateDecision{Allowed: true}
+	}
+
+	// 超阈值：本次触发封禁。第 1、2 次 5 分钟，第 3 次起按配置。
+	strikes := 1
+	if b, ok := l.bans[ip]; ok {
+		strikes = b.strikes + 1
+	}
+	dur := firstBanDuration
+	if strikes >= 3 {
+		dur = time.Duration(l.banMin) * time.Minute
+	}
+	l.bans[ip] = &banRecord{until: now.Add(dur), strikes: strikes}
+	ev := BanEvent{
+		Action:      BanActionRateLimit,
+		IP:          ip,
+		Path:        path,
+		Method:      method,
+		WindowCount: w.count,
+		Threshold:   l.perMin,
+		Strike:      strikes,
+		Duration:    dur,
+		At:          now,
+	}
+	audit := l.audit
+	l.mu.Unlock()
+
+	// 审计写库放在锁外：一次 DB 抖动不能把所有 IP 的请求卡住。
+	if audit != nil {
+		audit(ev)
+	}
+	return RateDecision{Allowed: false, Banned: true, RetryAfter: dur}
+}
+
+// evictLocked 清理已过期的窗口，以及超过保留期的封禁累进记录。
 // 调用方必须持有 l.mu。
 func (l *GlobalRateLimiter) evictLocked(now time.Time) {
-	// 一个桶从空补满所需时间：满了就等价于从没来过
-	full := time.Duration(l.burst/l.rps*float64(time.Second)) + time.Second
-	for ip, b := range l.buckets {
-		if now.Sub(b.last) > full {
-			delete(l.buckets, ip)
+	for ip, w := range l.windows {
+		if !now.Before(w.windowEnd) {
+			delete(l.windows, ip)
+		}
+	}
+	for ip, b := range l.bans {
+		if now.Sub(b.until) > banStrikeRetention {
+			delete(l.bans, ip)
 		}
 	}
 }
@@ -301,22 +486,38 @@ func (l *GlobalRateLimiter) evictLocked(now time.Time) {
 func (l *GlobalRateLimiter) Handler() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		path := c.Request.URL.Path
-		if !inAnyPrefix(path, globalRateScopePrefixes) || inAnyPrefix(path, globalRateSkipPrefixes) ||
-			hasAnySuffix(path, globalRateSkipExts) {
+		if !InGlobalRateScope(path) {
 			c.Next()
 			return
 		}
 		// 命中限流范围才刷新 DB 配置（60 秒缓存），节点心跳/静态资源不触发查库。
 		l.RefreshFromConfig(c.Request.Context())
 		ip := c.ClientIP()
-		if l.Allow(ip) {
+		d := l.Check(ip, path, c.Request.Method)
+		if d.Allowed {
 			c.Next()
 			return
 		}
 		l.warnThrottled(ip, path)
+		retry := int(d.RetryAfter / time.Second)
+		if retry < 1 {
+			retry = 1
+		}
+		c.Header("Retry-After", strconv.Itoa(retry))
+		msg := "请求过于频繁，请稍后再试"
+		if d.RetryAfter > 0 {
+			msg = fmt.Sprintf("请求过于频繁，已临时封禁，请在 %s后重试", humanBanDuration(d.RetryAfter))
+		}
 		c.AbortWithStatusJSON(http.StatusTooManyRequests,
-			gin.H{"code": 429, "msg": "请求过于频繁，请稍后再试", "data": nil})
+			gin.H{"code": 429, "msg": msg, "data": nil})
 	}
+}
+
+// InGlobalRateScope 判断路径是否参与全局限流（沿用原有豁免清单）。
+func InGlobalRateScope(path string) bool {
+	return inAnyPrefix(path, globalRateScopePrefixes) &&
+		!inAnyPrefix(path, globalRateSkipPrefixes) &&
+		!hasAnySuffix(path, globalRateSkipExts)
 }
 
 // warnThrottled 节流记录被限流的请求（同一 IP 每分钟最多一行），

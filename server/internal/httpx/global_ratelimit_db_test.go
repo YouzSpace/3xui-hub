@@ -1,12 +1,14 @@
 package httpx
 
-// 全局限流的 DB 配置用例（安全改造 2026-12，任务 A4/A6）。
+// 全局限流的 DB 配置用例（安全改造 2026-12，任务 A4/A6；2026-12 重写后更新）。
 //
 // 覆盖：
-//  1. site_configs 的 rate_global_rps/burst 覆盖 env/默认值；
-//  2. rate_global_enabled=0 时全部放行；
-//  3. 60 秒缓存：窗口内不重复查库；
-//  4. BumpRateConfigVersion 后立即重查（PUT 保存后的「立即生效」）。
+//  1. site_configs 的 rate_ip_per_minute 覆盖 env/默认值；
+//  2. 旧键 rate_global_rps 兜底换算（per_minute = rps*60）；
+//  3. rate_preset 在没有任何显式上限时提供档位值；
+//  4. rate_global_enabled=0 时全部放行；
+//  5. 60 秒缓存：窗口内不重复查库；
+//  6. BumpRateConfigVersion 后立即重查（PUT 保存后的「立即生效」）。
 
 import (
 	"context"
@@ -36,43 +38,79 @@ func (s *cfgSourceCounter) load(_ context.Context, keys []string) (map[string]st
 
 func newCfgTestLimiter(now *time.Time) *GlobalRateLimiter {
 	return NewGlobalRateLimiter(GlobalRateOptions{
-		RPS: 1, Burst: 1, MaxIPs: 10,
+		PerMinute: 1, MaxIPs: 10,
 		Now: func() time.Time { return *now },
 	})
 }
 
-// TestGlobalRateLimiterDBConfigOverrides：库里的 rps=100/burst=50 让 40 连发全部放行。
+// allowN 在同一个窗口内连续放行，返回实际放行次数。
+func allowN(l *GlobalRateLimiter, ip string, n int) int {
+	allowed := 0
+	for i := 0; i < n; i++ {
+		if l.Allow(ip) {
+			allowed++
+		}
+	}
+	return allowed
+}
+
+// TestGlobalRateLimiterDBConfigOverrides：库里的 rate_ip_per_minute=40 让 40 连发全部放行。
 func TestGlobalRateLimiterDBConfigOverrides(t *testing.T) {
 	now := time.Unix(1000, 0)
 	l := newCfgTestLimiter(&now)
-	src := &cfgSourceCounter{cfg: map[string]string{
-		"rate_global_rps":   "100",
-		"rate_global_burst": "50",
-	}}
+	src := &cfgSourceCounter{cfg: map[string]string{"rate_ip_per_minute": "40"}}
 	l.SetConfigSource(src.load)
 	l.RefreshFromConfig(context.Background())
 
-	for i := 0; i < 40; i++ {
-		if !l.Allow("9.9.9.9") {
-			t.Fatalf("burst=50 时第 %d 次不该被拒", i+1)
-		}
+	if got := allowN(l, "9.9.9.9", 40); got != 40 {
+		t.Fatalf("每分钟 40 次时前 40 次应全部放行，实际 %d", got)
 	}
 	if src.calls != 1 {
 		t.Fatalf("应查库 1 次，实际 %d", src.calls)
 	}
 	// 缓存窗口内不再查库，但参数继续生效。
-	if !l.Allow("9.9.9.9") { // 第 41 次
-		t.Fatal("burst 尚未用尽")
+	if l.Allow("9.9.9.9") { // 第 41 次
+		t.Fatal("第 41 次应超阈值")
 	}
 	if src.calls != 1 {
 		t.Fatalf("60 秒内不应重复查库，实际 %d", src.calls)
 	}
 }
 
-// TestGlobalRateLimiterToggleOff：开关关闭时全部放行（即使 burst=1）。
+// TestGlobalRateLimiterLegacyRPSFallback：旧键 rate_global_rps=2 → 每分钟 120。
+func TestGlobalRateLimiterLegacyRPSFallback(t *testing.T) {
+	now := time.Unix(1100, 0)
+	l := newCfgTestLimiter(&now)
+	l.SetConfigSource((&cfgSourceCounter{cfg: map[string]string{"rate_global_rps": "2"}}).load)
+	l.RefreshFromConfig(context.Background())
+
+	if got := allowN(l, "1.2.3.4", 120); got != 120 {
+		t.Fatalf("rps=2 应换算为每分钟 120，实际放行 %d", got)
+	}
+	if l.Allow("1.2.3.4") {
+		t.Fatal("第 121 次应超阈值")
+	}
+}
+
+// TestGlobalRateLimiterPresetFallback：只有 rate_preset=strict 时按 120/分钟。
+func TestGlobalRateLimiterPresetFallback(t *testing.T) {
+	now := time.Unix(1200, 0)
+	l := newCfgTestLimiter(&now)
+	l.SetConfigSource((&cfgSourceCounter{cfg: map[string]string{"rate_preset": "strict"}}).load)
+	l.RefreshFromConfig(context.Background())
+
+	if got := allowN(l, "5.6.7.8", 120); got != 120 {
+		t.Fatalf("strict 档应为每分钟 120，实际放行 %d", got)
+	}
+	if l.Allow("5.6.7.8") {
+		t.Fatal("第 121 次应超阈值")
+	}
+}
+
+// TestGlobalRateLimiterToggleOff：开关关闭时全部放行（即使每分钟上限是 1）。
 func TestGlobalRateLimiterToggleOff(t *testing.T) {
 	now := time.Unix(2000, 0)
-	l := newCfgTestLimiter(&now) // burst=1
+	l := newCfgTestLimiter(&now) // 每分钟 1
 	l.SetConfigSource((&cfgSourceCounter{cfg: map[string]string{
 		"rate_global_enabled": "0",
 	}}).load)
@@ -89,7 +127,7 @@ func TestGlobalRateLimiterToggleOff(t *testing.T) {
 func TestGlobalRateLimiterConfigTTLAndVersion(t *testing.T) {
 	now := time.Unix(3000, 0)
 	l := newCfgTestLimiter(&now)
-	src := &cfgSourceCounter{cfg: map[string]string{"rate_global_burst": "5"}}
+	src := &cfgSourceCounter{cfg: map[string]string{"rate_ip_per_minute": "5"}}
 	l.SetConfigSource(src.load)
 	l.RefreshFromConfig(context.Background())
 	if src.calls != 1 {
@@ -122,7 +160,7 @@ func TestGlobalRateLimiterConfigTTLAndVersion(t *testing.T) {
 func TestGlobalRateLimiterDBErrorKeepsValues(t *testing.T) {
 	now := time.Unix(4000, 0)
 	l := newCfgTestLimiter(&now)
-	src := &cfgSourceCounter{cfg: map[string]string{"rate_global_burst": "2"}}
+	src := &cfgSourceCounter{cfg: map[string]string{"rate_ip_per_minute": "2"}}
 	l.SetConfigSource(src.load)
 	l.RefreshFromConfig(context.Background())
 
@@ -131,24 +169,24 @@ func TestGlobalRateLimiterDBErrorKeepsValues(t *testing.T) {
 	now = now.Add(61 * time.Second)
 	l.RefreshFromConfig(context.Background())
 
-	// burst 仍是 2：第 3 次被拒（若错误处理把参数清零反而会全放行）。
+	// 每分钟上限仍是 2：第 3 次被拒（若错误处理把参数清零反而会全放行）。
 	if !l.Allow("6.6.6.6") || !l.Allow("6.6.6.6") {
-		t.Fatal("burst=2 的前两次应放行")
+		t.Fatal("上限 2 的前两次应放行")
 	}
 	if l.Allow("6.6.6.6") {
-		t.Fatal("读库失败应保留原参数（burst=2），第 3 次必须被拒")
+		t.Fatal("读库失败应保留原参数（每分钟 2），第 3 次必须被拒")
 	}
 }
 
 // TestGlobalRateLimiterNoSourceIsNoop：未接线时 RefreshFromConfig 不 panic、不改变参数。
 func TestGlobalRateLimiterNoSourceIsNoop(t *testing.T) {
 	now := time.Unix(5000, 0)
-	l := newCfgTestLimiter(&now) // burst=1，未 SetConfigSource
+	l := newCfgTestLimiter(&now) // 每分钟 1，未 SetConfigSource
 	l.RefreshFromConfig(context.Background())
 	if !l.Allow("5.5.5.5") {
 		t.Fatal("未接线时首次应放行")
 	}
 	if l.Allow("5.5.5.5") {
-		t.Fatal("未接线时仍用 env/默认 burst=1，第 2 次应被拒")
+		t.Fatal("未接线时仍用 env/默认每分钟 1，第 2 次应被拒")
 	}
 }

@@ -14,6 +14,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import Card from '@/components/ui/Card.vue'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
+import Select from '@/components/ui/Select.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Icon from '@/components/ui/Icon.vue'
 import { adminApi } from '@/api/admin'
@@ -24,10 +25,35 @@ const toast = useToast()
 const MAX_VALUE = 1000000
 
 /**
+ * 「全站防护」的模板选项。空值 = 自定义：不套模板，只用手填的数值。
+ * 传 rate_preset 时后端会按档位一并写入每分钟上限与封禁时长。
+ */
+const PRESET_OPTIONS = [
+  { label: '自定义', value: '' },
+  { label: '宽松', value: 'loose' },
+  { label: '标准', value: 'standard' },
+  { label: '严格', value: 'strict' },
+]
+
+/**
  * 9 组限流配置。params 的顺序就是卡片里输入框的排列顺序。
  * tip 写清楚「触发后会怎样」，而不是复述字段名。
+ * 「全站防护」排第一：它是全站总闸，其余各组是单业务入口的细调。
  */
 const GROUPS = [
+  {
+    key: 'global',
+    title: '全站防护',
+    enableKey: 'rate_global_enabled',
+    // 组内第一项是模板下拉：选中一档后随保存一起提交 rate_preset
+    preset: true,
+    tip: '所有 /api/* 请求按 IP 限速：超速第 1、2 次各封 5 分钟，第 3 次起按上面的封禁时长；404 探测首次封 5 分钟、翻倍、封顶 1 小时。',
+    params: [
+      { key: 'rate_ip_per_minute', label: '每 IP 每分钟总请求', unit: '次/分钟', def: '300' },
+      { key: 'rate_ban_minutes', label: '超速封禁时长（第 3 次起）', unit: '分钟', def: '30' },
+      { key: 'rate_probe_per_minute', label: '每分钟 404 次数上限', unit: '次/分钟', def: '20' },
+    ],
+  },
   {
     key: 'login',
     title: '用户登录',
@@ -112,25 +138,23 @@ const GROUPS = [
       { key: 'rate_admin_login_global_cooldown_seconds', label: '全站冷却', unit: '秒', def: '120' },
     ],
   },
-  {
-    key: 'global',
-    title: '全局限流',
-    enableKey: 'rate_global_enabled',
-    tip: '所有 /api/* 请求合计的令牌桶：每 IP 每秒放行这么多，突发不超过桶容量；IP 表有上限防止内存膨胀。',
-    params: [
-      { key: 'rate_global_rps', label: '每秒', unit: '次', def: '20' },
-      { key: 'rate_global_burst', label: '突发', unit: '次', def: '60' },
-      { key: 'rate_global_max_ips', label: 'IP 表上限', unit: '个', def: '20000' },
-    ],
-  },
 ]
 
-// 全部要读写的键（开关 + 参数 + 子开关）
+// 三档模板键：取值 loose / standard / strict，空 = 自定义（不套模板）
+const PRESET_KEY = 'rate_preset'
+
+// 全部要读写的键（开关 + 参数 + 子开关 + 模板）
 const ALL_KEYS = GROUPS.flatMap((g) => [
   g.enableKey,
   ...(g.subEnable ? [g.subEnable.key] : []),
+  ...(g.preset ? [PRESET_KEY] : []),
   ...g.params.map((p) => p.key),
 ])
+
+// 模板组里的参数键：手改这些数值就算「自定义」，模板回落到空
+const PRESET_PARAM_KEYS = new Set(
+  GROUPS.filter((g) => g.preset).flatMap((g) => g.params.map((p) => p.key)),
+)
 
 const values = reactive({})
 const loading = ref(false)
@@ -142,6 +166,7 @@ const resetDefaults = () => {
   for (const g of GROUPS) {
     values[g.enableKey] = '1'
     if (g.subEnable) values[g.subEnable.key] = '1'
+    if (g.preset) values[PRESET_KEY] = ''
     for (const p of g.params) values[p.key] = p.def
   }
 }
@@ -173,6 +198,9 @@ const load = async () => {
 const onNumberInput = (key, raw) => {
   const cleaned = String(raw ?? '').replace(/[^\d]/g, '').slice(0, 7)
   values[key] = cleaned
+  // 手动改模板组的数值 = 不再套用档位：模板回落到「自定义」，否则保存时
+  // 后端会按档位把刚填的数覆盖掉。
+  if (PRESET_PARAM_KEYS.has(key)) values[PRESET_KEY] = ''
 }
 
 /** 校验全部值；返回第一条错误文案，全部合法返回 null */
@@ -183,6 +211,10 @@ const validate = () => {
     }
     if (g.subEnable && values[g.subEnable.key] !== '0' && values[g.subEnable.key] !== '1') {
       return `「${g.title}」的${g.subEnable.label}开关值不合法`
+    }
+    // 模板下拉只认三档或空值（自定义）
+    if (g.preset && !PRESET_OPTIONS.some((o) => o.value === values[PRESET_KEY])) {
+      return `「${g.title}」的模板值不合法`
     }
     for (const p of g.params) {
       const raw = String(values[p.key] ?? '')
@@ -247,6 +279,8 @@ onMounted(load)
 
     <p v-if="loading" class="rl-empty">加载中…</p>
 
+    <p class="rl-note">防护强度用模板一键设置，需要细调再改下面的单项。</p>
+
     <div class="rl-groups" :data-groups="GROUPS.length" :data-keys="totalKeys">
       <Card v-for="g in GROUPS" :key="g.key" class="rl-card" :data-group="g.key">
         <template #header>
@@ -268,6 +302,16 @@ onMounted(load)
             </span>
           </div>
         </template>
+
+        <div v-if="g.preset" class="rl-preset" :class="{ 'rl-item--disabled': !isEnabled(g) }">
+          <label class="rl-label">防护模板</label>
+          <Select
+            v-model="values[PRESET_KEY]"
+            :options="PRESET_OPTIONS"
+            :disabled="!isEnabled(g)"
+            :data-test="`preset-${g.key}`"
+          />
+        </div>
 
         <div class="rl-grid">
           <div
@@ -326,6 +370,8 @@ onMounted(load)
   font-size: var(--text-xs);
 }
 .rl-empty { font-size: var(--text-sm); color: var(--text-muted); text-align: center; padding: var(--space-6) 0; }
+.rl-note { font-size: var(--text-sm); color: var(--text-secondary); margin: 0; }
+.rl-preset { margin-bottom: var(--space-3); transition: opacity 0.15s; }
 /* min(320px, 100%)：容器窄于 320 时按 100% 走，不横向溢出 */
 .rl-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: var(--space-4); }
 .rl-card { margin: 0; }

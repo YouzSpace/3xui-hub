@@ -3,80 +3,166 @@ package httpx
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
 )
 
-// 安全审计 6.2：单 IP 突发必须被挡住，但节点心跳与静态资源不能被误伤。
-func TestGlobalRateLimiterTokenBucket(t *testing.T) {
-	now := time.Unix(0, 0)
+// 安全审计 6.2（2026-12 重写）：固定窗口计数下，慢扫必须被拦。
+//
+// 这是本次重写的核心回归：原令牌桶按 elapsed*rps 补令牌，6 次/秒的持续扫描
+// （每秒消耗 6、每秒补 5）在 20 RPS 配置下永远补得上，永不触发。固定窗口
+// 只看「这一分钟来了多少次」，360 次必然撞线 300。
+func TestGlobalRateLimiterSlowScanBlocked(t *testing.T) {
+	now := time.Unix(0, 0) // 整分钟边界
 	l := NewGlobalRateLimiter(GlobalRateOptions{
-		RPS:    1, // 每秒补 1 个
-		Burst:  3, // 桶容量 3
-		MaxIPs: 100,
-		Now:    func() time.Time { return now },
+		PerMinute: 300,
+		MaxIPs:    100,
+		Now:       func() time.Time { return now },
 	})
 
-	// 突发 3 次放行（桶正好空掉）
-	for i := 0; i < 3; i++ {
-		if !l.Allow("1.1.1.1") {
-			t.Fatalf("第 %d 次不该被拒（桶容量 3）", i+1)
+	blocked := false
+	// 6 次/秒持续 60 秒 = 360 次，超过每分钟 300 的阈值。
+	for sec := 0; sec < 60 && !blocked; sec++ {
+		for i := 0; i < 6; i++ {
+			if !l.Allow("4.4.4.4") {
+				blocked = true
+				break
+			}
+			now = now.Add(150 * time.Millisecond)
 		}
 	}
-	// 第 4 次拒
-	if l.Allow("1.1.1.1") {
-		t.Fatal("第 4 次应被拒（桶已空）")
-	}
-	// 换个 IP 不受影响
-	if !l.Allow("2.2.2.2") {
-		t.Fatal("另一个 IP 不该受影响")
-	}
-	// 过 2 秒补 2 个令牌
-	now = now.Add(2 * time.Second)
-	if !l.Allow("1.1.1.1") {
-		t.Fatal("过 2 秒后应能再放行")
-	}
-	if !l.Allow("1.1.1.1") {
-		t.Fatal("第 2 个补回的令牌应放行")
-	}
-	if l.Allow("1.1.1.1") {
-		t.Fatal("补回的 2 个令牌用完后应再次拒绝")
+	if !blocked {
+		t.Fatal("6 次/秒持续 60 秒（360 次）必须被拦，实际全程放行")
 	}
 }
 
-// 桶补满后不会再继续累加（防长时间静默后一次放出巨量请求）。
-func TestGlobalRateLimiterCapsAtBurst(t *testing.T) {
+// 正常用户（一分钟几十次页面/接口请求）不能被误伤。
+func TestGlobalRateLimiterNormalUserAllowed(t *testing.T) {
 	now := time.Unix(0, 0)
 	l := NewGlobalRateLimiter(GlobalRateOptions{
-		RPS: 1000, Burst: 5, MaxIPs: 10,
+		PerMinute: 300,
+		MaxIPs:    100,
+		Now:       func() time.Time { return now },
+	})
+	for i := 0; i < 60; i++ {
+		if !l.Allow("8.8.8.8") {
+			t.Fatalf("正常用户第 %d 次请求不该被拒", i+1)
+		}
+		now = now.Add(time.Second)
+	}
+	// 换分钟窗口后继续正常访问也不受影响。
+	now = now.Add(2 * time.Minute)
+	for i := 0; i < 60; i++ {
+		if !l.Allow("8.8.8.8") {
+			t.Fatalf("新窗口第 %d 次请求不该被拒", i+1)
+		}
+	}
+}
+
+// 窗口按整分钟重置：上一分钟打满，下一分钟重新计数。
+func TestGlobalRateLimiterWindowResets(t *testing.T) {
+	now := time.Unix(0, 0)
+	l := NewGlobalRateLimiter(GlobalRateOptions{
+		PerMinute: 2, MaxIPs: 10,
 		Now: func() time.Time { return now },
 	})
-	if !l.Allow("9.9.9.9") {
-		t.Fatal("首次应放行")
+	if !l.Allow("3.3.3.3") || !l.Allow("3.3.3.3") {
+		t.Fatal("前两次应放行")
 	}
-	now = now.Add(time.Hour) // 静默一小时
-	allowed := 0
-	for i := 0; i < 50; i++ {
-		if l.Allow("9.9.9.9") {
-			allowed++
-		}
+	if l.Allow("3.3.3.3") {
+		t.Fatal("第 3 次应超阈值")
 	}
-	if allowed != 5 {
-		t.Fatalf("静默后最多补满 burst=5，实际放行 %d", allowed)
+	// 越过封禁期与窗口边界后重新计数。
+	now = now.Add(6 * time.Minute)
+	if !l.Allow("3.3.3.3") {
+		t.Fatal("新窗口应重新放行")
 	}
 }
 
-// 路径范围：/api/ 与 /admin-api/ 受限；节点心跳、健康检查、静态资源不受限。
+// 封禁累进：第 1、2 次各 5 分钟，第 3 次起 30 分钟。
+func TestGlobalRateLimiterBanEscalation(t *testing.T) {
+	now := time.Unix(0, 0)
+	l := NewGlobalRateLimiter(GlobalRateOptions{
+		PerMinute:  2,
+		BanMinutes: 30,
+		MaxIPs:     10,
+		Now:        func() time.Time { return now },
+	})
+
+	triggerBan := func() RateDecision {
+		t.Helper()
+		// 新窗口内先放行 2 次，第 3 次触发封禁。
+		if d := l.Check("9.9.9.9", "/api/plans", "GET"); !d.Allowed || d.Banned {
+			t.Fatalf("窗口第 1 次应放行，得到 %+v", d)
+		}
+		if d := l.Check("9.9.9.9", "/api/plans", "GET"); !d.Allowed || d.Banned {
+			t.Fatalf("窗口第 2 次应放行，得到 %+v", d)
+		}
+		d := l.Check("9.9.9.9", "/api/plans", "GET")
+		if d.Allowed || !d.Banned {
+			t.Fatalf("第 3 次应触发封禁，得到 %+v", d)
+		}
+		return d
+	}
+
+	if d := triggerBan(); d.RetryAfter != 5*time.Minute {
+		t.Fatalf("第 1 次封禁应为 5 分钟，实际 %v", d.RetryAfter)
+	}
+	// 封禁期内直接拒，不续期。
+	if d := l.Check("9.9.9.9", "/api/plans", "GET"); d.Allowed || d.RetryAfter > 5*time.Minute {
+		t.Fatalf("封禁期内应拒绝且不续期，得到 %+v", d)
+	}
+
+	now = now.Add(5 * time.Minute) // 第一次封禁到期
+	if d := triggerBan(); d.RetryAfter != 5*time.Minute {
+		t.Fatalf("第 2 次封禁应为 5 分钟，实际 %v", d.RetryAfter)
+	}
+
+	now = now.Add(5 * time.Minute) // 第二次封禁到期
+	if d := triggerBan(); d.RetryAfter != 30*time.Minute {
+		t.Fatalf("第 3 次封禁应为 30 分钟，实际 %v", d.RetryAfter)
+	}
+}
+
+// 触发封禁的那一刻写审计，且每个封禁只写一条（不逐请求写）。
+func TestGlobalRateLimiterBanWritesAudit(t *testing.T) {
+	now := time.Unix(0, 0)
+	l := NewGlobalRateLimiter(GlobalRateOptions{
+		PerMinute: 1, MaxIPs: 10,
+		Now: func() time.Time { return now },
+	})
+	var events []BanEvent
+	l.SetBanAudit(func(ev BanEvent) { events = append(events, ev) })
+
+	l.Check("7.7.7.7", "/wp-admin", "GET") // 1 次，放行
+	l.Check("7.7.7.7", "/wp-admin", "GET") // 2 次，触发封禁
+	l.Check("7.7.7.7", "/wp-admin", "GET") // 封禁期内，不再写
+	l.Check("7.7.7.7", "/wp-admin", "GET")
+
+	if len(events) != 1 {
+		t.Fatalf("一次封禁应只写一条审计，实际 %d 条", len(events))
+	}
+	ev := events[0]
+	if ev.Action != BanActionRateLimit {
+		t.Fatalf("action 应为 %q，得到 %q", BanActionRateLimit, ev.Action)
+	}
+	if ev.IP != "7.7.7.7" || ev.WindowCount != 2 || ev.Threshold != 1 || ev.Strike != 1 {
+		t.Fatalf("审计字段不对: %+v", ev)
+	}
+	want := "窗口内 2 次请求，阈值 1；第 1 次封禁 5 分钟"
+	if got := ev.Detail(); got != want {
+		t.Fatalf("审计说明应为 %q，得到 %q", want, got)
+	}
+}
+
+// 路径范围：全站受限；节点心跳、健康检查、静态资源不受限。
 func TestGlobalRateLimitHandlerScope(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	blocked := make(chan string, 64)
-	l := NewGlobalRateLimiter(GlobalRateOptions{
-		RPS: 0.001, Burst: 1, MaxIPs: 10,
-		Logf: func(f string, a ...any) { blocked <- f },
-	})
+	l := NewGlobalRateLimiter(GlobalRateOptions{PerMinute: 1, MaxIPs: 10})
 
 	r := gin.New()
 	r.Use(l.Handler())
@@ -95,14 +181,14 @@ func TestGlobalRateLimitHandlerScope(t *testing.T) {
 		want int
 		why  string
 	}{
-		// 同一 IP 的第一次请求都用掉唯一的令牌，所以「受限路径」第二次必 429
+		// 同一 IP 的第一次请求用掉唯一额度，所以「受限路径」第二次必 429
 		{"/api/plans", http.StatusOK, "首访放行"},
-		{"/api/plans", http.StatusTooManyRequests, "超过桶容量必须 429"},
+		{"/api/plans", http.StatusTooManyRequests, "超过每分钟上限必须 429"},
 		{"/admin-api/nodes", http.StatusTooManyRequests, "管理端同样受限"},
 		// 2026-12 起根路径也受限：扫描器打 /admin123、/backup.zip 不能再绕过
 		{"/admin123", http.StatusTooManyRequests, "根路径扫描受限"},
 		{"/backup.zip", http.StatusTooManyRequests, "扫描备份文件受限"},
-		{"/", http.StatusTooManyRequests, "首页同样计数（令牌已耗尽）"},
+		{"/", http.StatusTooManyRequests, "首页同样计数（额度已耗尽）"},
 		// 节点 agent 心跳不能被限 —— 限了节点会掉线
 		{"/api/node-api/config", http.StatusOK, "节点拉配置永不限流"},
 		{"/api/node-api/alive", http.StatusOK, "节点心跳永不限流"},
@@ -120,10 +206,10 @@ func TestGlobalRateLimitHandlerScope(t *testing.T) {
 	}
 }
 
-// 被限流的响应必须是真 429 + 统一错误信封（前端读 body.code）。
+// 被限流的响应必须是真 429 + Retry-After + 中文提示 + 统一错误信封。
 func TestGlobalRateLimitResponseShape(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	l := NewGlobalRateLimiter(GlobalRateOptions{RPS: 0.001, Burst: 1, MaxIPs: 10})
+	l := NewGlobalRateLimiter(GlobalRateOptions{PerMinute: 1, MaxIPs: 10})
 
 	r := gin.New()
 	r.Use(l.Handler())
@@ -143,8 +229,16 @@ func TestGlobalRateLimitResponseShape(t *testing.T) {
 	if w.Code != http.StatusTooManyRequests {
 		t.Fatalf("第二次应 429，实际 %d", w.Code)
 	}
-	if body := w.Body.String(); !containsAll(body, `"code":429`, `"msg"`, `"data":null`) {
+	if body := w.Body.String(); !containsAll(body, `"code":429`, `"msg"`, `"data":null`, "已临时封禁") {
 		t.Fatalf("429 响应体格式不对: %s", body)
+	}
+	ra := w.Header().Get("Retry-After")
+	sec, err := strconv.Atoi(ra)
+	if err != nil || sec <= 0 {
+		t.Fatalf("Retry-After 应为正整数秒，实际 %q", ra)
+	}
+	if sec > 300 {
+		t.Fatalf("首次封禁的 Retry-After 不应超过 300 秒，实际 %d", sec)
 	}
 }
 
@@ -152,17 +246,67 @@ func TestGlobalRateLimitResponseShape(t *testing.T) {
 func TestGlobalRateLimiterEvictsWhenFull(t *testing.T) {
 	now := time.Unix(0, 0)
 	l := NewGlobalRateLimiter(GlobalRateOptions{
-		RPS: 1, Burst: 1, MaxIPs: 2,
+		PerMinute: 1, MaxIPs: 2,
 		Now: func() time.Time { return now },
 	})
 	// 塞满两个 IP
 	l.Allow("a")
 	l.Allow("b")
-	// 静默足够久，旧桶应被清掉
-	now = now.Add(time.Hour)
+	// 窗口过期后旧表应被清掉
+	now = now.Add(2 * time.Minute)
 	if !l.Allow("c") {
-		t.Fatal("旧桶清理后新 IP 必须放行")
+		t.Fatal("旧窗口清理后新 IP 必须放行")
 	}
+}
+
+// 环境变量构造：键名/换算/开关是部署时的唯一入口，写错一个字符就会静默回退默认值。
+func TestNewGlobalRateLimiterFromEnv(t *testing.T) {
+	clear := func() {
+		for _, k := range []string{
+			"RATE_LIMIT_DISABLED", "RATE_LIMIT_PER_MINUTE", "RATE_LIMIT_RPS",
+			"RATE_LIMIT_BAN_MINUTES", "RATE_LIMIT_MAX_IPS",
+		} {
+			t.Setenv(k, "")
+		}
+	}
+
+	t.Run("默认值", func(t *testing.T) {
+		clear()
+		l := NewGlobalRateLimiterFromEnv(nil)
+		if l == nil {
+			t.Fatal("未关闭时应返回限流器")
+		}
+		if l.perMin != 300 || l.banMin != 30 || l.maxIPs != 20000 {
+			t.Fatalf("默认值应为 300/30/20000，得到 %d/%d/%d", l.perMin, l.banMin, l.maxIPs)
+		}
+	})
+
+	t.Run("每分钟上限与封禁时长", func(t *testing.T) {
+		clear()
+		t.Setenv("RATE_LIMIT_PER_MINUTE", "40")
+		t.Setenv("RATE_LIMIT_BAN_MINUTES", "45")
+		l := NewGlobalRateLimiterFromEnv(nil)
+		if l.perMin != 40 || l.banMin != 45 {
+			t.Fatalf("应为 40/45，得到 %d/%d", l.perMin, l.banMin)
+		}
+	})
+
+	t.Run("旧键RPS换算", func(t *testing.T) {
+		clear()
+		t.Setenv("RATE_LIMIT_RPS", "2")
+		l := NewGlobalRateLimiterFromEnv(nil)
+		if l.perMin != 120 {
+			t.Fatalf("RPS=2 应换算为每分钟 120，得到 %d", l.perMin)
+		}
+	})
+
+	t.Run("显式关闭", func(t *testing.T) {
+		clear()
+		t.Setenv("RATE_LIMIT_DISABLED", "1")
+		if l := NewGlobalRateLimiterFromEnv(nil); l != nil {
+			t.Fatal("RATE_LIMIT_DISABLED=1 应返回 nil")
+		}
+	})
 }
 
 func containsAll(s string, subs ...string) bool {

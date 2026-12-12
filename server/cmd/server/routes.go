@@ -50,12 +50,20 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	// API JSON）都带上 HSTS / XFO / nosniff / Referrer-Policy 与 Report-Only CSP。
 	r.Use(httpx.SecurityHeaders())
 
+	// 操作审计中间件（RecordOperationLog）：挂在全局，内部按路径过滤。
+	// 先构造，限流器/探测守卫要把它的 RecordBan 作为封禁审计回调。
+	opLog := httpx.NewOperationLogMiddleware(db, logger)
+
 	// 全局限流（安全审计 6.2）：挂在审计之前 —— 被限流的请求不写 operation_logs，
 	// 否则单 IP 一分钟 762 次扫描能把审计表刷满。参数默认走 env；配了库后由
-	// site_configs 的 rate_global_* 覆盖（60 秒缓存，改完立即生效），不依赖 nginx。
+	// site_configs 的 rate_ip_per_minute / rate_preset 覆盖（60 秒缓存，改完立即生效），
+	// 不依赖 nginx。算法是进程内固定窗口计数，超阈值直接封禁（第 1、2 次 5 分钟，
+	// 第 3 次起 30 分钟），触发封禁时写一条 type=system 审计。
 	if limiter := httpx.NewGlobalRateLimiterFromEnv(logger.Printf); limiter != nil {
 		r.Use(limiter.Handler())
-		// DB 配置来源：读 site_configs 的 4 个键。app.DB 在只测路由的单测里可能为 nil，
+		// 封禁审计：在判定「本次触发封禁」的那一刻由限流器回调写入（不逐请求写）。
+		limiter.SetBanAudit(opLog.RecordBan)
+		// DB 配置来源：读 site_configs 的限流参数。app.DB 在只测路由的单测里可能为 nil，
 		// 此时不注入 —— 限流器退回 env/默认值，行为与升级前一致。
 		if app.DB != nil {
 			limiter.SetConfigSource(func(ctx context.Context, keys []string) (map[string]string, error) {
@@ -64,9 +72,21 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 		}
 	}
 
-	// 操作审计中间件（RecordOperationLog）：挂在全局，内部按路径过滤
-	opLog := httpx.NewOperationLogMiddleware(db, logger)
 	r.Use(opLog.Handler())
+
+	// 404 探测封禁（issue #188）：按每 IP 每分钟 404 次数单独记账，超阈值封禁
+	// （首次 5 分钟，重犯翻倍，封顶 1 小时）。必须挂在 r.NoRoute 之前 ——
+	// gin 在 NoRoute 时才固化中间件链，挂晚了探测请求根本走不到这里。
+	//
+	// 与全局限流共用同一个审计回调：封禁触发时写一条 type=system 审计。
+	probeGuard := httpx.NewProbeGuard(httpx.ProbeGuardOptions{Logf: logger.Printf})
+	probeGuard.SetBanAudit(opLog.RecordBan)
+	r.Use(probeGuard.Handler())
+	if app.DB != nil {
+		probeGuard.SetConfigSource(func(ctx context.Context, keys []string) (map[string]string, error) {
+			return admin.NewSQLStore(app.DB).SiteConfigMany(ctx, keys)
+		})
+	}
 
 	// ── 用户端 /api/* ──
 	apiStore := api.NewSQLStore(db)

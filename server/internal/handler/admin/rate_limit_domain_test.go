@@ -198,6 +198,85 @@ func TestRateLimitsPutIgnoresUnknownKeys(t *testing.T) {
 	}
 }
 
+// TestRateLimitsGetIncludesNewKeys：2026-12 重写新增的键也要在 GET 里出现。
+func TestRateLimitsGetIncludesNewKeys(t *testing.T) {
+	d, _ := newRateDomain(t)
+	_, body := callRateLimits(t, d, http.MethodGet, "")
+	data, _ := body["data"].(map[string]any)
+	if data == nil {
+		t.Fatalf("响应缺少 data，body=%v", body)
+	}
+	checks := map[string]string{
+		"rate_ip_per_minute":    "300",
+		"rate_ban_minutes":      "30",
+		"rate_probe_per_minute": "20",
+		"rate_preset":           "",
+	}
+	for k, want := range checks {
+		if got, _ := data[k].(string); got != want {
+			t.Fatalf("%s 默认值应为 %q，得到 %v", k, want, data[k])
+		}
+	}
+}
+
+// TestRateLimitsPutPresetAppliesValues：选模板时同时写入每分钟上限与封禁时长。
+func TestRateLimitsPutPresetAppliesValues(t *testing.T) {
+	cases := []struct {
+		preset string
+		perMin string
+		banMin string
+	}{
+		{"loose", "600", "15"},
+		{"standard", "300", "30"},
+		{"strict", "120", "60"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.preset, func(t *testing.T) {
+			d, store := newRateDomain(t)
+			// 同一次提交里手填的上限应被模板覆盖（模板就是「一键套用」）。
+			body := `{"rate_preset":"` + tc.preset + `","rate_ip_per_minute":"999"}`
+			code, resp := callRateLimits(t, d, http.MethodPut, body)
+			if code != http.StatusOK {
+				t.Fatalf("PUT 应 200，得到 %d body=%v", code, resp)
+			}
+			if got := store.vals["rate_ip_per_minute"]; got != tc.perMin {
+				t.Fatalf("模板 %s 的每分钟上限应为 %s，实际 %q", tc.preset, tc.perMin, got)
+			}
+			if got := store.vals["rate_ban_minutes"]; got != tc.banMin {
+				t.Fatalf("模板 %s 的封禁时长应为 %s，实际 %q", tc.preset, tc.banMin, got)
+			}
+			if got := store.vals["rate_preset"]; got != tc.preset {
+				t.Fatalf("模板键应为 %q，实际 %q", tc.preset, got)
+			}
+		})
+	}
+}
+
+// TestRateLimitsPutRejectsBadPreset：未知模板整单拒绝。
+func TestRateLimitsPutRejectsBadPreset(t *testing.T) {
+	d, store := newRateDomain(t)
+	code, resp := callRateLimits(t, d, http.MethodPut, `{"rate_preset":"paranoid"}`)
+	if code != http.StatusBadRequest {
+		t.Fatalf("未知模板应 400，得到 %d body=%v", code, resp)
+	}
+	if len(store.set) != 0 {
+		t.Fatalf("非法请求不应写入 site_configs，实际写入 %d 批", len(store.set))
+	}
+}
+
+// TestRateLimitsPutClearsPreset：空模板值 = 未选模板，允许保存。
+func TestRateLimitsPutClearsPreset(t *testing.T) {
+	d, store := newRateDomain(t)
+	store.vals["rate_preset"] = "strict"
+	code, resp := callRateLimits(t, d, http.MethodPut, `{"rate_preset":""}`)
+	if code != http.StatusOK {
+		t.Fatalf("清空模板应允许，得到 %d body=%v", code, resp)
+	}
+	if got := store.vals["rate_preset"]; got != "" {
+		t.Fatalf("模板应被清空，实际 %q", got)
+	}
+}
+
 // TestRateLimitsPutBumpsConfigVersion：保存后配置版本号必须推进（两处 60s 缓存失效的机制）。
 func TestRateLimitsPutBumpsConfigVersion(t *testing.T) {
 	d, _ := newRateDomain(t)
