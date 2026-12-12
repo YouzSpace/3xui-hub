@@ -21,7 +21,7 @@ type planSQLStore struct {
 
 // planSelectColumns 是套餐自身的列（带 p. 前缀，读路径统一用 PlanPage/PlanAll）。
 const planSelectColumns = `p.id, p.name, p.type, p.months, p.monthly_traffic, p.period_traffic, p.total_traffic,
-	p.price, p.reset_price, p.is_active, p.include_local, p.third_party_sub_ids, p.region_ids, p.plan_grants,
+	p.price, p.reset_price, p.reset_enabled, p.is_active, p.include_local, p.third_party_sub_ids, p.region_ids, p.plan_grants,
 	p.created_at`
 
 // planFrom 是读路径的 FROM 子句（与 planSelectColumns 成对使用）。
@@ -29,22 +29,23 @@ const planFrom = ` FROM plans p`
 
 func scanPlanRow(row interface{ Scan(...any) error }) (*PlanRow, error) {
 	var (
-		p          PlanRow
-		months     sql.NullInt64
-		monthly    sql.NullInt64
-		period     sql.NullInt64
-		total      sql.NullInt64
-		price      sql.NullString
-		resetPrice sql.NullString
-		isActive   int
-		includeLcl int
-		subIDs     sql.NullString
-		regionIDs  sql.NullString
-		planGrants sql.NullString
-		createdAt  sql.NullTime
+		p            PlanRow
+		months       sql.NullInt64
+		monthly      sql.NullInt64
+		period       sql.NullInt64
+		total        sql.NullInt64
+		price        sql.NullString
+		resetPrice   sql.NullString
+		resetEnabled int
+		isActive     int
+		includeLcl   int
+		subIDs       sql.NullString
+		regionIDs    sql.NullString
+		planGrants   sql.NullString
+		createdAt    sql.NullTime
 	)
 	if err := row.Scan(&p.ID, &p.Name, &p.Type, &months, &monthly, &period, &total,
-		&price, &resetPrice, &isActive, &includeLcl, &subIDs, &regionIDs, &planGrants,
+		&price, &resetPrice, &resetEnabled, &isActive, &includeLcl, &subIDs, &regionIDs, &planGrants,
 		&createdAt); err != nil {
 		return nil, err
 	}
@@ -62,6 +63,7 @@ func scanPlanRow(row interface{ Scan(...any) error }) (*PlanRow, error) {
 	} else {
 		p.ResetPrice = "0.00"
 	}
+	p.ResetEnabled = resetEnabled != 0
 	p.IsActive = isActive != 0
 	p.IncludeLocal = includeLcl != 0
 	p.ThirdPartySubIDs = jsonIntList(nullStrPtr(subIDs))
@@ -211,6 +213,15 @@ func planWriteValues(in PlanInput) (cols []string, args []any) {
 			args = append(args, nil)
 		}
 	}
+	// 自助重置开关：只有请求里带了 reset_enabled 才写（改别的字段时保持原值）。
+	if in.ResetEnabledSet {
+		cols = append(cols, "reset_enabled = ?")
+		if in.ResetEnabled != nil {
+			args = append(args, boolToInt(*in.ResetEnabled))
+		} else {
+			args = append(args, 0)
+		}
+	}
 	cols = append(cols, "months = ?", "monthly_traffic = ?", "period_traffic = ?", "total_traffic = ?")
 	args = append(args, nullInt64Value(in.Months), nullInt64Value(in.MonthlyTraffic),
 		nullInt64Value(in.PeriodTraffic), nullInt64Value(in.TotalTraffic))
@@ -245,15 +256,19 @@ func (s *planSQLStore) CreatePlan(ctx context.Context, in PlanInput, now time.Ti
 	if in.ResetPriceSet && in.ResetPrice != nil {
 		reset = *in.ResetPrice
 	}
+	resetEnabled := false
+	if in.ResetEnabledSet && in.ResetEnabled != nil {
+		resetEnabled = *in.ResetEnabled
+	}
 	res, err := s.db.ExecContext(ctx, `INSERT INTO plans
 		(name, type, months, monthly_traffic, period_traffic, total_traffic,
-		 price, reset_price, is_active, include_local, third_party_sub_ids, region_ids, plan_grants,
+		 price, reset_price, reset_enabled, is_active, include_local, third_party_sub_ids, region_ids, plan_grants,
 		 created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
 		in.Name, in.Type,
 		nullInt64Value(in.Months), nullInt64Value(in.MonthlyTraffic),
 		nullInt64Value(in.PeriodTraffic), nullInt64Value(in.TotalTraffic),
-		price, reset,
+		price, reset, boolToInt(resetEnabled),
 		boolToInt(in.IncludeLocal), intListToJSON(in.ThirdPartySubIDs), regionIDsValue(in.RegionIDs), planGrantsValue(in.PlanGrants),
 		now, now)
 	if err != nil {

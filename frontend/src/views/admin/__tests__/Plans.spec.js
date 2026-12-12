@@ -312,6 +312,45 @@ describe('Plans.vue — 弹窗里的隔离组勾选', () => {
     expect(payload).not.toHaveProperty('region_ids')
   })
 
+  it('自助重置开关：默认关闭，勾上后保存提交 reset_enabled=true；编辑时回填', async () => {
+    const wrapper = await mountPage()
+    await openCreate(wrapper)
+
+    const box = document.querySelector('[data-test="plan-reset-enabled"]')
+    expect(box, '弹窗里应有「允许用户自助重置流量」开关').toBeTruthy()
+    expect(box.checked).toBe(false)
+
+    box.click()
+    await flushPromises()
+    await clickFooterButton('保存')
+
+    expect(adminApi.createPlan.mock.calls.at(-1)[0].reset_enabled).toBe(true)
+
+    // 新建不勾 → 显式提交 false（后端「不传 = 保持原值」，全量表单必须带值）。
+    // 必须换一个全新的页面实例：上一个实例的开关状态留在 form 里，且 openCreate 在
+    // 关闭中的弹窗上不生效（按钮还在过渡态）。
+    adminApi.createPlan.mockClear()
+    // 先卸载上一个实例：弹窗挂在 document.body，两个实例的「保存」按钮会共存
+    wrapper.unmount()
+    mounted.splice(mounted.indexOf(wrapper), 1)
+    const blank = await mountPage()
+    await openCreate(blank)
+    await clickFooterButton('保存')
+    expect(adminApi.createPlan.mock.calls.at(-1)[0].reset_enabled).toBe(false)
+
+    // 编辑一个已开启的套餐 → 开关回填为勾上
+    blank.unmount()
+    mounted.splice(mounted.indexOf(blank), 1)
+    adminApi.listPlans.mockResolvedValue(paged([plan({ id: 11, name: '可重置', reset_enabled: true })]))
+    const fresh = await mountPage()
+    const row = rowOf(fresh, '可重置')
+    await row.findAll('button')[0].trigger('click')
+    await flushPromises()
+    expect(document.querySelector('[data-test="plan-reset-enabled"]').checked).toBe(true)
+    fresh.unmount()
+    mounted.splice(mounted.indexOf(fresh), 1)
+  })
+
   it('编辑已有套餐时回填 plan_grants', async () => {
     const wrapper = await mountPage()
     await rowOf(wrapper, '带单台').findAll('button')[0].trigger('click')

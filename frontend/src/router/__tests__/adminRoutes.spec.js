@@ -70,6 +70,13 @@ describe('router 管理端前缀', () => {
     }
   })
 
+  it('流量归档页有独立路由（随前缀派生）', () => {
+    const routes = collect(buildRoutes(adminUrlWith('mypanel')))
+    const byName = Object.fromEntries(routes.filter((r) => r.name).map((r) => [r.name, r]))
+    expect(byName['admin-traffic-archive']).toBeTruthy()
+    expect(byName['admin-traffic-archive'].path).toBe('traffic-archive')
+  })
+
   it('用户端路由不受前缀影响', () => {
     const routes = collect(buildRoutes(adminUrlWith('mypanel')))
     const paths = routes.map((r) => r.path)

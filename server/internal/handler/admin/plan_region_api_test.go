@@ -36,6 +36,7 @@ var planRegion15DDL = []string{
 		total_traffic bigint DEFAULT NULL,
 		price decimal(10,2) NOT NULL DEFAULT 0.00,
 		reset_price decimal(10,2) NOT NULL DEFAULT 0.00,
+		reset_enabled tinyint(1) NOT NULL DEFAULT 0,
 		is_active tinyint(1) NOT NULL DEFAULT 1,
 		include_local tinyint(1) NOT NULL DEFAULT 1,
 		third_party_sub_ids text COLLATE utf8mb4_unicode_ci,

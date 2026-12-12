@@ -218,6 +218,11 @@ export const adminApi = {
   // data = { list:[{ id, inviter_id, inviter_email, invitee_id, invitee_email, order_id, order_no,
   //                 amount(分), rate(0~1), created_at }], total, page, per_page }
   listAffiliateRebates: (params, config) => client.get('/admin-api/affiliate/rebates', { params, ...config }),
+  // 流量归档（只读）：删节点前搬进归档表的按天/按小时流量流水，供「流量对不上」时取证。
+  // params { user_id?, node_id?, date_from?, date_to?, page?, per_page? }（默认 1/50，上限 200）
+  // data = { items:[{ id, user_id, user_name, node_id, node_name, date, up_delta, down_delta,
+  //                   weighted_delta, archived_at }], total, page, per_page }（字节为原始字节数）
+  trafficArchive: (params, config) => client.get('/admin-api/traffic-archive', { params, ...config }),
 
   // 余额兑换码（余额域，金额一律「分」）
   // 列表：params { status?, folder?, value_order?, page?, per_page? }

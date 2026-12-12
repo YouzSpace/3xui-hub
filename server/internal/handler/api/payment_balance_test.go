@@ -86,7 +86,10 @@ func testPlan() *PlanRow {
 		PeriodTraffic:  sql.NullInt64{Int64: 100 * 1024 * 1024 * 1024, Valid: true},
 		Price:          "50.00",
 		ResetPrice:     "5.00",
-		IncludeLocal:   true,
+		// 默认开着自助重置开关：周期套餐 5 元重置是本包多数用例的既有口径。
+		// 「开关关闭」的分叉由 payment_reset_switch_test.go 自己关掉再测。
+		ResetEnabled:  true,
+		IncludeLocal:  true,
 	}
 }
 

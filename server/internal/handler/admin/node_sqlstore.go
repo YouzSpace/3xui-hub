@@ -550,10 +550,16 @@ func (s *nodeSQLStore) DeleteNode(ctx context.Context, in NodeDeleteInput) error
 	// 流量流水归档：user_traffic_daily/hourly 都挂着 node_id 外键（ON DELETE CASCADE），
 	// 删节点 = 把该节点所有用户的按天/按小时流水一起静默毁掉 —— 那是「已用流量对不上」
 	// 类纠纷的唯一取证链（2026-12-12「流量被重置」排查全靠它定案）。先搬进无外键的
-	// 归档表（node_name 顺手冗余一份，节点行随后即删），再删节点；同一事务，回滚一起回滚。
-	// 归档出错不阻断删除（极老库可能还没有归档表），错误带进审计 error 字段示警。
+	// 归档表（node_name / user_name 顺手冗余一份，节点行随后即删），再删节点；
+	// 同一事务，回滚一起回滚。
+	//
+	// 归档失败**阻断删除**：宁可删不掉让人来查，也不能把取证链静默毁掉。源表/归档表
+	// 都不存在的极老库视为「没有流水可归档」直接跳过（ensureSchema 会给现役库补归档表）。
 	nodeName := nodeNameForArchive(ctx, tx, in.ID)
-	archived, archiveErr := archiveNodeTraffic(ctx, tx, in.ID, nodeName, s.now().UTC())
+	archived, err := archiveNodeTraffic(ctx, tx, in.ID, nodeName, s.now().UTC())
+	if err != nil {
+		return fmt.Errorf("流量流水归档失败，已中止删除：%w", err)
+	}
 	// 归档后显式清源表：有外键的库 CASCADE 也会做，但老库可能没外键 ——
 	// 不能依赖建表时刻的运气，孤儿流水会让「节点已删」后还有幽灵数据。
 	// 极老库可能连流水表都没有（1146）：跳过即可，别把删除节点卡死。
@@ -580,11 +586,9 @@ func (s *nodeSQLStore) DeleteNode(ctx context.Context, in NodeDeleteInput) error
 	// 审计与删除同事务：不允许「节点没了但没留痕」，也不允许「留了痕其实没删」。
 	//   - Force：保留原有「强制删除」文案（前端/运维按这个查）；
 	//   - 裸机/full 节点自动清理：单独一行审计，写明自动解绑了多少条孤儿绑定。
-	// 归档情况写进 error 字段（该字段语义是「附加信息」）：行数或归档失败原因。
+	// 归档行数写进 error 字段（该字段语义是「附加信息」）；归档失败已在上面中止删除，
+	// 走到这里只可能是成功（0 行也是成功 —— 该节点本来就没有流水）。
 	archiveNote := fmt.Sprintf("流量流水已归档 %d 行", archived)
-	if archiveErr != nil {
-		archiveNote = fmt.Sprintf("流量流水归档失败（节点流水将随级联删除丢失）: %v", archiveErr)
-	}
 	switch {
 	case in.Force:
 		action := fmt.Sprintf("强制删除节点（含 %d 个用户绑定）", bound)
@@ -651,39 +655,127 @@ func txTableExists(ctx context.Context, tx *sql.Tx, table string) bool {
 	return n > 0
 }
 
+// archiveBatchSize 是流量归档的单批行数。
+//
+// 大节点（百万级按天/按小时流水）一句 INSERT ... SELECT 会长时间持有源表与归档表的
+// 行锁，删节点期间整个面板的流量同步都会卡住。按批走：每批 5000 行，循环到某批
+// 影响 0 行（源表已搬空）为止。同一事务内提交，中途失败整笔回滚。
+const archiveBatchSize = 5000
+
 // archiveNodeTraffic 把该节点的按天/按小时流量流水搬进无外键的归档表，
 // 返回归档总行数。同一事务里执行：删节点回滚时归档也一起回滚。
 //
+// user_name / node_name 都冗余一份：归档表刻意不带外键，节点删了行要留；用户日后
+// 被删时只剩 user_id 无法对账，所以删除这一刻把用户名一起抄过去（读不到填空串）。
 // 归档行可重复（重删同名节点等极端场景无唯一键约束），取证场景「宁多勿丢」。
-// 出错（表不存在等）返回 err，由调用方决定是否阻断 —— DeleteNode 不阻断。
+//
+// 源表或归档表不存在的极老库视为「无流水可归档」，返回 0 行、nil 错误；
+// 其余任何 SQL 错误一律返回 err —— DeleteNode 据此回滚并拒绝删除。
 func archiveNodeTraffic(ctx context.Context, tx *sql.Tx, nodeID uint64, nodeName string, now time.Time) (int64, error) {
-	daily, err := tx.ExecContext(ctx,
-		"INSERT INTO user_traffic_daily_archive "+
-			"(user_id, node_id, node_name, date, up_delta, down_delta, weighted_delta, archived_at) "+
-			"SELECT d.user_id, d.node_id, ?, d.date, d.up_delta, d.down_delta, d.weighted_delta, ? "+
-			"FROM user_traffic_daily d WHERE d.node_id = ?",
-		nodeName, now, nodeID)
-	if err != nil {
-		return 0, fmt.Errorf("归档按天流水失败: %w", err)
+	if !txTableExists(ctx, tx, "user_traffic_daily_archive") {
+		return 0, nil
 	}
-	dailyN, err := daily.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("读取按天归档行数失败: %w", err)
+	// 归档行的用户名：优先 users.name（个别自建库有这一列），没有就用 email ——
+	// 本仓 schema 与生产备份里的 users 都只有 email，任务书里的 `SELECT name FROM users`
+	// 在现役库上会直接 1054。列是否存在按 information_schema 判定，不做乐观假设。
+	userNameExpr := archiveUserNameExpr(ctx, tx)
+	var total int64
+
+	// 按天流水：user_traffic_daily.date 直接是 date 列。
+	if txTableExists(ctx, tx, "user_traffic_daily") {
+		n, err := archiveTrafficBatches(ctx, tx, nodeID, nodeName, userNameExpr, now,
+			"SELECT d.id, d.user_id, d.node_id, d.date, d.up_delta, d.down_delta, d.weighted_delta "+
+				"FROM user_traffic_daily d WHERE d.node_id = ? AND d.id > ? ORDER BY d.id LIMIT ?")
+		if err != nil {
+			return total, fmt.Errorf("归档按天流水失败（已归 %d 行，回滚一并撤销）: %w", total, err)
+		}
+		total += n
 	}
-	hourly, err := tx.ExecContext(ctx,
-		"INSERT INTO user_traffic_daily_archive "+
-			"(user_id, node_id, node_name, date, up_delta, down_delta, weighted_delta, archived_at) "+
-			"SELECT h.user_id, h.node_id, ?, DATE(h.hour_start), h.up_delta, h.down_delta, h.weighted_delta, ? "+
-			"FROM user_traffic_hourly h WHERE h.node_id = ?",
-		nodeName, now, nodeID)
-	if err != nil {
-		return 0, fmt.Errorf("归档按小时流水失败（按天已归 %d 行，回滚一并撤销）: %w", dailyN, err)
+	// 按小时流水：归档表只有 date 粒度，hour_start 取日期部分（与旧实现一致）。
+	if txTableExists(ctx, tx, "user_traffic_hourly") {
+		n, err := archiveTrafficBatches(ctx, tx, nodeID, nodeName, userNameExpr, now,
+			"SELECT h.id, h.user_id, h.node_id, DATE(h.hour_start) AS date, h.up_delta, h.down_delta, h.weighted_delta "+
+				"FROM user_traffic_hourly h WHERE h.node_id = ? AND h.id > ? ORDER BY h.id LIMIT ?")
+		if err != nil {
+			return total, fmt.Errorf("归档按小时流水失败（已归 %d 行，回滚一并撤销）: %w", total, err)
+		}
+		total += n
 	}
-	hourlyN, err := hourly.RowsAffected()
-	if err != nil {
-		return dailyN, fmt.Errorf("读取按小时归档行数失败: %w", err)
+	return total, nil
+}
+
+// archiveUserNameExpr 返回归档时「用户名」列的 SQL 表达式（带 u. 前缀）。
+//
+// users.name 不是本仓 schema 的列（PHP 迁移就移除了 name），但个别自建库可能加过；
+// 有就用它，没有就退回 email —— 两者都没有（测试库）时仍返回 email，JOIN 由调用方
+// 按「users 表是否存在」决定，缺表时退化成空串。
+//
+// name 列存在但该行为 NULL/空串时（自建库加了列却没回填）回退 email：
+// NULLIF 把空串也当「没有」，取证时宁可拿到邮箱也别拿空串。
+func archiveUserNameExpr(ctx context.Context, tx *sql.Tx) string {
+	if txTableHasColumn(ctx, tx, "users", "name") {
+		return "COALESCE(NULLIF(u.name, ''), u.email)"
 	}
-	return dailyN + hourlyN, nil
+	return "u.email"
+}
+
+// archiveTrafficBatches 按 archiveBatchSize 分批把 sourceSQL（按 node_id 过滤、按 id
+// 键集推进、末尾带 LIMIT ?）的结果搬进归档表，直到某一批写入 0 行。返回搬运行数。
+//
+// 用 id 键集（id > 上一批最大 id）而不是 OFFSET：源表在归档期间不删行（清源表在归档
+// 全部完成之后），OFFSET 会随数据量线性变慢，且并发写入会让游标错位。每批 LIMIT 5000
+// 把锁范围压到可控，避免大节点删节点时长时间锁表。
+func archiveTrafficBatches(ctx context.Context, tx *sql.Tx, nodeID uint64, nodeName, userNameExpr string, now time.Time, sourceSQL string) (int64, error) {
+	var (
+		total  int64
+		lastID uint64
+	)
+	userJoin := " LEFT JOIN users u ON u.id = s.user_id"
+	userName := "COALESCE(" + userNameExpr + ", '')"
+	if !txTableExists(ctx, tx, "users") {
+		// 测试库/极简库没有 users 表：没有用户名可抄，落空串。
+		userJoin = ""
+		userName = "''"
+	}
+	for {
+		res, err := tx.ExecContext(ctx,
+			"INSERT INTO user_traffic_daily_archive "+
+				"(user_id, node_id, user_name, node_name, date, up_delta, down_delta, weighted_delta, archived_at) "+
+				"SELECT s.user_id, s.node_id, "+userName+", ?, s.date, s.up_delta, s.down_delta, s.weighted_delta, ? "+
+				"FROM ("+sourceSQL+") s"+userJoin+" ORDER BY s.id",
+			nodeName, now, nodeID, lastID, archiveBatchSize)
+		if err != nil {
+			return total, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return total, fmt.Errorf("读取归档行数失败: %w", err)
+		}
+		if n == 0 {
+			return total, nil
+		}
+		total += n
+		if n < archiveBatchSize {
+			return total, nil
+		}
+		// 下一批从这一批的最大 id 之后继续。
+		if err := tx.QueryRowContext(ctx,
+			"SELECT MAX(s.id) FROM ("+sourceSQL+") s",
+			nodeID, lastID, archiveBatchSize).Scan(&lastID); err != nil {
+			return total, fmt.Errorf("读取归档游标失败: %w", err)
+		}
+	}
+}
+
+// txTableHasColumn 判当前库的某表有没有某列（information_schema，忽略大小写）。
+func txTableHasColumn(ctx context.Context, tx *sql.Tx, table, column string) bool {
+	var n int64
+	if err := tx.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM information_schema.columns "+
+			"WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?", table, column).Scan(&n); err != nil {
+		return false
+	}
+	return n > 0
 }
 
 // ReplaceNodeInbounds 全量替换 node_inbounds，并回报「确实变化的协议 → 新入站集合」。

@@ -32,15 +32,18 @@ func (g PlanGrants) IsEmpty() bool {
 //
 // 金额按 data-contract §3 以字符串持有（decimal(10,2)），输出时按 PHP 的 (float) 走 phpFloat。
 type PlanRow struct {
-	ID               uint64
-	Name             string
-	Type             string // 'period' | 'total'
-	Months           *int64
-	MonthlyTraffic   *int64
-	PeriodTraffic    *int64
-	TotalTraffic     *int64
-	Price            string // decimal(10,2) 字面量
-	ResetPrice       string
+	ID             uint64
+	Name           string
+	Type           string // 'period' | 'total'
+	Months         *int64
+	MonthlyTraffic *int64
+	PeriodTraffic  *int64
+	TotalTraffic   *int64
+	Price          string // decimal(10,2) 字面量
+	ResetPrice     string
+	// ResetEnabled 是「允许用户自助重置流量」开关（plans.reset_enabled）。
+	// 关闭时用户端不显示重置按钮，后端 create-reset 也直接拒绝。
+	ResetEnabled     bool
 	IsActive         bool
 	IncludeLocal     bool
 	ThirdPartySubIDs []int64
@@ -55,12 +58,15 @@ type PlanRow struct {
 //
 // Set 标志区分「未传」与「显式 null」（PHP 的 sometimes / nullable 两套语义）。
 type PlanInput struct {
-	Name             string
-	Type             string
-	Price            *string
-	PriceSet         bool
-	ResetPrice       *string
-	ResetPriceSet    bool
+	Name          string
+	Type          string
+	Price         *string
+	PriceSet      bool
+	ResetPrice    *string
+	ResetPriceSet bool
+	// ResetEnabled 是「允许用户自助重置流量」开关；ResetEnabledSet 区分「未传」与「显式 false」。
+	ResetEnabled     *bool
+	ResetEnabledSet  bool
 	Months           *int64
 	MonthsSet        bool
 	MonthlyTraffic   *int64
@@ -109,6 +115,8 @@ func presentPlan(p *PlanRow) *jsObj {
 		"name", p.Name,
 		"price", price,
 		"reset_price", reset,
+		// 允许用户自助重置流量的开关（关闭 = 用户端不显示按钮、后端拒绝下单）。
+		"reset_enabled", p.ResetEnabled,
 		"type", p.Type,
 		"months", nullableInt(p.Months),
 		"monthly_traffic", nullableInt(p.MonthlyTraffic),
@@ -172,6 +180,8 @@ func (d *UserDomain) validatePlan(c *gin.Context) (PlanInput, string, bool) {
 	v.field("name", "required", "string", "max:64")
 	v.field("price", "sometimes", "numeric", "min:0")
 	v.field("reset_price", "sometimes", "numeric", "min:0")
+	// 允许用户自助重置流量：布尔开关，不传 = 保持原值（老套餐默认关闭）。
+	v.field("reset_enabled", "sometimes", "boolean")
 	v.field("type", "required", "in:period,total")
 	v.field("months", "nullable", "integer", "min:1")
 	v.field("monthly_traffic", "nullable", "integer", "min:0")
@@ -212,6 +222,11 @@ func (d *UserDomain) validatePlan(c *gin.Context) (PlanInput, string, bool) {
 			in.ResetPrice = &s
 			in.ResetPriceSet = true
 		}
+	}
+	if raw, ok := v.valueOf("reset_enabled"); ok {
+		enabled := inputBool(raw)
+		in.ResetEnabled = &enabled
+		in.ResetEnabledSet = true
 	}
 	if raw, ok := v.valueOf("months"); ok && raw != nil {
 		n := inputInt(raw)

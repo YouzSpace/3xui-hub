@@ -411,12 +411,10 @@ const paymentMethods = ref([]);
 const resetOpen = ref(false);
 const resetPayment = ref(null);
 const creatingReset = ref(false);
-// 重置没有免费档：套餐没配重置价（0/空）时后端按保底价 ¥999 收，前端展示同一口径
-const RESET_FALLBACK_PRICE = 999;
+// 自助重置是套餐级开关 + 站长自填价（2026-12-12 定）：开关关闭时按钮不出现；
+// 打开了才显示价格，价格由套餐重置价原样展示（没有保底价，也不再存在免费档）。
+const resetEnabled = computed(() => user.value.plan_reset_enabled === true);
 const resetPrice = computed(() => user.value.plan_reset_price || 0);
-const displayResetPrice = computed(() =>
-  resetPrice.value > 0 ? resetPrice.value : RESET_FALLBACK_PRICE,
-);
 
 let pollTimer = null;
 const stopPolling = () => {
@@ -573,7 +571,7 @@ onUnmounted(() => {
           </button>
           -->
           <button
-            v-if="user.plan_id && isPeriod"
+            v-if="user.plan_id && isPeriod && resetEnabled"
             type="button"
             class="db-reset-btn uu-press"
             :disabled="creatingReset"
@@ -767,7 +765,15 @@ onUnmounted(() => {
       <p class="db-reset-info">
         此操作将重置已使用的流量但不会增加套餐时长，是否继续？
       </p>
-      <div v-if="paymentMethods.length" class="db-reset-pay">
+      <!-- 开关已开但价没配（站长漏填）：明说原因，别让用户点了再吃后端错误 -->
+      <p v-if="resetPrice <= 0" class="db-reset-info">
+        该套餐暂未设置重置价格，请联系管理员。
+      </p>
+      <!-- 价格已配但没有可用支付方式：同样给明确提示，而不是只留一个禁用的按钮 -->
+      <p v-else-if="!paymentMethods.length" class="db-reset-info">
+        暂无可用的支付方式，请联系管理员。
+      </p>
+      <div v-if="paymentMethods.length && resetPrice > 0" class="db-reset-pay">
         <p class="db-reset-pay-title">选择支付方式</p>
         <div class="db-reset-pay-list">
           <label
@@ -785,13 +791,15 @@ onUnmounted(() => {
         <button
           type="button"
           class="db-reset-ok uu-press"
-          :disabled="creatingReset"
+          :disabled="creatingReset || resetPrice <= 0 || !paymentMethods.length"
           @click="createResetOrder"
         >
           {{
             creatingReset
               ? "处理中..."
-              : `支付 ¥${displayResetPrice}`
+              : resetPrice > 0
+                ? `支付 ¥${resetPrice}`
+                : "暂不可购买"
           }}
         </button>
         <button

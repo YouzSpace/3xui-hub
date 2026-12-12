@@ -35,6 +35,8 @@ func (h *Handler) handleMe(c *gin.Context) {
 	var planType, planName any
 	var planMonths any
 	var planPrice, planResetPrice float64
+	// planResetEnabled：套餐是否允许用户自助重置流量。无套餐时为 false（前端不显示按钮）。
+	planResetEnabled := false
 	if plan != nil {
 		includeLocal = plan.IncludeLocal
 		planType = plan.Type
@@ -44,6 +46,7 @@ func (h *Handler) handleMe(c *gin.Context) {
 		}
 		planPrice = plan.Price
 		planResetPrice = plan.ResetPrice
+		planResetEnabled = plan.ResetEnabled
 	}
 
 	var planID any
@@ -64,6 +67,8 @@ func (h *Handler) handleMe(c *gin.Context) {
 		"plan_months", planMonths,
 		"plan_price", phpFloatOf(planPrice),
 		"plan_reset_price", phpFloatOf(planResetPrice),
+		// 套餐是否允许自助重置流量（关闭时用户端不显示「重置流量」按钮）。
+		"plan_reset_enabled", planResetEnabled,
 		"traffic_limit", user.TrafficLimit,
 		"traffic_used", user.TrafficUsed,
 		"monthly_traffic_used", user.MonthlyTrafficUsed,
