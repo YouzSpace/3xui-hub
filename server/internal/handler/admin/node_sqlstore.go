@@ -547,6 +547,24 @@ func (s *nodeSQLStore) DeleteNode(ctx context.Context, in NodeDeleteInput) error
 			return fmt.Errorf("清理 %s 失败: %w", table, err)
 		}
 	}
+	// 流量流水归档：user_traffic_daily/hourly 都挂着 node_id 外键（ON DELETE CASCADE），
+	// 删节点 = 把该节点所有用户的按天/按小时流水一起静默毁掉 —— 那是「已用流量对不上」
+	// 类纠纷的唯一取证链（2026-12-12「流量被重置」排查全靠它定案）。先搬进无外键的
+	// 归档表（node_name 顺手冗余一份，节点行随后即删），再删节点；同一事务，回滚一起回滚。
+	// 归档出错不阻断删除（极老库可能还没有归档表），错误带进审计 error 字段示警。
+	nodeName := nodeNameForArchive(ctx, tx, in.ID)
+	archived, archiveErr := archiveNodeTraffic(ctx, tx, in.ID, nodeName, s.now().UTC())
+	// 归档后显式清源表：有外键的库 CASCADE 也会做，但老库可能没外键 ——
+	// 不能依赖建表时刻的运气，孤儿流水会让「节点已删」后还有幽灵数据。
+	// 极老库可能连流水表都没有（1146）：跳过即可，别把删除节点卡死。
+	for _, table := range []string{"user_traffic_daily", "user_traffic_hourly"} {
+		if !txTableExists(ctx, tx, table) {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE node_id = ?", in.ID); err != nil {
+			return fmt.Errorf("清理 %s 失败: %w", table, err)
+		}
+	}
 	res, err := tx.ExecContext(ctx, "DELETE FROM user_nodes WHERE node_id = ?", in.ID)
 	if err != nil {
 		return fmt.Errorf("解绑用户失败: %w", err)
@@ -562,6 +580,11 @@ func (s *nodeSQLStore) DeleteNode(ctx context.Context, in NodeDeleteInput) error
 	// 审计与删除同事务：不允许「节点没了但没留痕」，也不允许「留了痕其实没删」。
 	//   - Force：保留原有「强制删除」文案（前端/运维按这个查）；
 	//   - 裸机/full 节点自动清理：单独一行审计，写明自动解绑了多少条孤儿绑定。
+	// 归档情况写进 error 字段（该字段语义是「附加信息」）：行数或归档失败原因。
+	archiveNote := fmt.Sprintf("流量流水已归档 %d 行", archived)
+	if archiveErr != nil {
+		archiveNote = fmt.Sprintf("流量流水归档失败（节点流水将随级联删除丢失）: %v", archiveErr)
+	}
 	switch {
 	case in.Force:
 		action := fmt.Sprintf("强制删除节点（含 %d 个用户绑定）", bound)
@@ -573,7 +596,7 @@ func (s *nodeSQLStore) DeleteNode(ctx context.Context, in NodeDeleteInput) error
 			"INSERT INTO operation_logs (type, actor_name, action, method, path, status, error, created_at) "+
 				"VALUES ('admin', ?, ?, 'DELETE', ?, 200, ?, ?)",
 			actor, action, fmt.Sprintf("/admin-api/nodes/%d", in.ID),
-			fmt.Sprintf("解绑 %d 个用户并清理入站/出站/路由规则/入站挂载", bound), s.now().UTC()); err != nil {
+			fmt.Sprintf("解绑 %d 个用户并清理入站/出站/路由规则/入站挂载；%s", bound, archiveNote), s.now().UTC()); err != nil {
 			return fmt.Errorf("写强制删除审计失败: %w", err)
 		}
 	case unbound > 0:
@@ -586,7 +609,7 @@ func (s *nodeSQLStore) DeleteNode(ctx context.Context, in NodeDeleteInput) error
 			"INSERT INTO operation_logs (type, actor_name, action, method, path, status, error, created_at) "+
 				"VALUES ('admin', ?, ?, 'DELETE', ?, 200, ?, ?)",
 			actor, action, fmt.Sprintf("/admin-api/nodes/%d", in.ID),
-			fmt.Sprintf("节点未归组（全量下发），绑定无可见性语义，已自动清理 %d 条并删除节点", unbound),
+			fmt.Sprintf("节点未归组（全量下发），绑定无可见性语义，已自动清理 %d 条并删除节点；%s", unbound, archiveNote),
 			s.now().UTC()); err != nil {
 			return fmt.Errorf("写自动解绑审计失败: %w", err)
 		}
@@ -603,6 +626,64 @@ func (s *nodeSQLStore) NodeBoundUserCount(ctx context.Context, nodeID uint64) (i
 		return 0, err
 	}
 	return n, nil
+}
+
+// nodeNameForArchive 读节点名给归档行冗余（节点行在 DeleteNode 里随后即删）。
+// 读不到（理论不可能，删除事务里节点还在）返回空串，归档照常。
+func nodeNameForArchive(ctx context.Context, tx *sql.Tx, nodeID uint64) string {
+	var name string
+	if err := tx.QueryRowContext(ctx,
+		"SELECT name FROM nodes WHERE id = ?", nodeID).Scan(&name); err != nil {
+		return ""
+	}
+	return name
+}
+
+// txTableExists 判当前库有没有某张表（information_schema，忽略大小写）。
+// 归档/清理流量表前的存在性闸：极老库可能没有这几张表，别把删节点卡死。
+func txTableExists(ctx context.Context, tx *sql.Tx, table string) bool {
+	var n int64
+	if err := tx.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM information_schema.tables "+
+			"WHERE table_schema = DATABASE() AND table_name = ?", table).Scan(&n); err != nil {
+		return false
+	}
+	return n > 0
+}
+
+// archiveNodeTraffic 把该节点的按天/按小时流量流水搬进无外键的归档表，
+// 返回归档总行数。同一事务里执行：删节点回滚时归档也一起回滚。
+//
+// 归档行可重复（重删同名节点等极端场景无唯一键约束），取证场景「宁多勿丢」。
+// 出错（表不存在等）返回 err，由调用方决定是否阻断 —— DeleteNode 不阻断。
+func archiveNodeTraffic(ctx context.Context, tx *sql.Tx, nodeID uint64, nodeName string, now time.Time) (int64, error) {
+	daily, err := tx.ExecContext(ctx,
+		"INSERT INTO user_traffic_daily_archive "+
+			"(user_id, node_id, node_name, date, up_delta, down_delta, weighted_delta, archived_at) "+
+			"SELECT d.user_id, d.node_id, ?, d.date, d.up_delta, d.down_delta, d.weighted_delta, ? "+
+			"FROM user_traffic_daily d WHERE d.node_id = ?",
+		nodeName, now, nodeID)
+	if err != nil {
+		return 0, fmt.Errorf("归档按天流水失败: %w", err)
+	}
+	dailyN, err := daily.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("读取按天归档行数失败: %w", err)
+	}
+	hourly, err := tx.ExecContext(ctx,
+		"INSERT INTO user_traffic_daily_archive "+
+			"(user_id, node_id, node_name, date, up_delta, down_delta, weighted_delta, archived_at) "+
+			"SELECT h.user_id, h.node_id, ?, DATE(h.hour_start), h.up_delta, h.down_delta, h.weighted_delta, ? "+
+			"FROM user_traffic_hourly h WHERE h.node_id = ?",
+		nodeName, now, nodeID)
+	if err != nil {
+		return 0, fmt.Errorf("归档按小时流水失败（按天已归 %d 行，回滚一并撤销）: %w", dailyN, err)
+	}
+	hourlyN, err := hourly.RowsAffected()
+	if err != nil {
+		return dailyN, fmt.Errorf("读取按小时归档行数失败: %w", err)
+	}
+	return dailyN + hourlyN, nil
 }
 
 // ReplaceNodeInbounds 全量替换 node_inbounds，并回报「确实变化的协议 → 新入站集合」。

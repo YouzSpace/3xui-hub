@@ -411,7 +411,12 @@ const paymentMethods = ref([]);
 const resetOpen = ref(false);
 const resetPayment = ref(null);
 const creatingReset = ref(false);
+// 重置没有免费档：套餐没配重置价（0/空）时后端按保底价 ¥999 收，前端展示同一口径
+const RESET_FALLBACK_PRICE = 999;
 const resetPrice = computed(() => user.value.plan_reset_price || 0);
+const displayResetPrice = computed(() =>
+  resetPrice.value > 0 ? resetPrice.value : RESET_FALLBACK_PRICE,
+);
 
 let pollTimer = null;
 const stopPolling = () => {
@@ -762,7 +767,7 @@ onUnmounted(() => {
       <p class="db-reset-info">
         此操作将重置已使用的流量但不会增加套餐时长，是否继续？
       </p>
-      <div v-if="resetPrice > 0 && paymentMethods.length" class="db-reset-pay">
+      <div v-if="paymentMethods.length" class="db-reset-pay">
         <p class="db-reset-pay-title">选择支付方式</p>
         <div class="db-reset-pay-list">
           <label
@@ -786,9 +791,7 @@ onUnmounted(() => {
           {{
             creatingReset
               ? "处理中..."
-              : resetPrice > 0
-                ? `支付 ¥${resetPrice}`
-                : "免费重置"
+              : `支付 ¥${displayResetPrice}`
           }}
         </button>
         <button

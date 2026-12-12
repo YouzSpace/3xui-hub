@@ -1040,6 +1040,21 @@ func (s *PaymentService) QueryOrder(ctx context.Context, order *Order) *QueryOrd
 // 重置流量订单
 // ---------------------------------------------------------------------------
 
+// resetOrderFreePriceCents 是重置价的保底售价（分）：999.00 元。
+//
+// 套餐重置价没配（0/NULL）或配成负数时按这个价收 —— 曾经「0 = 免费直接完成」，
+// 等于给用户开了无限免费重置、每单还白加一个月流量；重置是有节点侧成本的动作，
+// 不再有免费档，想免费用月重置（周期套餐自带的 30 天重置）就好。
+const resetOrderFreePriceCents int64 = 99900
+
+// resetOrderPrice 把套餐重置价抬到保底售价：<=0 → 999.00 元，其余原样。
+func resetOrderPrice(planPrice money) money {
+	if planPrice.cents <= 0 {
+		return money{cents: resetOrderFreePriceCents}
+	}
+	return planPrice
+}
+
 // CreateResetOrderResult 是 createResetOrder 的返回。
 type CreateResetOrderResult struct {
 	OrderNo string
@@ -1065,7 +1080,7 @@ func (s *PaymentService) CreateResetOrder(ctx context.Context, user *User, payme
 		return nil, NewPaymentError("暂无可用支付方式")
 	}
 
-	resetPrice := plan.ResetPriceMoney()
+	resetPrice := resetOrderPrice(plan.ResetPriceMoney())
 	now := s.now().UTC().Truncate(time.Second)
 	ttl := s.PayTTL(ctx)
 	order, err := s.store.CreateOrder(ctx, NewOrderInput{
@@ -1081,14 +1096,6 @@ func (s *PaymentService) CreateResetOrder(ctx context.Context, user *User, payme
 	})
 	if err != nil {
 		return nil, err
-	}
-
-	// 免费直接完成
-	if resetPrice.cents <= 0 {
-		if err := s.completeResetOrder(ctx, order, sql.NullString{}); err != nil {
-			s.logf("免费重置订单完成失败 order_no=%s: %v", order.OrderNo, err)
-		}
-		return &CreateResetOrderResult{OrderNo: order.OrderNo, Status: "paid"}, nil
 	}
 
 	payURL, failMsg, _ := s.buildPayURL(ctx, payCfg, order)

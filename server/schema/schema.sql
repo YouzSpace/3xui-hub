@@ -575,6 +575,24 @@ CREATE TABLE `user_traffic_hourly` (
   CONSTRAINT `user_traffic_hourly_user_id_foreign` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Table: user_traffic_daily_archive
+-- 删节点前的流量流水归档：user_traffic_daily 挂着 node_id 外键（ON DELETE CASCADE），
+-- 删节点会把该节点全部用户的按天流水一起静默删掉 —— 那是「已用流量对不上」时的唯一取证链。
+-- 归档表**不带任何外键**（node_id 留着原值，节点没了行也必须在）；由 DeleteNode 在同一事务里写入。
+CREATE TABLE `user_traffic_daily_archive` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `user_id` bigint unsigned NOT NULL,
+  `node_id` bigint unsigned NOT NULL,
+  `node_name` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '删除时的节点名（节点行随后即删）',
+  `date` date NOT NULL,
+  `up_delta` bigint unsigned NOT NULL DEFAULT '0' COMMENT '面板侧原始上行字节（未乘倍率）',
+  `down_delta` bigint unsigned NOT NULL DEFAULT '0' COMMENT '面板侧原始下行字节（未乘倍率）',
+  `weighted_delta` bigint unsigned NOT NULL DEFAULT '0' COMMENT '乘节点倍率后的字节（= 套餐扣费口径）',
+  `archived_at` timestamp NULL DEFAULT NULL COMMENT '归档时间',
+  PRIMARY KEY (`id`),
+  KEY `user_traffic_daily_archive_user_id_date_index` (`user_id`,`date`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- Table: users
 CREATE TABLE `users` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT,

@@ -261,6 +261,22 @@ func ensureSchema(db *sql.DB) error {
 			updated_at timestamp NULL DEFAULT NULL,
 			PRIMARY KEY (id)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+		// 删节点前的流量流水归档（user_traffic_daily 挂 node_id 外键级联删除，
+		// 删节点会静默毁掉该节点全部用户的取证流水）。归档表刻意不带外键，
+		// 由 DeleteNode 在同一事务里写入；老库升级自动补建。
+		`CREATE TABLE IF NOT EXISTS user_traffic_daily_archive (
+			id bigint unsigned NOT NULL AUTO_INCREMENT,
+			user_id bigint unsigned NOT NULL,
+			node_id bigint unsigned NOT NULL,
+			node_name varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '删除时的节点名',
+			date date NOT NULL,
+			up_delta bigint unsigned NOT NULL DEFAULT 0,
+			down_delta bigint unsigned NOT NULL DEFAULT 0,
+			weighted_delta bigint unsigned NOT NULL DEFAULT 0 COMMENT '乘节点倍率后的字节（= 套餐扣费口径）',
+			archived_at timestamp NULL DEFAULT NULL COMMENT '归档时间',
+			PRIMARY KEY (id),
+			KEY user_traffic_daily_archive_user_id_date_index (user_id, date)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	}
 	for _, s := range stmts {
 		if _, err := db.Exec(s); err != nil {
