@@ -1,13 +1,17 @@
 <script setup>
 /**
- * TLS 证书组（security = tls）：serverName、节点证书签发、证书库引用与内联 PEM。
+ * TLS 证书组（security = tls）：serverName、TLS 参数（版本/ALPN/开关/高级）、
+ * 节点证书签发、证书库引用与内联 PEM。
  *
  * 口径：HY2 只认证书库 id（不读 PEM），普通 TLS 入站两者都认（选了库条目就按引用走）。
+ * TLS 参数对齐 3x-ui TlsStreamSettingsSchema，但默认「跟随内核默认」：留空保存时不落键。
  */
+import { ref } from 'vue'
 import Button from '@/components/ui/Button.vue'
 import Icon from '@/components/ui/Icon.vue'
 import Input from '@/components/ui/Input.vue'
 import Select from '@/components/ui/Select.vue'
+import MultiSelect from '@/components/ui/MultiSelect.vue'
 import { useInboundCtx, writable } from './formContext'
 
 const {
@@ -39,6 +43,51 @@ const certIssueMethodOptions = [
   { label: 'HTTP-01（80 端口验证）', value: 'http-01' },
   { label: 'DNS-01（Cloudflare，挂 CF 也能签）', value: 'dns-01' },
 ]
+
+// TLS 版本下拉：首项空值 = 「跟随内核默认」（不落键），不是写死的 1.2/1.3。
+const tlsVersionOptions = [
+  { label: '跟随内核默认', value: '' },
+  { label: 'TLS 1.0', value: '1.0' },
+  { label: 'TLS 1.1', value: '1.1' },
+  { label: 'TLS 1.2', value: '1.2' },
+  { label: 'TLS 1.3', value: '1.3' },
+]
+
+// ALPN 多选（h3 / h2 / http / 1.1）：空 = 跟随内核默认（不落键），显式空数组 = 不限制。
+const tlsAlpnOptions = [
+  { label: 'h3（HTTP/3）', value: 'h3' },
+  { label: 'h2（HTTP/2）', value: 'h2' },
+  { label: 'http/1.1', value: 'http/1.1' },
+]
+
+// curvePreferences 多选（留空 = 内核默认偏好）。
+const tlsCurveOptions = [
+  { label: 'X25519', value: 'X25519' },
+  { label: 'X25519MLKEM768', value: 'X25519MLKEM768' },
+  { label: 'P-256', value: 'CurveP256' },
+  { label: 'P-384', value: 'CurveP384' },
+  { label: 'P-521', value: 'CurveP521' },
+]
+
+// 客户端 uTLS 指纹（进订阅链接 fp；与 REALITY 表单同一全集）
+const tlsFingerprintOptions = [
+  { label: '跟随内核默认', value: '' },
+  { label: 'chrome', value: 'chrome' },
+  { label: 'firefox', value: 'firefox' },
+  { label: 'safari', value: 'safari' },
+  { label: 'ios', value: 'ios' },
+  { label: 'android', value: 'android' },
+  { label: 'edge', value: 'edge' },
+  { label: '360', value: '360' },
+  { label: 'qq', value: 'qq' },
+  { label: 'random', value: 'random' },
+  { label: 'randomized', value: 'randomized' },
+  { label: 'randomizednoalpn', value: 'randomizednoalpn' },
+  { label: 'unsafe', value: 'unsafe' },
+]
+
+// 高级 TLS 折叠区（默认收起：普通场景零干扰，与 REALITY 表单的 .an-adv 同款交互）。
+const advOpenModel = ref(false)
 </script>
 
 <template>
@@ -47,6 +96,90 @@ const certIssueMethodOptions = [
     <span>TLS serverName</span>
     <Input v-model="form.tls_server_name" placeholder="your.domain.com" />
   </label>
+
+  <!-- TLS 参数：留空 = 跟随内核默认（保存时不落键）。HY2 不显示 ——
+       它的 tlsSettings 由后端 buildHysteriaStream 专门构造，这里显示会误导。 -->
+  <template v-if="!isHy">
+    <div class="an-grid">
+      <label class="an-field">
+        <span>最低 TLS 版本</span>
+        <Select v-model="form.tls_min_version" :options="tlsVersionOptions" />
+      </label>
+      <label class="an-field">
+        <span>最高 TLS 版本</span>
+        <Select v-model="form.tls_max_version" :options="tlsVersionOptions" />
+      </label>
+    </div>
+    <label class="an-field">
+      <span>ALPN 协议（可多选；不选 = 跟随内核默认）</span>
+      <MultiSelect v-model="form.tls_alpn" :options="tlsAlpnOptions" placeholder="跟随内核默认" />
+    </label>
+    <div class="an-grid">
+      <label class="ch-check-row">
+        <input v-model="form.tls_reject_unknown_sni" type="checkbox" />
+        <span>拒绝 SNI 不匹配的握手（rejectUnknownSni）</span>
+      </label>
+      <label class="ch-check-row">
+        <input v-model="form.tls_session_resumption" type="checkbox" />
+        <span>允许会话恢复（enableSessionResumption）</span>
+      </label>
+    </div>
+
+    <div class="an-adv">
+      <button type="button" class="an-adv-toggle" @click="advOpenModel = !advOpenModel">
+        <Icon :name="advOpenModel ? 'chevron-down' : 'chevron-right'" :size="14" />
+        高级 TLS（指纹 / ECH / 密码套件 / 曲线 / 证书固定）
+      </button>
+      <div v-if="advOpenModel" class="an-adv-body">
+        <div class="an-grid">
+          <label class="an-field">
+            <span>客户端 uTLS 指纹（订阅链接 fp 参数）</span>
+            <Select v-model="form.tls_fingerprint" :options="tlsFingerprintOptions" />
+          </label>
+          <label class="an-field">
+            <span>固定对端证书 SHA-256（64 位 hex，逗号分隔）</span>
+            <Input v-model="form.tls_pinned_peer_cert_sha256" placeholder="十六进制哈希，逗号分隔" />
+          </label>
+        </div>
+        <label class="an-field">
+          <span>ECH 配置列表（客户端动态查询格式 domain+DoH URL，会随链接下发）</span>
+          <Input v-model="form.tls_ech_config_list" placeholder="cloudflare-ech.com+https://dns.alidns.com/dns-query" />
+        </label>
+        <label class="an-field">
+          <span>ECH 服务端密钥（echServerKeys，仅直连场景）</span>
+          <Input v-model="form.tls_ech_server_keys" placeholder="留空 = 跟随内核默认" />
+        </label>
+        <div class="an-grid">
+          <label class="an-field">
+            <span>密码套件（cipherSuites，空格分隔）</span>
+            <Input v-model="form.tls_cipher_suites" placeholder="留空 = 跟随内核默认" />
+          </label>
+          <label class="an-field">
+            <span>密钥交换曲线（curvePreferences）</span>
+            <MultiSelect v-model="form.tls_curve_preferences" :options="tlsCurveOptions" placeholder="跟随内核默认" />
+          </label>
+        </div>
+        <div class="an-grid">
+          <label class="an-field">
+            <span>按名称验证对端证书（verifyPeerCertByName）</span>
+            <Input v-model="form.tls_verify_peer_cert_by_name" placeholder="留空 = 不启用" />
+          </label>
+          <label class="an-field">
+            <span>Master key log（masterKeyLog，调试用）</span>
+            <Input v-model="form.tls_master_key_log" placeholder="留空 = 不启用" />
+          </label>
+        </div>
+        <label class="ch-check-row">
+          <input v-model="form.tls_disable_system_root" type="checkbox" />
+          <span>禁用系统根证书（disableSystemRoot，仅信任自带 CA 时勾）</span>
+        </label>
+        <p class="an-hint">
+          以上留空 / 不勾 = 不落键，走内核默认；内核 ≥ 26.9.8 时指纹必须支持 ML-KEM
+          （chrome / firefox / edge / random 等），旧指纹（ios / 360 / qq）会握手失败。
+        </p>
+      </div>
+    </div>
+  </template>
 
   <!-- 远程签发：面板给裸内核节点下发 cert_issue，节点侧跑 acme.sh（HTTP-01），
        成功后后端把 PEM 写进证书库。签发域名跟上面的 serverName 走（证书必须覆盖客户端

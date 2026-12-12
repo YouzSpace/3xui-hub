@@ -243,6 +243,67 @@ func (d *NodeDomain) buildInboundInput(c *gin.Context, node *NodeRecord, input m
 		if sni != "" {
 			tls.put("serverName", sni)
 		}
+		// TLS 参数（对齐 3x-ui TlsStreamSettingsSchema）：**请求显式带了才落键**。
+		// 没带 → 沿用库里旧值；库里也没有 → 不落键，走内核默认（老入站升级后行为不变）。
+		// 表单里「跟随内核默认」= 空值，保存时不会把默认值写进库。
+		var prevTLS any
+		if existing != nil {
+			if prev, err := parseOrderedJS(existing.StreamSettings); err == nil {
+				prevTLS = jsonGet(prev, "tlsSettings")
+			}
+		}
+		if v := tlsVersionChoice(input, "tls_min_version", prevTLS, "minVersion"); v != "" {
+			tls.put("minVersion", v)
+		}
+		if v := tlsVersionChoice(input, "tls_max_version", prevTLS, "maxVersion"); v != "" {
+			tls.put("maxVersion", v)
+		}
+		if alpn := tlsALPNChoice(input, prevTLS); alpn != nil {
+			tls.put("alpn", alpn)
+		}
+		for _, pair := range [][3]string{
+			{"tls_reject_unknown_sni", "rejectUnknownSni", ""},
+			{"tls_disable_system_root", "disableSystemRoot", ""},
+			{"tls_session_resumption", "enableSessionResumption", ""},
+		} {
+			if b, ok := tlsBoolChoice(input, pair[0], prevTLS, pair[1]); ok {
+				tls.put(pair[1], b)
+			}
+		}
+		// 高级可选：显式非空才写；显式空串 = 清空；没带沿用旧值；都没有不落键。
+		if v := tlsStringChoice(input, "tls_cipher_suites", prevTLS, "cipherSuites"); v != "" {
+			tls.put("cipherSuites", v)
+		}
+		if v := tlsStringChoice(input, "tls_ech_server_keys", prevTLS, "echServerKeys"); v != "" {
+			tls.put("echServerKeys", v)
+		}
+		if v := tlsStringChoice(input, "tls_master_key_log", prevTLS, "masterKeyLog"); v != "" {
+			tls.put("masterKeyLog", v)
+		}
+		if curves := tlsCurveChoice(input, prevTLS); curves != nil {
+			tls.put("curvePreferences", curves)
+		}
+		// 客户端半边 settings（分享链接 / 订阅用，3x-ui 同构）：留空不落键。
+		tlsClient := jo()
+		if fp := tlsStringChoice(input, "tls_fingerprint", jsonGet(prevTLS, "settings"), "fingerprint"); fp != "" {
+			tlsClient.put("fingerprint", fp)
+		}
+		if ech := tlsStringChoice(input, "tls_ech_config_list", jsonGet(prevTLS, "settings"), "echConfigList"); ech != "" {
+			tlsClient.put("echConfigList", ech)
+		}
+		if pins := pinnedSha256Field(input["tls_pinned_peer_cert_sha256"]); len(pins) > 0 {
+			tlsClient.put("pinnedPeerCertSha256", stringsToJSArr(pins))
+		} else if _, present := input["tls_pinned_peer_cert_sha256"]; !present {
+			if arr, ok := jsonGet(prevTLS, "settings", "pinnedPeerCertSha256").(jsArr); ok && len(arr) > 0 {
+				tlsClient.put("pinnedPeerCertSha256", arr)
+			}
+		}
+		if v := tlsStringChoice(input, "tls_verify_peer_cert_by_name", jsonGet(prevTLS, "settings"), "verifyPeerCertByName"); v != "" {
+			tlsClient.put("verifyPeerCertByName", v)
+		}
+		if len(tlsClient.keys) > 0 {
+			tls.put("settings", tlsClient)
+		}
 		cert := nodeStringField(input, "tls_certificate")
 		key := nodeStringField(input, "tls_key")
 		certID := inputInt(input["tls_cert_id"])
@@ -576,4 +637,151 @@ func sniffingSettings(input map[string]any) []byte {
 		config.put("routeOnly", true)
 	}
 	return phpEncode(config)
+}
+
+// ---- TLS 入站新字段的小工具（对齐 3x-ui TlsStreamSettingsSchema）----
+//
+// 统一口径（与 PR 原实现的关键差别）：**请求显式带了才落键**。没带 = 沿用库里旧值；
+// 库里也没有 = 不落键，让内核按自己的默认值走 —— 老入站升级后配置逐字节不变。
+
+// tlsAllowedVersions 是 minVersion / maxVersion 的合法枚举（内核 TLS 1.0–1.3）。
+var tlsAllowedVersions = []string{"1.0", "1.1", "1.2", "1.3"}
+
+// tlsAllowedALPN 是 alpn 多选的合法枚举。
+var tlsAllowedALPN = []string{"h3", "h2", "http/1.1"}
+
+// tlsAllowedCurves 是 curvePreferences 多选的合法枚举（内核 CurvePreferences）。
+var tlsAllowedCurves = []string{"X25519", "X25519MLKEM768", "CurveP256", "CurveP384", "CurveP521"}
+
+// tlsVersionChoice 取 TLS 版本字段：请求带了合法值 → 按请求；没带/非法 → 沿用旧值；
+// 都没有 → ""（不落键，走内核默认）。
+func tlsVersionChoice(input map[string]any, key string, prev any, wireKey string) string {
+	if v, present := input[key]; present && v != nil {
+		if s := strings.TrimSpace(nodeScalarString(v)); phpInArray(s, tlsAllowedVersions) {
+			return s
+		}
+	}
+	if old := jsonDefaultString(prev, "", wireKey); phpInArray(old, tlsAllowedVersions) {
+		return old
+	}
+	return ""
+}
+
+// tlsALPNChoice 取 alpn 多选：请求带了（含显式空数组=清空）就按请求过滤非法项；
+// 没带 → 沿用旧值；都没有 → nil（不落键）。显式空数组落 []（内核语义：不限制）。
+func tlsALPNChoice(input map[string]any, prev any) jsArr {
+	if raw, present := input["tls_alpn"]; present && raw != nil {
+		out := jsArr{}
+		seen := map[string]bool{}
+		for _, item := range stringListInput(raw, nil) {
+			if phpInArray(item, tlsAllowedALPN) && !seen[item] {
+				seen[item] = true
+				out = append(out, item)
+			}
+		}
+		return out
+	}
+	if arr, ok := jsonGet(prev, "alpn").(jsArr); ok {
+		out := jsArr{}
+		seen := map[string]bool{}
+		for _, v := range arr {
+			if s, isStr := v.(string); isStr && phpInArray(s, tlsAllowedALPN) && !seen[s] {
+				seen[s] = true
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+// tlsBoolChoice 取布尔开关：请求带了就按请求；没带沿用旧值；都没有 → ok=false（不落键）。
+func tlsBoolChoice(input map[string]any, key string, prev any, wireKey string) (bool, bool) {
+	if v, present := input[key]; present && v != nil {
+		return inputBool(v), true
+	}
+	if raw, present := jsonGetOK(prev, wireKey); present && raw != nil {
+		return nodeTruthy(raw), true
+	}
+	return false, false
+}
+
+// tlsStringChoice 取可选字符串：请求显式带了就用请求（空串 = 清空，调用方据此不落键）；
+// 没带沿用旧值；都没有 → ""。
+func tlsStringChoice(input map[string]any, key string, prev any, wireKey string) string {
+	if v, present := input[key]; present && v != nil {
+		return strings.TrimSpace(nodeScalarString(v))
+	}
+	return strings.TrimSpace(jsonDefaultString(prev, "", wireKey))
+}
+
+// tlsCurveChoice 取 curvePreferences：请求带了（含显式空数组=清空）就按请求过滤非法项；
+// 没带沿用旧值；都没有 → nil（不落键）。
+func tlsCurveChoice(input map[string]any, prev any) jsArr {
+	if raw, present := input["tls_curve_preferences"]; present && raw != nil {
+		out := jsArr{}
+		seen := map[string]bool{}
+		for _, item := range stringListInput(raw, nil) {
+			if phpInArray(item, tlsAllowedCurves) && !seen[item] {
+				seen[item] = true
+				out = append(out, item)
+			}
+		}
+		return out
+	}
+	if arr, ok := jsonGet(prev, "curvePreferences").(jsArr); ok {
+		out := jsArr{}
+		seen := map[string]bool{}
+		for _, v := range arr {
+			if s, isStr := v.(string); isStr && phpInArray(s, tlsAllowedCurves) && !seen[s] {
+				seen[s] = true
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+// pinnedSha256Field 取固定对端证书 SHA-256：前端提交逗号分隔串或字符串数组，
+// 过滤空项与非 hex 项（只留 64 位 hex，转小写）。全非法 → nil（不落键）。
+func pinnedSha256Field(raw any) []string {
+	if raw == nil {
+		return nil
+	}
+	items := phpArrayCast(raw)
+	// 逗号分隔串：拆开逐段过滤（前端文本框提交单串）。
+	if len(items) == 1 {
+		if s, isStr := items[0].(string); isStr && strings.Contains(s, ",") {
+			items = nil
+			for _, part := range strings.Split(s, ",") {
+				items = append(items, part)
+			}
+		}
+	}
+	out := []string{}
+	for _, item := range items {
+		s := strings.ToLower(strings.TrimSpace(nodeScalarString(item)))
+		if len(s) == 64 && isHexASCII(s) {
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// isHexASCII 判断字符串是否全为十六进制字符（空串 → false）。
+func isHexASCII(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
 }

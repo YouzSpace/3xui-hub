@@ -16,6 +16,7 @@ import Button from '@/components/ui/Button.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Input from '@/components/ui/Input.vue'
 import Select from '@/components/ui/Select.vue'
+import MultiSelect from '@/components/ui/MultiSelect.vue'
 import Modal from '@/components/ui/Modal.vue'
 import Icon from '@/components/ui/Icon.vue'
 import XrayNodePicker from '@/components/admin/XrayNodePicker.vue'
@@ -37,6 +38,38 @@ const editing = ref(null)
 const saving = ref(false)
 const saved = ref(false)
 const advancedOpen = ref(false)
+// 出站 TLS 高级折叠区（默认收起）
+const outTlsAdvOpen = ref(false)
+// 出站 ALPN（多选；空 = 跟随内核默认）
+const outTlsAlpnOptions = [
+  { label: 'h3（HTTP/3）', value: 'h3' },
+  { label: 'h2（HTTP/2）', value: 'h2' },
+  { label: 'http/1.1', value: 'http/1.1' },
+]
+// uTLS 指纹下拉（首项 = 跟随内核默认）
+const outTlsFingerprintOptions = [
+  { label: '跟随内核默认', value: '' },
+  { label: 'chrome', value: 'chrome' },
+  { label: 'firefox', value: 'firefox' },
+  { label: 'safari', value: 'safari' },
+  { label: 'ios', value: 'ios' },
+  { label: 'android', value: 'android' },
+  { label: 'edge', value: 'edge' },
+  { label: '360', value: '360' },
+  { label: 'qq', value: 'qq' },
+  { label: 'random', value: 'random' },
+  { label: 'randomized', value: 'randomized' },
+  { label: 'randomizednoalpn', value: 'randomizednoalpn' },
+  { label: 'unsafe', value: 'unsafe' },
+]
+// TLS 版本下拉（首项 = 跟随内核默认）
+const outTlsVersionOptions = [
+  { label: '跟随内核默认', value: '' },
+  { label: 'TLS 1.0', value: '1.0' },
+  { label: 'TLS 1.1', value: '1.1' },
+  { label: 'TLS 1.2', value: '1.2' },
+  { label: 'TLS 1.3', value: '1.3' },
+]
 
 const importOpen = ref(false)
 const importLink = ref('')
@@ -172,6 +205,15 @@ const emptyForm = () => ({
   xhttp_xmux_h_max_reusable_secs: '',
   xhttp_xmux_h_keep_alive_period: '',
   tls_server_name: '',
+  // 出站 TLS 参数（对齐 3x-ui 出站表单）：默认空 = 不落键（跟随内核默认）
+  tls_fingerprint: '',
+  tls_alpn: [],
+  tls_min_version: '',
+  tls_max_version: '',
+  tls_ech_config_list: '',
+  tls_pinned_peer_cert_sha256: '',
+  tls_verify_peer_cert_by_name: '',
+  tls_disable_system_root: false,
   reality_server_name: '',
   reality_public_key: '',
   reality_short_id: '',
@@ -371,6 +413,16 @@ const openEdit = (ob) => {
     xhttp_xmux_h_max_reusable_secs: st.xhttpSettings?.xmux?.hMaxReusableSecs ?? '',
     xhttp_xmux_h_keep_alive_period: st.xhttpSettings?.xmux?.hKeepAlivePeriod ?? '',
     tls_server_name: st.tlsSettings?.serverName || '',
+    tls_fingerprint: st.tlsSettings?.fingerprint || '',
+    tls_alpn: Array.isArray(st.tlsSettings?.alpn) ? [...st.tlsSettings.alpn] : [],
+    tls_min_version: st.tlsSettings?.minVersion || '',
+    tls_max_version: st.tlsSettings?.maxVersion || '',
+    tls_ech_config_list: st.tlsSettings?.settings?.echConfigList || '',
+    tls_pinned_peer_cert_sha256: Array.isArray(st.tlsSettings?.settings?.pinnedPeerCertSha256)
+      ? st.tlsSettings.settings.pinnedPeerCertSha256.join(', ')
+      : '',
+    tls_verify_peer_cert_by_name: st.tlsSettings?.settings?.verifyPeerCertByName || '',
+    tls_disable_system_root: !!st.tlsSettings?.disableSystemRoot,
     reality_server_name: st.realitySettings?.serverName || '',
     reality_public_key: st.realitySettings?.publicKey || '',
     reality_short_id: st.realitySettings?.shortId || '',
@@ -483,6 +535,16 @@ const applyLink = async () => {
       xhttp_xmux_h_max_reusable_secs: st.xhttpSettings?.xmux?.hMaxReusableSecs ?? '',
       xhttp_xmux_h_keep_alive_period: st.xhttpSettings?.xmux?.hKeepAlivePeriod ?? '',
       tls_server_name: st.tlsSettings?.serverName || '',
+      tls_fingerprint: st.tlsSettings?.fingerprint || '',
+      tls_alpn: Array.isArray(st.tlsSettings?.alpn) ? [...st.tlsSettings.alpn] : [],
+      tls_min_version: st.tlsSettings?.minVersion || '',
+      tls_max_version: st.tlsSettings?.maxVersion || '',
+      tls_ech_config_list: st.tlsSettings?.settings?.echConfigList || '',
+      tls_pinned_peer_cert_sha256: Array.isArray(st.tlsSettings?.settings?.pinnedPeerCertSha256)
+        ? st.tlsSettings.settings.pinnedPeerCertSha256.join(', ')
+        : '',
+      tls_verify_peer_cert_by_name: st.tlsSettings?.settings?.verifyPeerCertByName || '',
+      tls_disable_system_root: !!st.tlsSettings?.disableSystemRoot,
       reality_server_name: st.realitySettings?.serverName || '',
       reality_public_key: st.realitySettings?.publicKey || '',
       reality_short_id: st.realitySettings?.shortId || '',
@@ -608,6 +670,15 @@ const save = async () => {
       xhttp_xmux_h_max_reusable_secs: form.value.xhttp_xmux_h_max_reusable_secs,
       xhttp_xmux_h_keep_alive_period: form.value.xhttp_xmux_h_keep_alive_period,
       tls_server_name: form.value.tls_server_name,
+      // 出站 TLS 新字段：留空/不勾 = 不提交（后端不落键）
+      tls_fingerprint: form.value.tls_fingerprint || '',
+      tls_alpn: Array.isArray(form.value.tls_alpn) ? form.value.tls_alpn : [],
+      tls_min_version: form.value.tls_min_version || '',
+      tls_max_version: form.value.tls_max_version || '',
+      tls_ech_config_list: form.value.tls_ech_config_list || '',
+      tls_pinned_peer_cert_sha256: form.value.tls_pinned_peer_cert_sha256 || '',
+      tls_verify_peer_cert_by_name: form.value.tls_verify_peer_cert_by_name || '',
+      tls_disable_system_root: !!form.value.tls_disable_system_root,
       reality_server_name: form.value.reality_server_name,
       reality_public_key: form.value.reality_public_key,
       reality_short_id: form.value.reality_short_id,
@@ -1372,6 +1443,58 @@ const removeSub = async (s) => {
             <span>TLS serverName</span>
             <Input v-model="form.tls_server_name" placeholder="对端证书域名" />
           </label>
+          <!-- 出站 TLS 参数（对齐 3x-ui 出站表单）：留空 = 跟随内核默认（不落键） -->
+          <template v-if="form.security === 'tls'">
+            <label class="an-field">
+              <span>ALPN（客户端按选中的协议协商；不选 = 跟随内核默认）</span>
+              <MultiSelect v-model="form.tls_alpn" :options="outTlsAlpnOptions" placeholder="跟随内核默认" />
+            </label>
+            <div class="an-adv">
+              <button type="button" class="an-adv-toggle" @click="outTlsAdvOpen = !outTlsAdvOpen">
+                <Icon :name="outTlsAdvOpen ? 'chevron-down' : 'chevron-right'" :size="14" />
+                高级 TLS（指纹 / 版本 / ECH / 证书校验）
+              </button>
+              <div v-if="outTlsAdvOpen" class="an-adv-body">
+                <div class="an-grid">
+                  <label class="an-field">
+                    <span>uTLS 指纹（fp 参数）</span>
+                    <Select v-model="form.tls_fingerprint" :options="outTlsFingerprintOptions" />
+                  </label>
+                  <label class="an-field">
+                    <span>按名称验证对端证书（verifyPeerCertByName）</span>
+                    <Input v-model="form.tls_verify_peer_cert_by_name" placeholder="example.com" />
+                  </label>
+                </div>
+                <p class="an-hint">
+                  内核 ≥ 26.9.8 时指纹必须支持 ML-KEM（chrome / firefox / edge / random 等），
+                  旧指纹（ios / 360 / qq）握手会失败。
+                </p>
+                <div class="an-grid">
+                  <label class="an-field">
+                    <span>最低 TLS 版本</span>
+                    <Select v-model="form.tls_min_version" :options="outTlsVersionOptions" />
+                  </label>
+                  <label class="an-field">
+                    <span>最高 TLS 版本</span>
+                    <Select v-model="form.tls_max_version" :options="outTlsVersionOptions" />
+                  </label>
+                </div>
+                <label class="an-field">
+                  <span>ECH 配置列表（domain+DoH URL）</span>
+                  <Input v-model="form.tls_ech_config_list" placeholder="cloudflare-ech.com+https://dns.alidns.com/dns-query" />
+                </label>
+                <label class="an-field">
+                  <span>固定对端证书 SHA-256（64 位 hex，逗号分隔）</span>
+                  <Input v-model="form.tls_pinned_peer_cert_sha256" placeholder="十六进制哈希，逗号分隔" />
+                </label>
+                <label class="ch-check-row">
+                  <input v-model="form.tls_disable_system_root" type="checkbox" />
+                  <span>禁用系统根证书（仅信任自带 CA 时勾）</span>
+                </label>
+                <p class="an-hint">以上留空 / 不勾 = 不落键，走内核默认；不确定就别动。</p>
+              </div>
+            </div>
+          </template>
           <template v-if="form.security === 'reality'">
             <div class="an-grid">
               <label class="an-field">

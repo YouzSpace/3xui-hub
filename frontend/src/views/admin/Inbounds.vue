@@ -670,7 +670,13 @@ const toggleSelectAll = () => {
 const batchBusy = ref(false)
 const togglingKey = ref('')
 
-/** 单条启停：改 enabled 走同一个更新接口（全量提交 = 编辑回填 + enabled）。 */
+/**
+ * 单条启停：只提交 { enabled }，走后端的窄更新路径。
+ *
+ * 不要改成「全量回填再提交」：这份列表行没有完整的协议负载，硬拼会被 update 的
+ * 全量校验拦成 500「The protocol field is required.」（2026-12-11 现场，连点 4 次全 500）。
+ * 后端现在认这条窄请求，其余列原样保留。
+ */
 const toggleEnabled = async (ib) => {
   const key = keyOf(ib)
   togglingKey.value = key

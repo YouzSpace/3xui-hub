@@ -200,6 +200,14 @@ func (d *NodeDomain) xrayInboundUpdate(c *gin.Context) {
 	}
 
 	input := jsonInput(c)
+	// 列表页那个启停开关只提交 {enabled}（批量启停再加 sort）：这种请求没有协议负载，
+	// 走下面的全量校验会被拦成「The protocol field is required.」，而且就算放行，
+	// buildInboundInput 也会拿一份残缺负载重建整条入站。所以先分流成窄路径，
+	// 只改开关/排序，其余列一个字都不动（2026-12-11 现场：开关点了 4 次全 500）。
+	if inboundToggleOnly(input) {
+		d.updateInboundToggle(c, node, existing, input)
+		return
+	}
 	if !d.validateInboundPayload(c, input) {
 		return
 	}

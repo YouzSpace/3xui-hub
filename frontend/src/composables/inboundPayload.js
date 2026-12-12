@@ -162,6 +162,39 @@ export function buildInboundPayload(
   }
   if (isTls.value) {
     payload.tls_server_name = form.value.tls_server_name
+    // TLS 新字段（对齐 3x-ui）：**显式才提交** —— 空 = 不提交，后端沿用旧值 / 不落键。
+    // alpn / 曲线特殊：空数组可能是「管理员显式清空」也可能是「库里压根没有」，光看值分不出来。
+    // 所以只在「库里有值」或「管理员动过多选」(*_touched) 时才提交；否则不带字段，
+    // 编辑老入站不会凭空写入 alpn: []（任务硬指标：不自动写入）。
+    if (String(form.value.tls_min_version || '').trim()) payload.tls_min_version = form.value.tls_min_version
+    if (String(form.value.tls_max_version || '').trim()) payload.tls_max_version = form.value.tls_max_version
+    if (Array.isArray(form.value.tls_alpn) && (form.value.tls_alpn_touched || form.value.tls_alpn.length)) {
+      payload.tls_alpn = form.value.tls_alpn
+    }
+    // 三个开关：勾了提交 true；库里原本有 true 的（*_had_true）恒提交，取消勾选才能真的关掉。
+    const tlsBools = ['tls_reject_unknown_sni', 'tls_disable_system_root', 'tls_session_resumption']
+    for (const key of tlsBools) {
+      if (form.value[key]) payload[key] = true
+      else if (form.value.tls_bools_had_true) payload[key] = false
+    }
+    // 高级可选：留空不提交（后端不落键，走内核默认）
+    if (String(form.value.tls_cipher_suites || '').trim()) payload.tls_cipher_suites = form.value.tls_cipher_suites
+    if (String(form.value.tls_ech_server_keys || '').trim()) payload.tls_ech_server_keys = form.value.tls_ech_server_keys
+    if (String(form.value.tls_ech_config_list || '').trim()) payload.tls_ech_config_list = form.value.tls_ech_config_list
+    if (String(form.value.tls_master_key_log || '').trim()) payload.tls_master_key_log = form.value.tls_master_key_log
+    if (
+      Array.isArray(form.value.tls_curve_preferences) &&
+      (form.value.tls_curve_touched || form.value.tls_curve_preferences.length)
+    ) {
+      payload.tls_curve_preferences = form.value.tls_curve_preferences
+    }
+    if (String(form.value.tls_fingerprint || '').trim()) payload.tls_fingerprint = form.value.tls_fingerprint
+    if (String(form.value.tls_pinned_peer_cert_sha256 || '').trim()) {
+      payload.tls_pinned_peer_cert_sha256 = form.value.tls_pinned_peer_cert_sha256
+    }
+    if (String(form.value.tls_verify_peer_cert_by_name || '').trim()) {
+      payload.tls_verify_peer_cert_by_name = form.value.tls_verify_peer_cert_by_name
+    }
     if (form.value.tls_certificate && form.value.tls_key) {
       payload.tls_certificate = form.value.tls_certificate
       payload.tls_key = form.value.tls_key

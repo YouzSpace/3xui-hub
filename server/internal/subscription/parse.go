@@ -432,6 +432,24 @@ func applyClashNetwork(proxy *phpMap, params map[string]string) {
 	}
 }
 
+// clashALPNList 把链接 alpn 参数（逗号分隔）解析成 mihomo alpn 数组：
+// 只保留合法枚举（h3/h2/http/1.1），坏值过滤；空 → nil（不写键）。
+var clashALPNAllowed = map[string]bool{"h3": true, "h2": true, "http/1.1": true}
+
+func clashALPNList(raw string) []any {
+	out := []any{}
+	for _, part := range strings.Split(raw, ",") {
+		s := strings.ToLower(strings.TrimSpace(part))
+		if clashALPNAllowed[s] {
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // applyClashTlsAndNetwork 对应 applyClashTlsAndNetwork()：mihomo 的 TLS / 传输段（vmess 分支复用）。
 func applyClashTlsAndNetwork(proxy *phpMap, params map[string]string, server string) {
 	// TLS / Reality
@@ -441,6 +459,11 @@ func applyClashTlsAndNetwork(proxy *phpMap, params map[string]string, server str
 			proxy.set("tls", true)
 			if sni, has := params["sni"]; has {
 				proxy.set("sni", cleanSni(sni))
+			}
+			// alpn（链接里逗号分隔）：只透传合法枚举，坏值过滤；未带不写键
+			//（mihomo 按自己的默认协商）。与 XrayInboundURI 的生成口径对称。
+			if alpn := clashALPNList(params["alpn"]); len(alpn) > 0 {
+				proxy.set("alpn", alpn)
 			}
 		case "reality":
 			proxy.set("tls", true)
@@ -622,6 +645,11 @@ func (s *Service) parseLinkToClashProxy(link string, regionCounters map[string]i
 			proxy.set("tls", true)
 			if sni, hasSni := parsed.Params["sni"]; hasSni {
 				proxy.set("sni", cleanSni(sni))
+			}
+			// alpn（链接里逗号分隔）：只透传合法枚举，坏值过滤；未带不写键
+			//（mihomo 按自己的默认协商）。与 XrayInboundURI 的生成口径对称。
+			if alpn := clashALPNList(parsed.Params["alpn"]); len(alpn) > 0 {
+				proxy.set("alpn", alpn)
 			}
 		case "reality":
 			proxy.set("tls", true)

@@ -124,6 +124,16 @@ var ibPageDDL = []string{
 		node_id bigint unsigned NOT NULL,
 		PRIMARY KEY (user_id, node_id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+	// 写接口（启停窄路径）要经 loadXrayNode → NodeByID 读这张表，缺表会 1146。
+	`CREATE TABLE node_inbounds (
+		id bigint unsigned NOT NULL AUTO_INCREMENT,
+		node_id bigint unsigned NOT NULL,
+		protocol varchar(16) NOT NULL,
+		driver_type varchar(32) NOT NULL DEFAULT '3x-ui',
+		inbound_id bigint NOT NULL,
+		PRIMARY KEY (id),
+		UNIQUE KEY node_inbounds_uniq (node_id, protocol, inbound_id)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 }
 
 // newIBPageDB 建一个干净的分页测试库（复用 region31 的 DSN / 库名工具）。
