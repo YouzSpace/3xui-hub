@@ -784,7 +784,7 @@ func (d *MailDomain) renderForUser(ctx context.Context, body string, user MailUs
 	}
 	subURL := ""
 	if user.Token != "" {
-		subURL = "/api/sub/" + user.Token
+		subURL = absoluteSubURL(d.primaryDomain(ctx), user.Token)
 	}
 	siteTitle := d.siteTitle(ctx)
 	vars := map[string]string{
@@ -804,6 +804,42 @@ func (d *MailDomain) renderForUser(ctx context.Context, body string, user MailUs
 		out = strings.ReplaceAll(out, k, val)
 	}
 	return out
+}
+
+// absoluteSubURL 把订阅链接拼成绝对地址（https://<主域>/api/sub/<token>）。
+//
+// 邮件在第三方客户端/手机里打开，相对路径没有 origin，点开只会是空白页。
+// 主域名查不到时退回相对路径（不报错）：不能让「还没配域名」把整批发信变成失败。
+func absoluteSubURL(primaryDomain, token string) string {
+	rel := "/api/sub/" + token
+	domain := strings.TrimSpace(primaryDomain)
+	if domain == "" {
+		return rel
+	}
+	return "https://" + domain + rel
+}
+
+// primaryDomain 取主域名（domains 表 is_primary=1 且 enabled=1 的第一行）。
+//
+// store 未实现 PrimaryDomain（局部单测的窄 fake）或查询失败时返回空串：
+// 调用方退回相对链接，发信本身不受影响。
+func (d *MailDomain) primaryDomain(ctx context.Context) string {
+	src, ok := d.store.(PrimaryDomainStore)
+	if !ok {
+		return ""
+	}
+	domain, err := src.PrimaryDomain(ctx)
+	if err != nil {
+		d.logger.Printf("读取主域名失败，订阅链接退回相对路径: %v", err)
+		return ""
+	}
+	return domain
+}
+
+// PrimaryDomainStore 是可选能力：邮件域发信时要拼绝对订阅链接。
+// 故意不并进 MailStore —— 窄 fake 与既有实现不用跟着改。
+type PrimaryDomainStore interface {
+	PrimaryDomain(ctx context.Context) (string, error)
 }
 
 func (d *MailDomain) siteTitle(ctx context.Context) string {

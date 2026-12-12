@@ -32,6 +32,9 @@ type Handler struct {
 	provisioner    Provisioner
 	protocolSwitch ProtocolSwitcher
 	logger         *log.Logger
+	// db 是站点配置背后的连接池，只给人机验证入口开关的升级补写用
+	// （EnsureCaptchaScopeDefaults 要事务写，store 接口没有这个能力）。可为 nil。
+	db *sql.DB
 
 	// userHub 是用户端下行消息通道（WebSocket）。定位是通用通道，后期接入
 	// 订单/工单/公告等通知直接复用，见 ws_message.go。
@@ -57,6 +60,8 @@ type Deps struct {
 	Now func() time.Time
 	// Logger 为空时用标准库默认 logger。
 	Logger *log.Logger
+	// DB 可选：站点配置背后的连接池，只用于人机验证入口开关的升级补写。可为 nil。
+	DB *sql.DB
 }
 
 // New 组装 Handler。
@@ -90,6 +95,7 @@ func New(d Deps) *Handler {
 		provisioner:    d.Provisioner,
 		protocolSwitch: d.ProtocolSwitch,
 		logger:         logger,
+		db:             d.DB,
 	}
 	if h.bcryptCost < 4 || h.bcryptCost > 31 {
 		h.bcryptCost = 12
@@ -177,6 +183,9 @@ var siteConfigKeys = []string{
 	"home_custom_html", "home_custom_css",
 	// 人机验证：前端要 provider 判断渲染哪个 widget、要 site_key 才能渲染；secret 绝不在白名单里
 	"captcha_provider", "captcha_fallback", "turnstile_site_key",
+	// 入口开关：都是非敏感布尔值，各页面按自己的入口决定渲不渲染 widget
+	"captcha_on_register", "captcha_on_send_code", "captcha_on_user_email_login",
+	"captcha_on_user_token_login", "captcha_on_forgot_password",
 }
 
 // handleSiteConfig 对齐 SiteConfig::getMany：缺失键补空串，且只输出白名单内的键。

@@ -39,16 +39,29 @@ let emailCodeTimer = null
 // payload 一次性 + 有有效期，所以每次提交失败都要 reset 换新的。
 const captchaToken = ref('')
 const captchaRef = ref(null)
-const captchaProvider = computed(() => siteConfig.captchaProvider)
 const captchaFallback = computed(() => siteConfig.captchaFallback)
+
+// 后台按入口单独开关：注册/图形码这条只看 register，发码那条只看 send_code。
+// 开关关或 provider 未配置都不渲染、也不拦（与后端 captchaGate 同口径）。
+const captchaProvider = computed(() =>
+  siteConfig.registerCaptcha ? siteConfig.captchaProvider : '',
+)
+const sendCodeProvider = computed(() =>
+  siteConfig.sendCodeCaptcha ? siteConfig.captchaProvider : '',
+)
 
 // 人机验证还在算的时候，注册和发码都点不动（否则只会弹「请先完成人机验证」）
 const captchaPending = computed(() => !!captchaProvider.value && !captchaToken.value)
+const sendPending = computed(() => !!sendCodeProvider.value && !captchaToken.value)
 
 // 用户改了邮箱就清掉旧的域名错误——否则改对了红字还挂着，自相矛盾
 watch(email, () => { emailError.value = '' })
 
 const useEmailVerify = computed(() => siteConfig.registerEmailVerify)
+
+// 提交按钮的等待态只看「注册这一口」：邮箱模式下后端放行（发码时已验过），
+// 不能因为注册开关开着而卡住一个不需要再算 PoW 的提交。
+const submitPending = computed(() => (useEmailVerify.value ? false : captchaPending.value))
 
 const refreshCaptcha = () => { captchaSrc.value = userApi.captchaUrl() }
 onMounted(refreshCaptcha)
@@ -93,7 +106,7 @@ const onRegister = async () => {
       captcha.value = ''
     }
     // token 是一次性的：失败后必须换新的，否则下一次提交会被判 timeout-or-duplicate
-    if (captchaProvider.value) captchaRef.value?.reset()
+    if (captchaProvider.value || sendCodeProvider.value) captchaRef.value?.reset()
   } finally { loading.value = false }
 }
 
@@ -101,7 +114,7 @@ const sendEmailCode = async () => {
   if (!email.value.trim()) { toast.error('请输入邮箱'); return }
   if (!useEmailVerify.value) { toast.error('未启用邮箱验证'); return }
   // 人机验证在发信之前：没过就不发（后端也会再校验一次，前端这层只是为了不白等）
-  if (captchaProvider.value && !captchaToken.value) { toast.error('请先完成人机验证'); return }
+  if (sendCodeProvider.value && !captchaToken.value) { toast.error('请先完成人机验证'); return }
   // 重发前清掉上一次的错误：用户改了邮箱后旧红字不该继续挂着
   emailError.value = ''
   emailCodeSending.value = true
@@ -183,10 +196,10 @@ const sendEmailCode = async () => {
           </div>
           <!-- 发信前必须先过人机验证 -->
           <CaptchaWidget
-            v-if="captchaProvider"
+            v-if="sendCodeProvider"
             ref="captchaRef"
             v-model="captchaToken"
-            :provider="captchaProvider"
+            :provider="sendCodeProvider"
             :fallback="captchaFallback"
             :turnstile-site-key="siteConfig.turnstileSiteKey"
             :cap-endpoint="siteConfig.capEndpoint"
@@ -194,13 +207,13 @@ const sendEmailCode = async () => {
           />
           <div class="reg-captcha-row">
             <Input v-model="emailCode" placeholder="输入邮箱验证码" :disabled="loading" class="reg-captcha-input" />
-            <button type="button" class="reg-send-code-btn" :disabled="emailCodeSending || emailCodeCountdown > 0 || captchaPending" @click="sendEmailCode">
+            <button type="button" class="reg-send-code-btn" :disabled="emailCodeSending || emailCodeCountdown > 0 || sendPending" @click="sendEmailCode">
               {{ emailCodeCountdown > 0 ? '重新获取' : (emailCodeSent ? '重新发送' : '发送验证码') }}
             </button>
           </div>
         </label>
-        <button type="submit" class="reg-btn" :disabled="loading || captchaPending">
-          <span v-if="loading" class="reg-btn-spinner"></span><span v-else>{{ captchaPending ? '验证中…' : '注册' }}</span>
+        <button type="submit" class="reg-btn" :disabled="loading || submitPending">
+          <span v-if="loading" class="reg-btn-spinner"></span><span v-else>{{ submitPending ? '验证中…' : '注册' }}</span>
         </button>
         <div class="reg-links"><router-link class="reg-link" to="/login">已有账号？去登录</router-link></div>
       </form>

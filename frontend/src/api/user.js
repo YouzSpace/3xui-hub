@@ -4,8 +4,12 @@ import client from './client'
  * 用户端 API（/api/*，Bearer 鉴权）。
  */
 export const userApi = {
-  login: (token) => client.post('/api/login', { token }).then((r) => r),
-  loginEmail: (email, password) => client.post('/api/login-email', { email, password }).then((r) => r),
+  // 人机验证 token 可选：后台对应入口开关关闭 / 未配服务商时为空，
+  // 后端 captchaGate 按开关决定要不要校验。
+  login: (token, turnstileToken) =>
+    client.post('/api/login', { token, turnstile_token: turnstileToken || '' }).then((r) => r),
+  loginEmail: (email, password, turnstileToken) =>
+    client.post('/api/login-email', { email, password, turnstile_token: turnstileToken || '' }).then((r) => r),
   register: (email, password, captcha, emailCode, turnstileToken) => {
     const data = { email, password }
     if (emailCode) {
@@ -31,7 +35,8 @@ export const userApi = {
     client.post('/api/email-verify/send', { email, turnstile_token: turnstileToken || '' }).then((r) => r),
 
   // 找回密码（邮箱验证码）
-  sendResetCode: (email) => client.post('/api/password-reset/send', { email }).then((r) => r),
+  sendResetCode: (email, turnstileToken) =>
+    client.post('/api/password-reset/send', { email, turnstile_token: turnstileToken || '' }).then((r) => r),
   resetPassword: (email, code, password) => client.post('/api/password-reset/reset', { email, code, password }).then((r) => r),
 
   // 邀请码 / 兑换码

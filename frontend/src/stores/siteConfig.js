@@ -33,6 +33,15 @@ export const useSiteConfigStore = defineStore('siteConfig', () => {
   const capEndpoint = computed(() => (captchaProvider.value === 'cap' ? String(config.value.cap_endpoint || '') : ''))
   const capSiteKey = computed(() => (captchaProvider.value === 'cap' ? String(config.value.cap_site_key || '') : ''))
 
+  // 入口开关：每个入口单独决定要不要拦。后端没下发（老接口 / 配置缺省）一律按关闭处理，
+  // 与后端「空值 = 关闭」同一口径，避免前端渲染出后端根本不会校验的 widget。
+  const captchaScope = (key) => computed(() => String(config.value[key] || '') === '1')
+  const registerCaptcha = captchaScope('captcha_on_register')
+  const sendCodeCaptcha = captchaScope('captcha_on_send_code')
+  const emailLoginCaptcha = captchaScope('captcha_on_user_email_login')
+  const tokenLoginCaptcha = captchaScope('captcha_on_user_token_login')
+  const forgotCaptcha = captchaScope('captcha_on_forgot_password')
+
   // applySeo 把站点配置写进 <title> / meta description / keywords / og。
   // index.html 里有静态兜底（爬虫不执行 JS 时读到的是那份），这里用后台配置覆盖。
   function applySeo() {
@@ -109,5 +118,10 @@ export const useSiteConfigStore = defineStore('siteConfig', () => {
 
   // loaded 要导出：公开首页（不走 UserLayout）需要在 onMounted 里判断
   // 「配置是否已就位」，否则会读到 store 的初始空值。
-  return { config, title, subtitle, description, keywords, logo, favicon, registerEmailVerify, captchaProvider, captchaFallback, turnstileEnabled, turnstileSiteKey, capEndpoint, capSiteKey, loaded, fetch, updateConfig }
+  return {
+    config, title, subtitle, description, keywords, logo, favicon, registerEmailVerify,
+    captchaProvider, captchaFallback, turnstileEnabled, turnstileSiteKey, capEndpoint, capSiteKey,
+    registerCaptcha, sendCodeCaptcha, emailLoginCaptcha, tokenLoginCaptcha, forgotCaptcha,
+    loaded, fetch, updateConfig,
+  }
 })

@@ -97,7 +97,7 @@ func (h *Handler) handleEmailVerifySend(c *gin.Context) {
 	// 人机验证：挡在限流之后、真正发信之前。
 	// 用户明确要求「不发码就不发信」——这里不过就直接结束，不消耗 SMTP 额度。
 	turnstileToken, _ := input["turnstile_token"].(string)
-	if !h.captchaGate(c, turnstileToken) {
+	if !h.captchaGate(c, turnstileToken, "send_code") {
 		fail(c, "请先完成人机验证", 400)
 		return
 	}
@@ -243,6 +243,15 @@ func (h *Handler) handlePasswordResetSend(c *gin.Context) {
 	// 放行即记数：未注册 / SMTP 未配置 / 发信失败等分支下面早退，但账已经记上了。
 	if err := h.recordCodeSend(ctx, email, ip, limits); err != nil {
 		h.logger.Printf("password-reset/send 记数失败: %v", err)
+	}
+
+	// 人机验证（找回密码发码口，开关 captcha_on_forgot_password，默认关）。
+	// 放在记数之后：没过也占额度，避免被拿来免费刷发码窗口。
+	// 前端目前不传 payload；开关打开时该入口会明确要求先完成验证。
+	turnstileToken, _ := input["turnstile_token"].(string)
+	if !h.captchaGate(c, turnstileToken, "forgot_password") {
+		fail(c, "请先完成人机验证", 400)
+		return
 	}
 
 	exists, err := h.store.EmailExists(ctx, email)

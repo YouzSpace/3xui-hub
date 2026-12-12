@@ -94,6 +94,13 @@ func (h *Handler) handleLogin(c *gin.Context) {
 	}
 
 	input := jsonInput(c)
+	// 人机验证（Token 登录口，开关 captcha_on_user_token_login，默认关）。
+	// 放在查库之前：没过就不碰 users 表，也不给试 token 的批量请求省下一次查询。
+	turnstileToken, _ := input["turnstile_token"].(string)
+	if !h.captchaGate(c, turnstileToken, "user_token_login") {
+		fail(c, "请先完成人机验证", 400)
+		return
+	}
 	rawToken, ok := input["token"]
 	// PHP: $token = $data['token'] ?? null; if (!$token) → 「token 必填」。
 	if !ok || phpFalsy(rawToken) {
@@ -144,6 +151,14 @@ func (h *Handler) handleLoginEmail(c *gin.Context) {
 	ctx := c.Request.Context()
 	ip := clientIP(c)
 	limits := h.loadRateLimits(ctx)
+
+	// 人机验证（邮箱密码登录口，开关 captcha_on_user_email_login，默认关）。
+	// 与 Token 登录同序：限流之后、查库/比对密码之前。
+	turnstileToken, _ := input["turnstile_token"].(string)
+	if !h.captchaGate(c, turnstileToken, "user_email_login") {
+		fail(c, "请先完成人机验证", 400)
+		return
+	}
 
 	// 登录锁定：锁定期内连正确密码也拒。
 	if blocked, err := h.loginBlocked(ctx, email, ip, limits); err != nil {
@@ -252,18 +267,17 @@ func (h *Handler) handleRegister(c *gin.Context) {
 	// 人机验证挡在两种模式之前（Issue #184-2：原来只写在图形码 else 分支里，
 	// 开了邮箱验证就整段跳过）。
 	//
-	// 邮箱模式的特殊处理：发码接口（/api/email-verify/send）已经强制验过一次人机，
+	// 邮箱模式的特殊处理：发码接口（/api/email-verify/send）已经验过一次人机，
 	// 注册时再强制会逼用户为一次注册算两遍 PoW。所以这里——
 	//   - 传了 turnstile_token：必须验（不能只收不用）
 	//   - 没传 + 邮箱模式：放行，靠「发码时的 PoW + 一次性邮箱码 + 邮箱唯一」兜住
 	//   - 没传 + 图形码模式：必须验
-	if h.captchaEnabled(ctx) {
-		turnstileToken, _ := input["turnstile_token"].(string)
-		if turnstileToken != "" || !useEmailVerify {
-			if !h.captchaGate(c, turnstileToken) {
-				fail(c, "请先完成人机验证", 400)
-				return
-			}
+	// 是否真的校验由注册入口的开关（captcha_on_register）决定，captchaGate 内部判断。
+	turnstileToken, _ := input["turnstile_token"].(string)
+	if turnstileToken != "" || !useEmailVerify {
+		if !h.captchaGate(c, turnstileToken, "register") {
+			fail(c, "请先完成人机验证", 400)
+			return
 		}
 	}
 

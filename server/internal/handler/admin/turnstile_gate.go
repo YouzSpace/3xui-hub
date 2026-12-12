@@ -19,14 +19,31 @@ import (
 )
 
 // captchaGate 读取站点配置并按 provider 校验 payload。返回 true 表示可以继续。
-func (h *AdminAuthRoutes) captchaGate(c *gin.Context, payload string) bool {
+//
+// scope 决定「这个入口有没有开人机验证」：开关为 '1' 且 provider 配齐才校验；
+// 开关为 '0'/空、或 provider 未配置时直接放行（老部署与「只挡某个入口」的部署都不受影响）。
+func (h *AdminAuthRoutes) captchaGate(c *gin.Context, payload, scope string) bool {
 	if h.db == nil {
 		return true
 	}
 
 	ctx := c.Request.Context()
-	values := h.readCaptchaConfig(ctx, captchaGateKeys)
+	// 老站升级兼容：首次校验时若 6 个入口开关都不存在，按升级前行为补写一次。
+	// 失败只记日志 —— 人机验证是加法，不能因为补写失败把管理员关在门外。
+	if err := EnsureCaptchaScopeDefaults(ctx, h.db); err != nil {
+		log.Printf("人机验证入口开关补写失败: %v", err)
+	}
+	keys := append(append([]string{}, captchaGateKeys...), captchaScopeKeyList...)
+	values := h.readCaptchaConfig(ctx, keys)
+
+	// 入口开关：空值视为关闭（本次新增的入口默认就不拦）。
+	if key, ok := CaptchaScopeKey(scope); !ok || values[key] != "1" {
+		return true
+	}
 	provider := strings.TrimSpace(values["captcha_provider"])
+	if provider == "" {
+		return true
+	}
 
 	ok, reason := h.verifyCaptchaPayload(provider, payload, values, c.ClientIP())
 	if ok {
@@ -127,14 +144,25 @@ func (h *AdminAuthRoutes) decryptCaptchaSecret(encrypted string) string {
 //
 // 只出「启用哪个 provider」和它的公开值（site_key / endpoint），任何 secret 都不出现。
 func (h *AdminAuthRoutes) LoginConfig(c *gin.Context) {
+	// 与 captchaGate 同一套升级兼容：登录页必须在「网关要不要拦」之前看到补写后的值，
+	// 否则旧库第一次登录时页面不渲染 widget、后端却按补写的 '1' 拦截，管理员被锁在门外。
+	if err := EnsureCaptchaScopeDefaults(c.Request.Context(), h.db); err != nil {
+		log.Printf("人机验证入口开关补写失败: %v", err)
+	}
 	values := h.readCaptchaConfig(c.Request.Context(), []string{
 		"captcha_provider",
 		"captcha_fallback",
 		"turnstile_site_key", "turnstile_secret",
 		"altcha_hmac_key",
 		"cap_endpoint", "cap_site_key",
+		CaptchaOnAdminLogin,
 	})
 	provider := strings.TrimSpace(values["captcha_provider"])
+	// 入口开关没开就不下发 provider：登录页据此不渲染 widget，与后端校验口径一致。
+	// 空值同样按关闭处理（升级前的旧库由 EnsureCaptchaScopeDefaults 补成 '1'）。
+	if values[CaptchaOnAdminLogin] != "1" {
+		provider = ""
+	}
 
 	// 必填项不全时降级成「不启用」，避免登录页渲染一个永远过不了的 widget
 	switch provider {

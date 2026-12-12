@@ -753,3 +753,63 @@ func TestShowStreamsBodyWhenCacheDisabled(t *testing.T) {
 		t.Fatalf("响应体应为 PLAIN，实际 %q", string(body))
 	}
 }
+
+// ───────────────────────── 5. 响应头（T3 订阅 bug 修复） ─────────────────────────
+
+// 成功分支必须带 Vary: User-Agent 与 Cache-Control: no-store。
+//
+// 变异锚点：删掉 handler.go 成功分支的 c.Header("Vary", ...) 或 no-store，本用例变红。
+// Vary 不能丢：正文随 UA 变格式，中间缓存不按 UA 分键就会串格式；
+// no-store 不能丢：正文含该用户的流量与到期时间。
+func TestShowSetsVaryAndNoStoreOnSuccess(t *testing.T) {
+	fixed := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
+	repo := &fakeRepo{users: map[string]*User{"tok": testUser(t, "tok")}}
+	h := newTestHandler(repo, 0, 0, func() time.Time { return fixed })
+	h.generator = func(context.Context, *User, Format) (generateOutcome, error) {
+		return generateOutcome{body: "PLAIN"}, nil
+	}
+
+	w := serveShow(t, h, "tok", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("应 200，实际 %d", w.Code)
+	}
+	if got := w.Header().Get("Vary"); got != "User-Agent" {
+		t.Fatalf("成功响应应带 Vary: User-Agent，实际 %q", got)
+	}
+	if got := w.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("成功响应应带 Cache-Control: no-store，实际 %q", got)
+	}
+}
+
+// 错误 / 限流分支（textStatus）也必须 no-store：
+// 一次被 CDN 缓存的 429 会让后续正常请求一起吃限流。
+func TestErrorBranchSetsNoStore(t *testing.T) {
+	fixed := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
+
+	t.Run("业务错误 404", func(t *testing.T) {
+		repo := &fakeRepo{users: map[string]*User{}, configs: map[string]string{}}
+		h := newTestHandler(repo, 0, 0, func() time.Time { return fixed })
+		w := serveShow(t, h, "nobody", "")
+		if w.Code != http.StatusOK || w.Header().Get("X-CH-Code") != "404" {
+			t.Fatalf("应 HTTP 200 + X-CH-Code 404，实际 %d / %q", w.Code, w.Header().Get("X-CH-Code"))
+		}
+		if got := w.Header().Get("Cache-Control"); got != "no-store" {
+			t.Fatalf("错误分支应带 Cache-Control: no-store，实际 %q", got)
+		}
+	})
+
+	t.Run("限流 429", func(t *testing.T) {
+		repo := &fakeRepo{users: map[string]*User{"tok": testUser(t, "tok")}}
+		h := newTestHandler(repo, 1, 0, func() time.Time { return fixed })
+		if w := serveShow(t, h, "tok", ""); w.Code != http.StatusOK {
+			t.Fatalf("配额内应 200，实际 %d", w.Code)
+		}
+		w := serveShow(t, h, "tok", "")
+		if w.Code != http.StatusTooManyRequests {
+			t.Fatalf("超限应 429，实际 %d", w.Code)
+		}
+		if got := w.Header().Get("Cache-Control"); got != "no-store" {
+			t.Fatalf("429 响应应带 Cache-Control: no-store，实际 %q", got)
+		}
+	})
+}

@@ -15,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	lcrypto "controlhub-server/internal/crypto"
+	"controlhub-server/internal/handler/admin"
 	"controlhub-server/internal/httpx"
 )
 
@@ -27,14 +28,41 @@ var captchaGateKeys = []string{
 	"cap_endpoint",
 }
 
-// captchaGate 按 provider 校验 payload。未启用直接放行。
-func (h *Handler) captchaGate(c *gin.Context, payload string) bool {
+// captchaGate 按 provider 校验 payload。该入口开关未开、或 provider 未配置时直接放行。
+//
+// scope 取 register / send_code / user_email_login / user_token_login /
+// forgot_password（用户端没有 admin_login 入口）。开关值口径：
+//   - 键为 '0' 或空 → 不校验（本次新增的登录口默认就是关的）
+//   - 键为 '1' 且 provider 未配置 → 放行（配了开关但没配服务商）
+//   - 键为 '1' 且有 provider → 校验
+//
+// 前置条件：管理员先在后台把 captcha_provider 配齐；开关只是「这个入口要不要拦」。
+func (h *Handler) captchaGate(c *gin.Context, payload, scope string) bool {
 	ctx := c.Request.Context()
-	values, err := h.store.SiteConfigMany(ctx, captchaGateKeys)
+	scopeKey, ok := admin.CaptchaScopeKey(scope)
+	if !ok {
+		// 未登记的入口：不拦（保持旧行为，避免拼错 scope 把人挡在门外）。
+		return true
+	}
+	// 老站升级兼容（与管理端同款）：用户端不会访问 /admin-api/*，
+	// 只靠管理端补写的话，升级后第一个请求是「注册 / 发码」的站点会按空开关放行（变弱），
+	// 而管理端那边已经按补写的 '1' 在拦。在首次读取前补一次（幂等，失败只记日志）。
+	// db 未接线（单测的窄 fake）时 EnsureCaptchaScopeDefaults(nil) 是 no-op。
+	if err := admin.EnsureCaptchaScopeDefaults(ctx, h.db); err != nil {
+		h.logger.Printf("人机验证入口开关补写失败: %v", err)
+	}
+	keys := append(append([]string{}, captchaGateKeys...), scopeKey)
+	values, err := h.store.SiteConfigMany(ctx, keys)
 	if err != nil {
 		return true
 	}
+	if values[scopeKey] != "1" {
+		return true
+	}
 	provider := strings.TrimSpace(values["captcha_provider"])
+	if provider == "" {
+		return true
+	}
 
 	ok, reason := h.verifyCaptchaPayload(provider, payload, values)
 	if ok {
