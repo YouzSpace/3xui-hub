@@ -383,6 +383,13 @@ func ensureSchema(db *sql.DB) error {
 		{"xray_outbounds", "udp_support", "tinyint DEFAULT NULL COMMENT 'socks 出站 UDP 能力：NULL=未探测/失效，1=支持，0=不支持'"},
 		{"xray_outbounds", "udp_probe_target", "varchar(320) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '探测时的目标指纹 addr:port|user'"},
 		{"xray_outbounds", "udp_probe_at", "timestamp NULL DEFAULT NULL COMMENT '最近一次 UDP 探测时间'"},
+		// 套餐「允许用户自助重置流量」开关：关闭时用户端不显示重置按钮，后端也拒绝下单。
+		// 老套餐补 0（关闭）——旧行为是「价格 0 = 免费重置」，那个口子已按产品决定关闭，
+		// 站长显式打开并填价后用户才能自助重置。
+		{"plans", "reset_enabled", "tinyint(1) NOT NULL DEFAULT '0' COMMENT '允许用户自助重置流量（关闭则用户端不显示按钮）'"},
+		// 流量归档行冗余用户名：归档表刻意不带外键（节点删了行要留），用户被删后就只剩
+		// user_id 无法对账，所以删节点时把用户名一起抄一份。
+		{"user_traffic_daily_archive", "user_name", "varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '归档时的用户名（用户行可能随后删除）'"},
 	}
 	for _, c := range columns {
 		if err := ensureColumn(db, c.table, c.column, c.definition); err != nil {
