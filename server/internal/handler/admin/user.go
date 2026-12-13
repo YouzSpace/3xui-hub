@@ -307,6 +307,14 @@ func (d *UserDomain) userStore(c *gin.Context) {
 		d.failServer(c, "创建用户", err)
 		return
 	}
+	// 建号后**先按地区分配 1 台节点**，再下发。
+	// 默认组是「每人 1 台（组内跟随）」：没有 user_nodes 绑定 → 整组可见 →
+	// 下发会把这个新用户推到组内每一台机器（线上「新建用户整组全下发」的根因）。
+	// 有套餐才分配（无套餐 = 停用状态，不占容量）；分配失败只记日志，不影响建号，
+	// 与支付链路一致（付了钱不能因分配失败回滚）。
+	if created.PlanID != nil {
+		d.assignUserNodes(ctxOf(c), created.ID)
+	}
 	// 建号后异步 provision（PHP 的 dispatchProvisionClient 失败只记日志）。
 	if err := d.ops.ProvisionUser(ctxOf(c), created); err != nil {
 		d.logger.Printf("admin 创建用户后 provision 失败（不影响建号）: %v", err)
@@ -428,6 +436,17 @@ func (d *UserDomain) userUpdate(c *gin.Context) {
 			d.failServer(c, "切换套餐", err)
 			return
 		}
+		// 换套餐：先清掉「新套餐不允许地区」的旧绑定，再按新套餐补分配（每人 1 台）。
+		// 不做这步 = 新套餐下用户要么仍绑在旧地区、要么一条绑定都没有 →
+		// 默认组「整组可见」→ 下发到组内每台机器。
+		if d.pruneNodes != nil {
+			if n, perr := d.pruneNodes(ctxOf(c), u.ID); perr != nil {
+				d.logger.Printf("admin 换套餐清理旧绑定失败 user=%d: %v", u.ID, perr)
+			} else if n > 0 {
+				d.logger.Printf("admin 换套餐解除 %d 条旧地区绑定 user=%d", n, u.ID)
+			}
+		}
+		d.assignUserNodes(ctxOf(c), u.ID)
 		after, err := d.users.UserByID(ctxOf(c), u.ID)
 		if err == nil && after != nil {
 			full = after
@@ -861,6 +880,19 @@ func (d *UserDomain) restoreAlerts(ctx context.Context, userID uint64) {
 }
 
 // ---- 小工具 ----
+
+// assignUserNodes 给用户按地区分配默认组绑定（每人 1 台）。
+//
+// 失败只记日志、不阻断建号/改套餐：与支付链路同口径（钱已收，分配失败可事后在
+// 「改绑」里补）。未注入 assignNodes（老接线/测试）则跳过。
+func (d *UserDomain) assignUserNodes(ctx context.Context, userID uint64) {
+	if d.assignNodes == nil || userID == 0 {
+		return
+	}
+	if err := d.assignNodes(ctx, userID); err != nil {
+		d.logger.Printf("admin 地区节点分配失败 user=%d（可在改绑里补）: %v", userID, err)
+	}
+}
 
 func derefInt64(p *int64) int64 {
 	if p == nil {

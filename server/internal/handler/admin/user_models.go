@@ -247,6 +247,14 @@ type UserDeps struct {
 	// Delivery 把「换套餐后的节点下发」交给后台异步任务（可空：为空则退回同步下发）。
 	// 接口在这里声明、由 cmd/server 注入，admin 包不 import internal/task。
 	Delivery UserDelivery
+	// AssignNodes 建号 / 换套餐后按地区给用户绑 1 台节点（默认组每人 1 台）。
+	// 与支付链路的自动分配是同一个 scheduler 实现，由 cmd/server 注入（可空：跳过分配）。
+	//
+	// 为什么管理端也必须调它：默认组的「组内跟随」判据是 user_nodes；
+	// 新用户没有任何绑定 → 整组可见 → 会被下发到组内全部节点。
+	AssignNodes func(ctx context.Context, userID uint64) error
+	// PruneNodes 换套餐后清理「新套餐不允许地区」的旧绑定（可空：跳过）。
+	PruneNodes func(ctx context.Context, userID uint64) (int64, error)
 	// Notifier 是用户端下行通知（可空）。
 	Notifier UserNotifier
 	// Alerts 解锁邮件提醒防重标记（可空：为空则续费/重置后不再提醒）。

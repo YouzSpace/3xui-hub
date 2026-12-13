@@ -319,9 +319,16 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 		},
 		Ops:      userOps,
 		Delivery: userDelivery,
-		Notifier: api.NewUserNotifier(userHub, logger),
-		Alerts:   alertRestorer{notifier: sceneNotifier},
-		Logger:   logger,
+		// 建号 / 换套餐后按地区给用户绑 1 台（默认组「每人 1 台」）。
+		// 与支付链路的自动分配复用同一个调度器（sched），口径一致。
+		AssignNodes: func(ctx context.Context, userID uint64) error {
+			_, err := sched.Assign(ctx, userID)
+			return err
+		},
+		PruneNodes: sched.PrunePlanRegions,
+		Notifier:   api.NewUserNotifier(userHub, logger),
+		Alerts:     alertRestorer{notifier: sceneNotifier},
+		Logger:     logger,
 	})
 	userDomain.Register(adminGroup)
 
