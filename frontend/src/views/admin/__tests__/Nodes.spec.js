@@ -664,8 +664,8 @@ describe('Nodes.vue — 卡片视图', () => {
       lag_seconds: 120, region_id: 7,
       agent: { cpu: 30, mem: 72, conns: 8 },
     },
-    // 3x-ui 面板节点：没有 agent 指标，也没有任何版本字段
-    { ...nodeBase, id: 72, name: '面板卡二', driver_type: '3x-ui', host: 'p.example.com', status: 'offline' },
+    // 离线节点：没有任何 agent 指标与版本字段
+    { ...nodeBase, id: 72, name: '离线卡二', driver_type: 'xray', host: 'p.example.com', status: 'offline' },
     // 高占用节点：CPU ≥85 走危险色
     { ...nodeBase, id: 73, name: '满载卡三', driver_type: 'xray', host: '10.0.0.3', status: 'online', agent: { cpu: 91, mem: 50, conns: 0 } },
   ]
@@ -715,20 +715,21 @@ describe('Nodes.vue — 卡片视图', () => {
     expect(c.querySelector('.an-dot').classList.contains('is-online')).toBe(true)
     expect(c.querySelector('.an-card-title').textContent).toBe('港卡一')
     expect(c.querySelector('.an-card-region').textContent).toBe('香港')
-    // xray 标签只在 xray 节点出现
+    // 裸内核节点都带 xray 标签
     expect(c.querySelector('.ch-badge').textContent).toContain('xray')
-    expect(cardOf('面板卡二').querySelector('.ch-badge')).toBeNull()
 
     const meta = c.querySelector('.an-card-meta').textContent
     expect(meta).toContain('10.0.0.1 / 2602::1')
     expect(meta).toContain('25.1.1')
     expect(meta).toContain('agent 1.0.9')
-    // 版本落后 → 标黄；面板节点不渲染 agent 角标
+    // 版本落后 → 标黄；没上报 agent 版本的节点显示「未上报」且不标黄
     expect(c.querySelector('.an-agent-ver').classList.contains('is-outdated')).toBe(true)
-    expect(cardOf('面板卡二').querySelector('.an-agent-ver')).toBeNull()
+    const offlineAgent = cardOf('离线卡二').querySelector('.an-agent-ver')
+    expect(offlineAgent.textContent).toContain('未上报')
+    expect(offlineAgent.classList.contains('is-outdated')).toBe(false)
 
     // 离线节点状态点变灰
-    expect(cardOf('面板卡二').querySelector('.an-dot').classList.contains('is-offline')).toBe(true)
+    expect(cardOf('离线卡二').querySelector('.an-dot').classList.contains('is-offline')).toBe(true)
   })
 
   it('指标：CPU / 内存两列 + 阈值配色；没上报显示「—」且进度条为空', async () => {
@@ -749,11 +750,11 @@ describe('Nodes.vue — 卡片视图', () => {
     expect(hot.classList.contains('is-danger')).toBe(true)
 
     // 没指标：两个「—」，进度条为空
-    const none = [...cardOf('面板卡二').querySelectorAll('.an-metric')]
+    const none = [...cardOf('离线卡二').querySelectorAll('.an-metric')]
     expect(none.map((m) => m.querySelector('.an-metric-value').textContent)).toEqual(['—', '—'])
     expect(none.every((m) => m.querySelector('.an-bar-fill').classList.contains('is-empty'))).toBe(true)
     // 没有 agent 时连接数也是「—」，不写成 0
-    expect(cardOf('面板卡二').querySelector('.an-card-sub').textContent).toContain('连接 —')
+    expect(cardOf('离线卡二').querySelector('.an-card-sub').textContent).toContain('连接 —')
   })
 
   it('流量行：本月流量 + 连接数；滞后超过 60s 才提示', async () => {
@@ -802,14 +803,14 @@ describe('Nodes.vue — 卡片视图', () => {
     expect(cards().length).toBe(3)
 
     const input = document.body.querySelector('input[data-test="server-search"], [data-test="server-search"] input')
-    input.value = '面板'
+    input.value = '离线'
     input.dispatchEvent(new Event('input'))
     await flushPromises()
     await new Promise((r) => setTimeout(r, 350))
     await flushPromises()
 
     expect(cards().length).toBe(1)
-    expect(cards()[0].textContent).toContain('面板卡二')
+    expect(cards()[0].textContent).toContain('离线卡二')
   })
 
   it('加载失败时给出重试入口', async () => {
