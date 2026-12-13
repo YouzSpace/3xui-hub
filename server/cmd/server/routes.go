@@ -327,8 +327,6 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 		Store:   nodeStore,
 		Regions: regionStore,
 		Ops:     admin.NewRealNodeOps(admin.NodeConfig{AppKey: cfg.AppKey, PanelURL: os.Getenv("APP_URL")}, nodeStore, logger),
-		// 节点任务（初始化 / 入站同步 / 删除清理）必须派发，否则永远 pending。
-		Tasks: newNodeTaskDispatcher(asyncSvc, queue),
 		Config: admin.NodeConfig{
 			AppKey:     cfg.AppKey,
 			PanelURL:   os.Getenv("APP_URL"),

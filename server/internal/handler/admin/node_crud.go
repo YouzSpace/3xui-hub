@@ -179,33 +179,12 @@ func (d *NodeDomain) nodeStore(c *gin.Context) {
 		return
 	}
 
-	if node.IsXray() {
-		// xray 节点：无 3x-ui 接入初始化流程；置 enabled 后等 agent 注册上线。
-		enabled := shouldEnable
-		if _, err := d.store.UpdateNode(ctxOf(c), node.ID, NodeUpdateInput{Enabled: &enabled}); err != nil {
-			d.failServer(c, "启用节点", err)
-			return
-		}
-		node, err = d.store.NodeByID(ctxOf(c), node.ID)
-		if err != nil {
-			d.failServer(c, "回读节点", err)
-			return
-		}
-		presented, ok := d.present(c, env, node, true)
-		if !ok {
-			return
-		}
-		d.success(c, presented, "创建成功")
+	// 裸内核节点：置 enabled 后等 agent 注册上线（没有面板侧的接入初始化流程）。
+	enabled := shouldEnable
+	if _, err := d.store.UpdateNode(ctxOf(c), node.ID, NodeUpdateInput{Enabled: &enabled}); err != nil {
+		d.failServer(c, "启用节点", err)
 		return
 	}
-
-	// 3x-ui 节点：初始化异步化——按用户逐条派发，全部成功才由 maybeFinalize 启用节点。
-	task, err := d.submitNodeInit(c, node, shouldEnable)
-	if err != nil {
-		d.failServer(c, "派发节点初始化任务", err)
-		return
-	}
-
 	node, err = d.store.NodeByID(ctxOf(c), node.ID)
 	if err != nil {
 		d.failServer(c, "回读节点", err)
@@ -215,13 +194,7 @@ func (d *NodeDomain) nodeStore(c *gin.Context) {
 	if !ok {
 		return
 	}
-	message := "创建成功，接入初始化进行中（日志页可跟踪进度）"
-	if obj, isObj := presented.(*jsObj); isObj {
-		obj.put("init_task_id", task.ID)
-		obj.put("init_status", task.Status)
-		obj.put("message", message)
-	}
-	d.success(c, presented, message)
+	d.success(c, presented, "创建成功")
 }
 
 // nodeUpdate 对齐 update()。
@@ -281,26 +254,6 @@ func (d *NodeDomain) nodeUpdate(c *gin.Context) {
 	if v, present := input["host_v6"]; present && driverType == "xray" {
 		in.HostV6Set = true
 		in.HostV6 = ptrStringOrNil(v)
-	}
-
-	// 初始化进行中：改连接信息/入站直接拒绝；只改 enabled 时转交任务（不落 nodes）。
-	activeTask, err := d.store.ActiveNodeInitTask(ctxOf(c), node.ID)
-	if err != nil {
-		d.failServer(c, "查询节点初始化任务", err)
-		return
-	}
-	if activeTask != nil {
-		if d.changesInitConfiguration(node, input) {
-			d.fail(c, "节点初始化进行中，暂不能修改连接信息", 400)
-			return
-		}
-		if in.Enabled != nil {
-			if err := d.store.UpdateTaskDesiredEnabled(ctxOf(c), activeTask.ID, node.ID, *in.Enabled); err != nil {
-				d.failServer(c, "更新初始化任务目标状态", err)
-				return
-			}
-			in.Enabled = nil
-		}
 	}
 
 	updated, err := d.store.UpdateNode(ctxOf(c), node.ID, in)
@@ -377,33 +330,6 @@ func (d *NodeDomain) nodeDestroy(c *gin.Context) {
 		return
 	}
 
-	snapshot := jo(
-		"id", node.ID,
-		"name", node.Name,
-		"host", node.Host,
-		"port", node.Port,
-		"scheme", node.Scheme,
-		"web_base_path", node.WebBasePath,
-		"username", node.Username,
-		"password", nullableStr(node.PasswordEnc),
-		"api_key", nullableStr(node.APIKeyEnc),
-		"verify_ssl", node.VerifySSL,
-		"driver_type", node.DriverType,
-	)
-	meta := jo("action", "cleanup_clients", "node_name", node.Name, "node_snapshot", snapshot)
-	task, err := d.store.CreateTask(ctxOf(c), TaskCreateInput{
-		Type:        "node_action",
-		SubjectType: "node",
-		SubjectID:   node.ID,
-		Meta:        phpEncode(meta),
-		MaxAttempts: 3,
-		ItemKeys:    []string{"node:" + strconv.FormatUint(node.ID, 10)},
-	})
-	if err != nil {
-		d.failServer(c, "派发节点清理任务", err)
-		return
-	}
-
 	// 审计的操作人取当前登录账号（强制删除那条 operation_logs 由 store 与删除同事务写入）。
 	actor := ""
 	if admin := httpx.AdminFromContext(c); admin != nil {
@@ -420,15 +346,11 @@ func (d *NodeDomain) nodeDestroy(c *gin.Context) {
 		return
 	}
 
-	// 节点行已删，远端清理靠 meta 里的连接快照 —— 必须派发，否则任务永远 pending、
-	// 节点上的 ch_user_* 会一直留在面板里。
-	d.dispatchNodeTask(ctxOf(c), task.ID)
-
-	message := "已删除，正在后台清理远端客户端（日志页可看进度）"
+	message := "已删除"
 	if force && bound > 0 {
-		message = fmt.Sprintf("已强制删除，同时解绑 %d 个用户，正在后台清理远端客户端（日志页可看进度）", bound)
+		message = fmt.Sprintf("已强制删除，同时解绑 %d 个用户", bound)
 	}
-	d.success(c, jo("cleanup_task_id", task.ID, "message", message), message)
+	d.success(c, jo("message", message), message)
 }
 
 // nodeBoundUsersMessage 是删除护栏对外的统一文案（预检查与事务内复核共用）。

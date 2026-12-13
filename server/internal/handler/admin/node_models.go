@@ -136,27 +136,6 @@ func (e *NodeBoundUsersError) Error() string {
 	return fmt.Sprintf("节点 %d 还有 %d 个用户绑定", e.NodeID, e.Count)
 }
 
-// NodeTaskRecord 是 async_tasks 一行（节点域只看这些列）。
-type NodeTaskRecord struct {
-	ID       uint64
-	Type     string
-	Status   string
-	Total    int64
-	Failed   int64
-	Meta     []byte
-	MaxTries int64
-}
-
-// TaskCreateInput 是建任务（含 items）的字段。
-type TaskCreateInput struct {
-	Type        string
-	SubjectType string
-	SubjectID   uint64
-	Meta        []byte
-	MaxAttempts int64
-	ItemKeys    []string
-}
-
 // CommandRecord 是 node_api_commands 一行。
 type CommandRecord struct {
 	ID     uint64
@@ -505,15 +484,6 @@ type NodeStore interface {
 
 	// 用户口径
 	EligibleProtocolCounts(ctx context.Context, nodeID int64) (map[string]int64, error)
-	AllUserIDs(ctx context.Context) ([]uint64, error)
-	UserIDsWithPlanByProtocols(ctx context.Context, protocols []string) ([]uint64, error)
-
-	// 异步任务
-	ActiveNodeInitTask(ctx context.Context, nodeID uint64) (*NodeTaskRecord, error)
-	CreateTask(ctx context.Context, in TaskCreateInput) (*NodeTaskRecord, error)
-	UpdateTaskDesiredEnabled(ctx context.Context, taskID, nodeID uint64, enabled bool) error
-	CompleteEmptyTask(ctx context.Context, taskID uint64) (*NodeTaskRecord, error)
-	FinalizeInitTask(ctx context.Context, nodeID, taskID uint64) error
 
 	// 节点指令
 	CreateCommand(ctx context.Context, nodeID uint64, action string, payload any) (*CommandRecord, error)

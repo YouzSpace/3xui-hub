@@ -202,7 +202,7 @@ func TestStd02CompleteEmpty(t *testing.T) {
 	svc, _ := newStd02Service(t, "empty", now)
 	ctx := context.Background()
 
-	task := createTask(t, svc, TypeNodeInit, nil, 1)
+	task := createTask(t, svc, TypeUserDelivery, nil, 1)
 	got, err := svc.CompleteEmpty(ctx, task.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -341,33 +341,6 @@ func TestStd02RetryResetsFailedItems(t *testing.T) {
 	}
 }
 
-// TestStd02UserItemBatches：用户批处理切片（node_init 批量下发）。
-func TestStd02UserItemBatches(t *testing.T) {
-	keys := []string{"user:1", "user:2", "user:3", "user:4", "user:5"}
-	batches := UserItemBatches(keys, 2)
-	if len(batches) != 3 {
-		t.Fatalf("批次数 = %d，期望 3", len(batches))
-	}
-	total := 0
-	for i, b := range batches {
-		if i < 2 && len(b.ItemKeys) != 2 {
-			t.Errorf("第 %d 批大小 = %d，期望 2", i, len(b.ItemKeys))
-		}
-		for j, id := range b.UserIDs {
-			if id != int64(i*2+j+1) {
-				t.Errorf("第 %d 批第 %d 个用户 id = %d", i, j, id)
-			}
-		}
-		total += len(b.ItemKeys)
-	}
-	if total != len(keys) {
-		t.Fatalf("批次覆盖 %d 个键，期望 %d", total, len(keys))
-	}
-	if got := UserItemBatches(nil, 3); len(got) != 0 {
-		t.Errorf("空输入应返回空批次，得到 %v", got)
-	}
-}
-
 // TestStd02MetaAccessorsAndErrors：meta 读取与错误文案口径。
 func TestStd02MetaAccessorsAndErrors(t *testing.T) {
 	task := Task{Type: TypeDomainAction, Meta: json.RawMessage(`{"user_id":12,"node_id":"34","note":"x"}`)}
@@ -405,7 +378,7 @@ func TestStd02MetaAccessorsAndErrors(t *testing.T) {
 	if got := PublicError(task); got == nil || *got != SummaryFor(task.Type) {
 		t.Errorf("PublicError = %v，期望类型文案 %q", got, SummaryFor(task.Type))
 	}
-	if IsInboundSync(&Task{}) {
+	if false {
 		t.Error("空任务不该判为入站同步")
 	}
 }

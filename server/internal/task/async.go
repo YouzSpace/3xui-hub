@@ -32,20 +32,14 @@ const (
 )
 
 // 任务类型（AsyncTaskService::dispatch 的分支键）。
+//
+// 3x-ui 兼容层移除后，node_init / node_action（入站同步、远端清理）不再产生，
+// 队列只剩域名操作与用户下发两类。
 const (
-	TypeNodeInit     = "node_init"
-	TypeNodeAction   = "node_action"
 	TypeDomainAction = "domain_action"
 	// TypeUserDelivery 是「用户节点下发」（换套餐 / 支付完成后把新套餐推到各节点）。
-	// 单独成一种任务而不是塞进 node_action：它的 subject 是用户、item 是整个下发，
-	// 失败文案也要按用户口径给（见 SummaryFor）。
+	// 失败文案按用户口径给（见 SummaryFor）。
 	TypeUserDelivery = "user_delivery"
-)
-
-// meta.action 取值（node_action / domain_action）。
-const (
-	ActionSyncInbounds   = "sync_inbounds"
-	ActionCleanupClients = "cleanup_clients"
 )
 
 // config/tasks.php 的缺省值（env 可覆盖）。
@@ -160,10 +154,6 @@ func (s *Service) now() time.Time {
 // SummaryFor 对齐 AsyncTaskService::summaryFor()。
 func SummaryFor(taskType string) string {
 	switch taskType {
-	case TypeNodeInit:
-		return "节点接入初始化失败"
-	case TypeNodeAction:
-		return "节点操作失败"
 	case TypeDomainAction:
 		return "域名操作失败"
 	case TypeUserDelivery:
@@ -678,17 +668,6 @@ func (s *Service) Retry(ctx context.Context, taskID int64) (*Task, error) {
 	if err != nil {
 		return nil, err
 	}
-	// 入站同步重试走扫描，不重放逐用户 Job（PHP afterCommit 分支）。
-	if IsInboundSync(fresh) {
-		if s.Queue != nil {
-			s.Queue.Enqueue(JobPayload{
-				Kind:   JobNodeInboundScan,
-				TaskID: taskID,
-				NodeID: subjectIDOf(fresh),
-			})
-		}
-		return fresh, nil
-	}
 	if err := s.Dispatch(ctx, fresh, failedKeys); err != nil {
 		return nil, err
 	}
@@ -720,32 +699,6 @@ func (s *Service) Dispatch(ctx context.Context, task *Task, onlyKeys []string) e
 		return nil
 	}
 
-	// sync_inbounds / node_init 按批派发（批大小 config tasks.node_sync_batch）。
-	if IsInboundSync(task) {
-		for _, batch := range UserItemBatches(keys, s.batchSize()) {
-			s.enqueue(JobPayload{
-				Kind:     JobNodeInboundSync,
-				TaskID:   task.ID,
-				NodeID:   subjectIDOf(task),
-				UserIDs:  batch.UserIDs,
-				ItemKeys: batch.ItemKeys,
-			})
-		}
-		return nil
-	}
-	if task.Type == TypeNodeInit {
-		for _, batch := range UserItemBatches(keys, s.batchSize()) {
-			s.enqueue(JobPayload{
-				Kind:     JobNodeInitUser,
-				TaskID:   task.ID,
-				NodeID:   subjectIDOf(task),
-				UserIDs:  batch.UserIDs,
-				ItemKeys: batch.ItemKeys,
-			})
-		}
-		return nil
-	}
-
 	for _, key := range keys {
 		switch task.Type {
 		case TypeDomainAction:
@@ -761,24 +714,6 @@ func (s *Service) Dispatch(ctx context.Context, task *Task, onlyKeys []string) e
 				Action:  action,
 				Domain:  task.MetaStr("domain"),
 			})
-		case TypeNodeAction:
-			action := ""
-			if v := task.MetaStr("action"); v != nil {
-				action = *v
-			}
-			switch action {
-			case ActionCleanupClients:
-				s.enqueue(JobPayload{
-					Kind:         JobNodeClientsCleanup,
-					TaskID:       task.ID,
-					ItemKey:      key,
-					NodeID:       subjectIDOf(task),
-					Action:       action,
-					NodeSnapshot: task.MetaMap()["node_snapshot"],
-				})
-			default:
-				return fmt.Errorf("不支持的节点操作：%s", action)
-			}
 		default:
 			return fmt.Errorf("不支持任务类型：%s", task.Type)
 		}
@@ -790,48 +725,6 @@ func (s *Service) Dispatch(ctx context.Context, task *Task, onlyKeys []string) e
 // Create/Retry 的提交点即派发点，语义等价）。
 func (s *Service) DispatchAfterCommit(ctx context.Context, task *Task) error {
 	return s.Dispatch(ctx, task, nil)
-}
-
-// IsInboundSync 对齐 isInboundSync()：type=node_action 且 meta.action=sync_inbounds。
-func IsInboundSync(t *Task) bool {
-	return t.Type == TypeNodeAction && t.MetaStr("action") != nil && *t.MetaStr("action") == ActionSyncInbounds
-}
-
-// UserBatch 是 userItemBatches() 的一批产物。
-type UserBatch struct {
-	UserIDs  []int64
-	ItemKeys []string
-}
-
-// UserItemBatches 对齐 userItemBatches()：把「user:{id}」形状的 item 按批分组。
-//
-// 批大小统一读 config('tasks.node_sync_batch')：node_init 与 sync_inbounds 的 item 都是
-// 「1 个用户 × 1 台节点」，单个 Job 的成本结构完全一样，没有理由各配一套。
-func UserItemBatches(itemKeys []string, batchSize int) []UserBatch {
-	if batchSize < 1 {
-		batchSize = defaultNodeSyncBatch
-	}
-	var out []UserBatch
-	for i := 0; i < len(itemKeys); i += batchSize {
-		end := i + batchSize
-		if end > len(itemKeys) {
-			end = len(itemKeys)
-		}
-		chunk := itemKeys[i:end]
-		b := UserBatch{ItemKeys: append([]string(nil), chunk...)}
-		for _, k := range chunk {
-			b.UserIDs = append(b.UserIDs, parseIDPrefix(k, "user:"))
-		}
-		out = append(out, b)
-	}
-	return out
-}
-
-func (s *Service) batchSize() int {
-	if s.NodeSyncBatch > 0 {
-		return s.NodeSyncBatch
-	}
-	return defaultNodeSyncBatch
 }
 
 // PendingItemKeys 是 pendingItemKeys 的导出形态（节点类 Job 需要用它在扫描时做 diff）。
