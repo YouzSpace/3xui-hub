@@ -351,7 +351,7 @@ install_go() {
     go_pkg="$(mktemp "/tmp/${GO_TAR}.XXXXXX")"
     for url in "${GO_URLS[@]}"; do
         info "下载 $url"
-        if curl -fL --connect-timeout 15 --max-time 300 -o "$go_pkg" "$url" 2>&1 | tee -a "$LOG_FILE"; then
+        if curl --proto '=https,http' --proto-redir '=https' -fL --connect-timeout 15 --max-time 300 -o "$go_pkg" "$url" 2>&1 | tee -a "$LOG_FILE"; then
             # PIPESTATUS 兜底：管道里 tee 恒 0，直接 if 会吞掉 curl 的下载失败 → fallback 失效
             if [ "${PIPESTATUS[0]}" -eq 0 ]; then
                 downloaded="$go_pkg"
@@ -429,7 +429,7 @@ ensure_node() {
     local got=""
     for u in "${URLS[@]}"; do
         info "下载 $u"
-        if curl -fL --connect-timeout 15 --max-time 300 -o "$TMPN" "$u" 2>&1 | tee -a "$LOG_FILE"; then
+        if curl --proto '=https,http' --proto-redir '=https' -fL --connect-timeout 15 --max-time 300 -o "$TMPN" "$u" 2>&1 | tee -a "$LOG_FILE"; then
             if [ "${PIPESTATUS[0]}" -eq 0 ]; then got="ok"; break; fi
         fi
         warn "下载失败，尝试下一个..."
@@ -468,8 +468,15 @@ build_go() {
     if [ ! -f "$SRC/server/internal/web/dist/index.html" ]; then
         ensure_node
         info "构建前端（产物将被打进二进制）..."
-        ( cd "$SRC/frontend" && npm ci --no-audit --no-fund >>"$LOG_FILE" 2>&1 ) \
-            || ( cd "$SRC/frontend" && npm install --no-audit --no-fund >>"$LOG_FILE" 2>&1 ) \
+        # 供应链收紧：NPM_IGNORE_SCRIPTS=1 时不跑依赖包的 pre/postinstall 生命周期脚本
+        local npm_ci=(npm ci --no-audit --no-fund)
+        local npm_install=(npm install --no-audit --no-fund)
+        if [ "${NPM_IGNORE_SCRIPTS:-0}" = "1" ]; then
+            npm_ci+=(--ignore-scripts)
+            npm_install+=(--ignore-scripts)
+        fi
+        ( cd "$SRC/frontend" && "${npm_ci[@]}" >>"$LOG_FILE" 2>&1 ) \
+            || ( cd "$SRC/frontend" && "${npm_install[@]}" >>"$LOG_FILE" 2>&1 ) \
             || error_exit "前端依赖安装失败"
         ( cd "$SRC/frontend" && npm run build >>"$LOG_FILE" 2>&1 ) \
             || error_exit "前端构建失败"
@@ -732,7 +739,7 @@ install_redis() {
 # 为什么不用 git tag / package.json：服务器上没有源码了，版本只能从 Release API 拿。
 latest_release_version() {
     local api="https://api.github.com/repos/YouzSpace/3xui-hub/releases/latest" json tag
-    json=$(curl -fsSL --connect-timeout 10 --max-time 30 \
+    json=$(curl --proto '=https,http' --proto-redir '=https' -fsSL --connect-timeout 10 --max-time 30 \
         -H 'Accept: application/vnd.github+json' "$api" 2>/dev/null) || return 1
     tag=$(printf '%s' "$json" \
         | grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"v?[0-9]+\.[0-9]+\.[0-9]+"' \
@@ -780,7 +787,7 @@ download_bundle() {
     local url downloaded=""
     for url in "${urls[@]}"; do
         info "下载 $url"
-        if curl -fL --connect-timeout 15 --max-time 300 -o "$tmp_pkg" "$url" 2>&1 | tee -a "$LOG_FILE"; then
+        if curl --proto '=https,http' --proto-redir '=https' -fL --connect-timeout 15 --max-time 300 -o "$tmp_pkg" "$url" 2>&1 | tee -a "$LOG_FILE"; then
             # PIPESTATUS 兜底：管道里 tee 恒 0，直接 if 会吞掉 curl 的失败 → fallback 失效
             if [ "${PIPESTATUS[0]}" -eq 0 ]; then
                 downloaded="ok"
@@ -805,7 +812,7 @@ download_bundle() {
     if [ -n "$sum_url" ]; then
         if [ -f "$sum_url" ]; then
             cp -f "$sum_url" "$sum_file" 2>/dev/null && sum_ok=1
-        elif curl -fsSL --connect-timeout 10 --max-time 60 -o "$sum_file" "$sum_url" 2>/dev/null; then
+        elif curl --proto '=https,http' --proto-redir '=https' -fsSL --connect-timeout 10 --max-time 60 -o "$sum_file" "$sum_url" 2>/dev/null; then
             sum_ok=1
         fi
     fi
@@ -1097,8 +1104,8 @@ setup_nginx() {
     if [ -z "$DOMAIN" ]; then
         # 用 HTTPS 取公网 IP：明文 http 探测在安装期可被同链路篡改，结果会写进
         # nginx server_name / APP_URL。
-        DOMAIN=$(curl -fsS --connect-timeout 5 --max-time 10 https://ifconfig.me 2>/dev/null \
-            || curl -fsS --connect-timeout 5 --max-time 10 https://api.ipify.org 2>/dev/null \
+        DOMAIN=$(curl --proto '=https,http' --proto-redir '=https' -fsS --connect-timeout 5 --max-time 10 https://ifconfig.me 2>/dev/null \
+            || curl --proto '=https,http' --proto-redir '=https' -fsS --connect-timeout 5 --max-time 10 https://api.ipify.org 2>/dev/null \
             || hostname -I 2>/dev/null | awk '{print $1}' || echo "localhost")
     fi
     # 校验 DOMAIN：它会落进 nginx server_name、APP_URL 和证书路径，带空白/; { } 等会把配置写坏。

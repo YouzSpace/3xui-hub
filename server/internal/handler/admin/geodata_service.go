@@ -15,6 +15,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -26,6 +28,19 @@ var geoFileSources = map[string]string{
 
 // geoMinBytes 是单文件大小下限（100KB）。
 const geoMinBytes = 100 * 1024
+
+// geoDefaultMaxBytes 是单文件响应体上限（512 MiB），可被 GEODATA_MAX_BYTES 覆盖。
+const geoDefaultMaxBytes int64 = 536870912
+
+// geoMaxBytes 返回配置的响应体上限；非法或非正值回退默认值。
+func geoMaxBytes() int64 {
+	if raw := strings.TrimSpace(os.Getenv("GEODATA_MAX_BYTES")); raw != "" {
+		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
+			return n
+		}
+	}
+	return geoDefaultMaxBytes
+}
 
 // geodataServiceImpl 实现 GeodataService 接口。
 type geodataServiceImpl struct {
@@ -65,6 +80,9 @@ type geoManifestEntry struct {
 	SHA256    string `json:"sha256"`
 	UpdatedAt string `json:"updated_at"`
 	CheckedAt string `json:"checked_at"`
+	// ExpectedSHA256 是可选的人工 pin：存在时下载内容必须与之相符，
+	// 否则 fail-closed，保留旧文件。为空则维持原有行为。
+	ExpectedSHA256 string `json:"expected_sha256,omitempty"`
 }
 
 func (g *geodataServiceImpl) readManifest() map[string]geoManifestEntry {
@@ -162,9 +180,14 @@ func (g *geodataServiceImpl) updateOne(ctx context.Context, name, url string) Ge
 		return GeodataUpdateResult{Name: name, Status: "failed", Message: fmt.Sprintf("上游返回 HTTP %d", resp.StatusCode)}
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	// 上限 +1 用于探测超限：读满 max+1 即判定超限，不落盘。
+	maxBytes := geoMaxBytes()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
 		return GeodataUpdateResult{Name: name, Status: "failed", Message: "下载失败: " + err.Error()}
+	}
+	if int64(len(body)) > maxBytes {
+		return GeodataUpdateResult{Name: name, Status: "failed", Message: fmt.Sprintf("响应体超过上限（%d 字节 > %d），已放弃", len(body), maxBytes)}
 	}
 
 	if len(body) < geoMinBytes {
@@ -173,6 +196,12 @@ func (g *geodataServiceImpl) updateOne(ctx context.Context, name, url string) Ge
 
 	h := sha256.Sum256(body)
 	sha := hex.EncodeToString(h[:])
+
+	// 可选的人工 pin：manifest 指定了 expected_sha256 时必须相符，
+	// 不符则 fail-closed，不写盘、保留旧文件。
+	if expected := strings.ToLower(strings.TrimSpace(g.readManifest()[name].ExpectedSHA256)); expected != "" && expected != sha {
+		return GeodataUpdateResult{Name: name, Status: "failed", Message: fmt.Sprintf("SHA-256 不匹配（期望 %s，实际 %s），已保留旧文件", expected, sha)}
+	}
 
 	// 已是同一份 → unchanged（保持 mtime）
 	if fi, err := os.Stat(target); err == nil {
@@ -310,11 +339,12 @@ func (g *geodataServiceImpl) NodeStatuses(ctx context.Context) ([]GeodataNodeSta
 	return result, nil
 }
 
-// recordUpdated 更新 manifest。
+// recordUpdated 更新 manifest（保留人工 pin 的 expected_sha256）。
 func (g *geodataServiceImpl) recordUpdated(name string, size int64, sha string) {
 	m := g.readManifest()
 	nowStr := g.now().UTC().Format(time.RFC3339)
-	m[name] = geoManifestEntry{Size: size, SHA256: sha, UpdatedAt: nowStr, CheckedAt: nowStr}
+	expected := m[name].ExpectedSHA256
+	m[name] = geoManifestEntry{Size: size, SHA256: sha, UpdatedAt: nowStr, CheckedAt: nowStr, ExpectedSHA256: expected}
 	g.writeManifest(m)
 }
 

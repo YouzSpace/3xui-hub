@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -52,7 +53,75 @@ const (
 	defaultAssetDownloadTimeout = 60 * time.Second
 )
 
+// 远端下载的 URL 协议与体积约束。
+const (
+	// assetAllowInsecureEnv 置 1 时才允许 http（仅测试/内网兜底，生产必须 https）。
+	assetAllowInsecureEnv = "NODE_ASSET_ALLOW_INSECURE"
+	// assetMaxBytesEnv 在 manifest 未给 size 时限制单次下载体积（字节）。
+	assetMaxBytesEnv = "NODE_ASSET_MAX_BYTES"
+	// defaultAssetMaxBytes 默认 256 MiB。
+	defaultAssetMaxBytes int64 = 268435456
+	// assetMaxRedirects 是跟随重定向的最大跳数。
+	assetMaxRedirects = 10
+)
+
+// assetVersionPattern 限定 manifest/路由里的版本号字符集（防路径穿越）。
+var assetVersionPattern = regexp.MustCompile(`^[0-9A-Za-z._-]+$`)
+
+// safeAssetSegment 判断 s 能否安全地作为单段路径拼接：
+// 拒绝空、"."、".."、含路径分隔符、或规范化后与自身不一致的取值。
+func safeAssetSegment(s string) bool {
+	if s == "" || s == "." || s == ".." {
+		return false
+	}
+	if strings.ContainsAny(s, `/\`) {
+		return false
+	}
+	return s == filepath.Base(s)
+}
+
+// safeAssetVersion 判断版本号只含 [0-9A-Za-z._-]，且不是 "." / ".."。
+func safeAssetVersion(s string) bool {
+	if s == "" || s == "." || s == ".." {
+		return false
+	}
+	return assetVersionPattern.MatchString(s)
+}
+
+// validateAssetURL 只放行 https；http 仅在 NODE_ASSET_ALLOW_INSECURE=1 时放行。
+func validateAssetURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return fmt.Errorf("invalid asset url: %w", err)
+	}
+	if u.Host == "" {
+		return fmt.Errorf("invalid asset url: missing host")
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return nil
+	case "http":
+		if os.Getenv(assetAllowInsecureEnv) == "1" {
+			return nil
+		}
+		return fmt.Errorf("insecure asset url rejected (set %s=1 to allow http)", assetAllowInsecureEnv)
+	default:
+		return fmt.Errorf("unsupported asset url scheme %q", u.Scheme)
+	}
+}
+
+// assetMaxBytes 返回 manifest 未给 size 时的下载上限（env 可覆盖，默认 256 MiB）。
+func assetMaxBytes() int64 {
+	if raw := strings.TrimSpace(os.Getenv(assetMaxBytesEnv)); raw != "" {
+		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
+			return n
+		}
+	}
+	return defaultAssetMaxBytes
+}
+
 // newAssetHTTPClient 按 NODE_ASSET_DOWNLOAD_TIMEOUT（秒）构造下载客户端。
+// 每一跳重定向都复用 validateAssetURL（防 https → http 降级），最多 10 跳。
 func newAssetHTTPClient() *http.Client {
 	timeout := defaultAssetDownloadTimeout
 	if raw := strings.TrimSpace(os.Getenv(assetDownloadTimeoutEnv)); raw != "" {
@@ -60,7 +129,18 @@ func newAssetHTTPClient() *http.Client {
 			timeout = time.Duration(secs) * time.Second
 		}
 	}
-	return &http.Client{Timeout: timeout}
+	return &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= assetMaxRedirects {
+				return fmt.Errorf("stopped after %d redirects", assetMaxRedirects)
+			}
+			if err := validateAssetURL(req.URL.String()); err != nil {
+				return fmt.Errorf("redirect blocked: %w", err)
+			}
+			return nil
+		},
+	}
 }
 
 // NewAssetHandler 构造 AssetHandler；root 为空时用 ../assets（发布仓根目录资产）。
@@ -270,7 +350,13 @@ func (h *AssetHandler) readManifest(c *gin.Context) (map[string]json.RawMessage,
 
 // findAsset 复刻 collect($manifest[$section][$key]['assets'] ?? [])->firstWhere('arch', $arch)。
 // section="agent" 时 key 忽略（agent 段是平铺的 {"assets":[…]}）。
+//
+// manifest 的 file 会参与路径拼接，返回前必须通过 safeAssetSegment；
+// 带 key 的段（versions）里 key 就是 version，同样必须是安全版本号。
 func findAsset(manifest map[string]json.RawMessage, section, key, arch string) *manifestAsset {
+	if key != "" && !safeAssetVersion(key) {
+		return nil
+	}
 	raw, ok := manifest[section]
 	if !ok {
 		return nil
@@ -295,6 +381,9 @@ func findAsset(manifest map[string]json.RawMessage, section, key, arch string) *
 	}
 	for i := range sec.Assets {
 		if sec.Assets[i].Arch == arch {
+			if !safeAssetSegment(sec.Assets[i].File) {
+				return nil
+			}
 			return &sec.Assets[i]
 		}
 	}
@@ -366,6 +455,10 @@ func localAssetMatches(filePath, wantSHA string) bool {
 // 边下边算 sha256，只有与 manifest 一致才写盘：临时文件 + 原子 rename，
 // 中途失败或内容不符都不会留下半截缓存（后续请求照旧走本地 serveVerified）。
 func (h *AssetHandler) fetchRemoteAsset(asset *manifestAsset, target string) error {
+	// CheckRedirect 只校验重定向后的每一跳，首个请求也要单独校验。
+	if err := validateAssetURL(asset.URL); err != nil {
+		return fmt.Errorf("download asset from upstream failed: %w", err)
+	}
 	req, err := http.NewRequest(http.MethodGet, asset.URL, nil)
 	if err != nil {
 		return fmt.Errorf("download asset from upstream failed: %w", err)
@@ -386,6 +479,14 @@ func (h *AssetHandler) fetchRemoteAsset(asset *manifestAsset, target string) err
 		return fmt.Errorf("download asset from upstream failed: HTTP %d", resp.StatusCode)
 	}
 
+	// manifest 给了 size 就以它为硬上限，否则用 env/默认值；size 本身也不能
+	// 超过部署上限（防被篡改的 manifest 声明一个巨大 size 把磁盘写满）。
+	maxBytes := assetMaxBytes()
+	limit := asset.Size
+	if limit <= 0 || limit > maxBytes {
+		limit = maxBytes
+	}
+
 	dir := filepath.Dir(target)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("cache asset failed: %w", err)
@@ -402,12 +503,20 @@ func (h *AssetHandler) fetchRemoteAsset(asset *manifestAsset, target string) err
 	}
 
 	hash := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(tmp, hash), resp.Body); err != nil {
+	written, err := io.Copy(io.MultiWriter(tmp, hash), io.LimitReader(resp.Body, limit+1))
+	if err != nil {
 		return discard(fmt.Errorf("download asset from upstream failed: %w", err))
+	}
+	if written > limit {
+		return discard(fmt.Errorf("download asset from upstream failed: exceeds max size %d bytes", limit))
 	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("cache asset failed: %w", err)
+	}
+	if asset.Size > 0 && written != asset.Size {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("download asset from upstream failed: got %d bytes, manifest size %d", written, asset.Size)
 	}
 	if sum := hex.EncodeToString(hash.Sum(nil)); !strings.EqualFold(sum, asset.SHA256) {
 		_ = os.Remove(tmpPath)

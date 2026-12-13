@@ -1101,7 +1101,7 @@ fetch_backend_binary() {
     # 覆盖正在执行的文件）；mv 换新 inode 允许覆盖。stop 后由 phase2 的 restart 拉起来。
     TMP="${INSTALL_DIR}/server/.controlhub-server.new"
     for u in "$URL" "https://gh-proxy.com/$URL" "https://ghfast.top/$URL"; do
-        if ! curl -fL --connect-timeout 15 --max-time 300 -o "$TMP" "$u" 2>/dev/null; then
+        if ! curl --proto '=https,http' --proto-redir '=https' -fL --connect-timeout 15 --max-time 300 -o "$TMP" "$u" 2>/dev/null; then
             echo -e "${YELLOW}下载失败，尝试下一个镜像...${NC}"
             continue
         fi
@@ -1110,7 +1110,7 @@ fetch_backend_binary() {
         SUM_FILE="$(mktemp /tmp/.controlhub-checksums.XXXXXX)"
         EXPECT=""
         ACTUAL=""
-        if curl -fsSL --connect-timeout 10 --max-time 60 -o "$SUM_FILE" "$SUM_URL" 2>/dev/null; then
+        if curl --proto '=https,http' --proto-redir '=https' -fsSL --connect-timeout 10 --max-time 60 -o "$SUM_FILE" "$SUM_URL" 2>/dev/null; then
             EXPECT=$(grep -E "controlhub-server-linux-${ARCH}[[:space:]]*$" "$SUM_FILE" 2>/dev/null | awk '{print $1}' | head -1)
             ACTUAL=$(sha256sum "$TMP" 2>/dev/null | awk '{print $1}')
         fi
@@ -1254,7 +1254,7 @@ deployed_version() {
 # 复用 install.sh 的 API 口径（tag_name 去 v），但在这里独立实现，免得 3hub 依赖源码树。
 latest_release_version() {
     local api="https://api.github.com/repos/YouzSpace/3xui-hub/releases/latest" json tag
-    json=$(curl -fsSL --connect-timeout 10 --max-time 30 \
+    json=$(curl --proto '=https,http' --proto-redir '=https' -fsSL --connect-timeout 10 --max-time 30 \
         -H 'Accept: application/vnd.github+json' "$api" 2>/dev/null) || return 1
     tag=$(printf '%s' "$json" \
         | grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"v?[0-9]+\.[0-9]+\.[0-9]+"' \
@@ -1304,7 +1304,7 @@ download_deploy_bundle() {
             continue
         fi
         echo -e "${CYAN}下载 ${url}${NC}" >&2
-        if curl -fL --connect-timeout 15 --max-time 300 -o "$tmp" "$url" 2>/dev/null; then
+        if curl --proto '=https,http' --proto-redir '=https' -fL --connect-timeout 15 --max-time 300 -o "$tmp" "$url" 2>/dev/null; then
             ok="1"; break
         fi
         echo -e "${YELLOW}下载失败，尝试下一个源...${NC}" >&2
@@ -1317,10 +1317,11 @@ download_deploy_bundle() {
         sum_url="https://github.com/YouzSpace/3xui-hub/releases/download/v${ver}/checksums.txt"
     fi
 
-    # 自带校验文件时必须取到且一致；本地包无校验文件才跳过（离线验证场景）。
+    # 校验默认 fail-closed：给了校验文件就必须取到且一致；取不到时（含自定义包
+    # 未给校验文件、离线本地包无校验文件）只有显式 CONTROLHUB_ALLOW_UNVERIFIED=1 才放行。
     sum_file="$(mktemp /tmp/.controlhub-checksums.XXXXXX)"
     # 本地文件（离线验证 / 自建镜像）：curl 不认裸路径，用 cp
-    if [ -n "$sum_url" ] && { if [ -f "$sum_url" ]; then cp -f "$sum_url" "$sum_file" 2>/dev/null; else curl -fsSL --connect-timeout 10 --max-time 60 -o "$sum_file" "$sum_url" 2>/dev/null; fi; }; then
+    if [ -n "$sum_url" ] && { if [ -f "$sum_url" ]; then cp -f "$sum_url" "$sum_file" 2>/dev/null; else curl --proto '=https,http' --proto-redir '=https' -fsSL --connect-timeout 10 --max-time 60 -o "$sum_file" "$sum_url" 2>/dev/null; fi; }; then
         expect=$(tr -d '\r' < "$sum_file" 2>/dev/null | awk -v p="$pkg" '$2 == p {print $1}' | head -1)
         actual=$(sha256sum "$tmp" 2>/dev/null | awk '{print $1}')
         rm -f "$sum_file"
@@ -1608,6 +1609,53 @@ cmd_update() {
         exec bash "$stage_bin" __update-phase2
 }
 
+# 把 release 包内的运行时默认资产刷新到 shared/assets。
+#
+# 参数：$1 = release 包内的 assets 目录。
+# 默认无条件覆盖 manifest.json / node-install.sh / node-agent.sh（升级后旧资产
+# 与新版二进制不匹配会导致节点下载到错误版本）：
+#   - manifest.json 先写同目录临时文件再 mv，避免读到写了一半的清单；
+#   - 两个脚本覆盖前把旧文件留成 .bak，并保留可执行位。
+# 只动这三个顶层文件，不碰 node-bin/ 与 geo/（那两处是运行期下载缓存）。
+# 设置 CONTROLHUB_KEEP_SHARED_ASSETS=1 时退回旧行为：仅当 shared 缺文件才补。
+_refresh_shared_assets() {
+    local src_assets="$1" f src dst tmp
+    [ -d "$src_assets" ] || return 0
+    mkdir -p "$ASSET_DIR" 2>/dev/null || true
+    for f in manifest.json node-install.sh node-agent.sh; do
+        src="${src_assets}/${f}"
+        dst="${ASSET_DIR}/${f}"
+        [ -f "$src" ] || continue
+        # 保留旧行为：显式要求保留时，shared 已有文件就不覆盖
+        if [ "${CONTROLHUB_KEEP_SHARED_ASSETS:-0}" = "1" ] && [ -f "$dst" ]; then
+            continue
+        fi
+        case "$f" in
+            manifest.json)
+                # 临时文件与目标同目录，保证 mv 是同一文件系统内的原子替换
+                tmp=$(mktemp "${ASSET_DIR}/.${f}.XXXXXX" 2>/dev/null) || continue
+                if cp -f "$src" "$tmp" 2>/dev/null && mv -f "$tmp" "$dst"; then
+                    :
+                else
+                    rm -f "$tmp"
+                    echo -e "${YELLOW}刷新 ${dst} 失败，保留原文件${NC}" >&2
+                fi
+                ;;
+            *)
+                # 覆盖前留 .bak，运维可回看旧脚本；覆盖后补回可执行位
+                if [ -f "$dst" ]; then
+                    cp -f "$dst" "${dst}.bak" 2>/dev/null || true
+                fi
+                if cp -f "$src" "$dst" 2>/dev/null; then
+                    chmod +x "$dst" 2>/dev/null || true
+                else
+                    echo -e "${YELLOW}刷新 ${dst} 失败（旧文件在 ${dst}.bak）${NC}" >&2
+                fi
+                ;;
+        esac
+    done
+}
+
 # 旧源码树 → tar 布局的原地迁移（cmd_update 在旧布局分支调用）。
 #
 # 只做「就地建新目录 + 全部 cp」，不动旧文件：任何一步失败都能立刻退回旧布局
@@ -1757,15 +1805,12 @@ _migrate_legacy_to_tar() {
         cp -R "${src}/schema" "${RELEASES_DIR}/${ver}/" || rc=1
     fi
     [ "$rc" -eq 0 ] || { echo -e "${RED}迁移中止：schema 复制失败${NC}"; return 1; }
-    # 包内 assets 只是「默认值」：运行时资产在 shared/assets，shared 缺才补
+    # 包内 assets 只是「默认值」：运行时资产在 shared/assets。默认用包内版本
+    # 无条件刷新这三个文件（升级后旧资产会与新版不匹配）；设置
+    # CONTROLHUB_KEEP_SHARED_ASSETS=1 时退回「shared 缺才补」。node-bin/ 与 geo/ 缓存不动。
     if [ -d "${src}/assets" ]; then
         cp -R "${src}/assets" "${RELEASES_DIR}/${ver}/" || true
-        for f in manifest.json node-install.sh node-agent.sh; do
-            if [ -f "${src}/assets/${f}" ] && [ ! -f "${ASSET_DIR}/${f}" ]; then
-                cp -f "${src}/assets/${f}" "${ASSET_DIR}/${f}" && \
-                    chmod +x "${ASSET_DIR}/${f}" 2>/dev/null || true
-            fi
-        done
+        _refresh_shared_assets "${src}/assets"
     fi
     # .env 只放 shared/：--preserve 保留 640 权限语义（cp -p 在部分文件系统上会告警，忽略）
     cp -f "$env_src" "${SHARED_DIR}/.env" 2>/dev/null \
@@ -1999,17 +2044,13 @@ _legacy_env_fixups() {
 
 # 布局 A 的收尾：切 current + 重启 + 健康检查；失败切回上一版并重启。
 _update_commit_stage() {
-    local ver="$HUB_UPDATE_STAGE_VERSION" prev="$HUB_UPDATE_PREV_VERSION" svc="$HUB_SERVICE" f
+    local ver="$HUB_UPDATE_STAGE_VERSION" prev="$HUB_UPDATE_PREV_VERSION" svc="$HUB_SERVICE"
 
     # 1) 运行时共享目录在位（.env / assets / storage 属于 shared，不在包里）
     mkdir -p "$ASSET_DIR/geo" "$ASSET_DIR/node-bin" "$STORAGE_DIR" 2>/dev/null || true
-    # 包里的默认资产只在 shared 缺文件时补：运行时会往 shared 下载缓存，绝不能反向覆盖
-    for f in manifest.json node-install.sh node-agent.sh; do
-        if [ -f "${RELEASES_DIR}/${ver}/assets/${f}" ] && [ ! -f "${ASSET_DIR}/${f}" ]; then
-            cp -f "${RELEASES_DIR}/${ver}/assets/${f}" "${ASSET_DIR}/${f}" && \
-                chmod +x "${ASSET_DIR}/${f}" 2>/dev/null || true
-        fi
-    done
+    # 默认用包内的 manifest/脚本无条件刷新 shared/assets（旧资产会与新版二进制不匹配）；
+    # CONTROLHUB_KEEP_SHARED_ASSETS=1 时退回「shared 缺文件才补」。node-bin/ 与 geo/ 缓存不动。
+    _refresh_shared_assets "${RELEASES_DIR}/${ver}/assets"
 
     # 2) 旧机器：.env 还在安装目录 / 部署根时先搬到 shared/.env（幂等）。
     #    必须放在「缺 .env 就退出」之前：否则 ENV_FILE 尚不存在时直接 return，
@@ -2278,8 +2319,8 @@ cmd_cf_realip() {
     mkdir -p "$(dirname "$realip")" 2>/dev/null || true
     local tmp; tmp="$(mktemp)"
     if [ "$1" = "--refresh" ]; then
-        local v4 v6; v4=$(curl -fsS -m 20 https://www.cloudflare.com/ips-v4 2>/dev/null)
-        v6=$(curl -fsS -m 20 https://www.cloudflare.com/ips-v6 2>/dev/null)
+        local v4 v6; v4=$(curl --proto '=https,http' --proto-redir '=https' -fsS -m 20 https://www.cloudflare.com/ips-v4 2>/dev/null)
+        v6=$(curl --proto '=https,http' --proto-redir '=https' -fsS -m 20 https://www.cloudflare.com/ips-v6 2>/dev/null)
         if [ -z "$v4" ]; then
             echo -e "${RED}拉取失败（网络不通），保持现有配置不动${NC}"; rm -f "$tmp"; return 1
         fi

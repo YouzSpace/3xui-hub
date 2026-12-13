@@ -134,7 +134,7 @@ esac
 echo "  架构: $MACHINE → 资产 arch: $ARCH"
 
 echo "==> 拉取面板资产清单"
-MANIFEST_JSON=$(curl -fsSL "$HUB/node-bin/manifest.json")
+MANIFEST_JSON=$(curl --proto '=https,http' --proto-redir '=https' -fsSL "$HUB/node-bin/manifest.json")
 # python3 取 default 版本 + 该架构条目（Debian 12 自带）
 DEFAULT_VER=$(printf '%s' "$MANIFEST_JSON" | python3 -c 'import sys,json;print(json.load(sys.stdin)["default"])')
 FILE=$(printf '%s' "$MANIFEST_JSON" \
@@ -151,7 +151,7 @@ STAMP="$NODE_DIR/.xray.sha256"
 if [ -x "$NODE_DIR/xray" ] && [ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$SHA" ]; then
   echo "  已装同版本资产（sha256 匹配），跳过下载"
 else
-  curl -fsSL "$HUB/node-bin/$DEFAULT_VER/$FILE" -o "$ZIP"
+  curl --proto '=https,http' --proto-redir '=https' -fsSL "$HUB/node-bin/$DEFAULT_VER/$FILE" -o "$ZIP"
   # sha256 自校验（面板 manifest 下发 + 下载后本地复验，双保险）
   ACTUAL=$(sha256sum "$ZIP" | awk '{print $1}')
   if [ "$ACTUAL" != "$SHA" ]; then
@@ -187,7 +187,7 @@ else
   # 老机器重跑安装脚本必踩）。先下载到临时文件、校验通过后 mv 原子替换
   # （rename 不受"运行中"限制），与 state.json 的原子写同思路。
   AGENT_TMP="$NODE_DIR/agent.new"
-  curl -fsSL "$HUB/node-bin/agent/$ARCH" -o "$AGENT_TMP"
+  curl --proto '=https,http' --proto-redir '=https' -fsSL "$HUB/node-bin/agent/$ARCH" -o "$AGENT_TMP"
   AGENT_ACTUAL=$(sha256sum "$AGENT_TMP" | awk '{print $1}')
   if [ "$AGENT_ACTUAL" != "$AGENT_SHA" ]; then
     echo "agent sha256 校验失败！期望 $AGENT_SHA，实际 $AGENT_ACTUAL（终止）"

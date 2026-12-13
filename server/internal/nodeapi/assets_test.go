@@ -165,6 +165,8 @@ func TestManifestKernelVersions(t *testing.T) {
 //  3. 上游内容与 manifest 的 sha256 不符 → 拒发（500）且不留半截缓存。
 func TestBinaryDownloadOnDemand(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	// httptest 起的是 http://127.0.0.1，默认只允许 https，这里显式放开。
+	t.Setenv(assetAllowInsecureEnv, "1")
 
 	payload := []byte("fake-xray-zip-payload")
 	sum := sha256.Sum256(payload)
@@ -302,6 +304,7 @@ func TestBinaryDownloadOnDemand(t *testing.T) {
 // （helpers 改动时两处一起坏、一起好）。
 func TestAgentBinaryDownloadOnDemand(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	t.Setenv(assetAllowInsecureEnv, "1")
 
 	const fileName = "controlhub-agent-linux-64"
 	payload := []byte("fake-agent-binary")
@@ -338,5 +341,181 @@ func TestAgentBinaryDownloadOnDemand(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "node-bin", "agent", fileName)); err != nil {
 		t.Fatalf("下载后未落盘缓存: %v", err)
+	}
+}
+
+// TestAssetManifestPathTraversal 验证 manifest 的 file / 路由的 version 不能穿越目录：
+// 非法取值一律当查不到处理（404），且不会在目标目录之外留下文件。
+func TestAssetManifestPathTraversal(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv(assetAllowInsecureEnv, "1")
+
+	outside := t.TempDir()
+	badFiles := []struct {
+		name string
+		file string
+	}{
+		{"dot-dot-slash", "../evil"},
+		{"dot-dot-backslash", `..\evil`},
+		{"absolute", filepath.Join(outside, "evil")},
+	}
+
+	for _, tc := range badFiles {
+		tc := tc
+		t.Run("file/"+tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			manifest := fmt.Sprintf(
+				`{"agent":{"version":"1.2.3","assets":[{"arch":"linux-64","file":%q,"sha256":%q,"size":1,"url":"https://example.com/a"}]}}`,
+				tc.file, strings.Repeat("0", 64))
+			if err := os.WriteFile(filepath.Join(root, "manifest.json"), []byte(manifest), 0o644); err != nil {
+				t.Fatalf("写 manifest 失败: %v", err)
+			}
+
+			r := gin.New()
+			NewAssetHandler(root, "").RegisterRoutes(r)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/node-bin/agent/linux-64", nil))
+
+			if w.Code != http.StatusNotFound {
+				t.Fatalf("状态码 = %d，期望 404，body=%s", w.Code, w.Body.String())
+			}
+			if _, err := os.Stat(filepath.Join(root, "node-bin", "evil")); !os.IsNotExist(err) {
+				t.Fatalf("穿越路径留下了文件: stat err = %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(outside, "evil")); !os.IsNotExist(err) {
+				t.Fatalf("目录外意外出现了文件: stat err = %v", err)
+			}
+		})
+	}
+
+	t.Run("version/dot-dot", func(t *testing.T) {
+		root := t.TempDir()
+		manifest := fmt.Sprintf(
+			`{"versions":{"..":{"assets":[{"arch":"linux-64","file":"Xray-linux-64.zip","sha256":%q,"size":1,"url":"https://example.com/a"}]}}}`,
+			strings.Repeat("0", 64))
+		if err := os.WriteFile(filepath.Join(root, "manifest.json"), []byte(manifest), 0o644); err != nil {
+			t.Fatalf("写 manifest 失败: %v", err)
+		}
+
+		var sections map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(manifest), &sections); err != nil {
+			t.Fatalf("解析 manifest 失败: %v", err)
+		}
+		if findAsset(sections, "versions", "..", "linux-64") != nil {
+			t.Fatal("findAsset 对 version=.. 未拒绝")
+		}
+
+		r := gin.New()
+		NewAssetHandler(root, "").RegisterRoutes(r)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/node-bin/../linux-64.zip", nil))
+
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("状态码 = %d，期望 404，body=%s", w.Code, w.Body.String())
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(root), "linux-64.zip")); !os.IsNotExist(err) {
+			t.Fatalf("目录外意外出现了文件: stat err = %v", err)
+		}
+	})
+}
+
+// TestValidateAssetURL 表驱动校验协议白名单：https 恒可用；http 只在
+// NODE_ASSET_ALLOW_INSECURE=1 时放行；其它协议一律拒绝。
+func TestValidateAssetURL(t *testing.T) {
+	cases := []struct {
+		name     string
+		raw      string
+		insecure bool
+		wantErr  bool
+	}{
+		{"https", "https://example.com/a", false, false},
+		{"https insecure on", "https://example.com/a", true, false},
+		{"http blocked", "http://127.0.0.1/a", false, true},
+		{"http allowed", "http://127.0.0.1/a", true, false},
+		{"ftp blocked", "ftp://example.com/a", false, true},
+		{"ftp blocked insecure on", "ftp://example.com/a", true, true},
+		{"file blocked", "file:///etc/passwd", false, true},
+		{"missing host", "https:///a", false, true},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.insecure {
+				t.Setenv(assetAllowInsecureEnv, "1")
+			} else {
+				t.Setenv(assetAllowInsecureEnv, "")
+			}
+			err := validateAssetURL(tc.raw)
+			if tc.wantErr && err == nil {
+				t.Fatalf("validateAssetURL(%q) = nil，期望报错", tc.raw)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("validateAssetURL(%q) = %v，期望通过", tc.raw, err)
+			}
+		})
+	}
+}
+
+// TestFetchRejectsOversizeAsset 验证远端响应超出 size 上限时中止下载并清理临时文件。
+func TestFetchRejectsOversizeAsset(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv(assetAllowInsecureEnv, "1")
+
+	payload := []byte("payload-larger-than-declared-size")
+	sum := sha256.Sum256(payload)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(payload)
+	}))
+	defer upstream.Close()
+
+	cases := []struct {
+		name   string
+		size   int64
+		useEnv bool
+	}{
+		{"manifest size", int64(len(payload) - 1), false},
+		{"env max bytes", 0, true},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.useEnv {
+				t.Setenv(assetMaxBytesEnv, strconv.Itoa(len(payload)-1))
+			}
+			root := t.TempDir()
+			manifest := fmt.Sprintf(
+				`{"versions":{"26.4.15":{"assets":[{"arch":"linux-64","file":"Xray-linux-64.zip","sha256":%q,"size":%d,"url":%q}]}}}`,
+				hex.EncodeToString(sum[:]), tc.size, upstream.URL)
+			if err := os.WriteFile(filepath.Join(root, "manifest.json"), []byte(manifest), 0o644); err != nil {
+				t.Fatalf("写 manifest 失败: %v", err)
+			}
+
+			r := gin.New()
+			NewAssetHandler(root, "").RegisterRoutes(r)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/node-bin/26.4.15/Xray-linux-64.zip", nil))
+
+			if w.Code != http.StatusBadGateway {
+				t.Fatalf("状态码 = %d，期望 502，body=%s", w.Code, w.Body.String())
+			}
+			if !strings.Contains(w.Body.String(), "exceeds max size") {
+				t.Fatalf("响应未提示超限: %s", w.Body.String())
+			}
+
+			dir := filepath.Join(root, "node-bin", "26.4.15")
+			if _, err := os.Stat(filepath.Join(dir, "Xray-linux-64.zip")); !os.IsNotExist(err) {
+				t.Fatalf("超限内容却落了盘: stat err = %v", err)
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatalf("读目录失败: %v", err)
+			}
+			for _, e := range entries {
+				if strings.HasPrefix(e.Name(), ".asset-download-") {
+					t.Fatalf("残留临时文件: %s", e.Name())
+				}
+			}
+		})
 	}
 }

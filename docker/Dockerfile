@@ -4,6 +4,9 @@
 #            → Debian + Nginx + MySQL + Supervisor 运行
 # 运行期不再有独立的前端静态目录：nginx 只做入口反代，页面由 Go 从二进制里吐。
 # ============================================
+# 供应链建议：各阶段基础镜像应固定 digest（FROM image:tag@sha256:...），
+# 避免 tag 漂移导致构建结果不可复现。当前未填 digest（需联网从 registry 取真实值）。
+# apt 包版本也不在此固定：Debian 仓库会移除旧版本，硬 pin 会导致构建随机失败。
 
 # ── 阶段 1：构建前端（产物落 server/internal/web/dist）──
 FROM node:22-slim AS frontend
@@ -30,7 +33,7 @@ RUN cd server && CGO_ENABLED=0 go build -tags=embed -o controlhub-server ./cmd/s
 FROM debian:bookworm-slim
 
 # 系统依赖（Nginx + MySQL + Supervisor + 节点安装脚本依赖的 curl/unzip）
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && apt-get install -y --no-install-recommends \
     nginx \
     mysql-server \
     supervisor \

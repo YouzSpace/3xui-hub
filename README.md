@@ -32,8 +32,13 @@
 
 ## 安装
 
+先把安装脚本落盘、审阅后再以 root 执行（不要直接 `curl | bash`）。`TAG` 换成要安装的 Release tag：
+
 ```bash
-curl -fsSL https://raw.githubusercontent.com/YouzSpace/3xui-hub/main/install.sh | bash
+TAG=vX.Y.Z
+curl -fsSL -o install.sh "https://raw.githubusercontent.com/YouzSpace/3xui-hub/${TAG}/install.sh"
+less install.sh   # 建议先审阅，确认无误再执行
+sudo bash install.sh
 ```
 
 装完访问 `http://服务器IP/`。安装器会生成随机管理员口令并在安装结果里**只显示一次**（账号 `admin`）；首次登录必须修改密码后才能使用其它功能。
@@ -45,10 +50,17 @@ export PANEL_DOMAIN=panel.example.com
 export PANEL_TLS_CERT=/root/fullchain.pem
 export PANEL_TLS_KEY=/root/privkey.pem
 export REQUIRE_HTTPS=1
-curl -fsSL https://raw.githubusercontent.com/YouzSpace/3xui-hub/main/install.sh | bash
+TAG=vX.Y.Z
+curl -fsSL -o install.sh "https://raw.githubusercontent.com/YouzSpace/3xui-hub/${TAG}/install.sh"
+sudo env \
+  PANEL_DOMAIN="$PANEL_DOMAIN" \
+  PANEL_TLS_CERT="$PANEL_TLS_CERT" \
+  PANEL_TLS_KEY="$PANEL_TLS_KEY" \
+  REQUIRE_HTTPS="$REQUIRE_HTTPS" \
+  bash install.sh
 ```
 
-> 生产环境不要直接 pipe `main`：请固定 Release tag（例如 `raw.githubusercontent.com/YouzSpace/3xui-hub/v3.10.0/install.sh`），并核对 Release 的 `checksums.txt`。Release 产物带 GitHub keyless 构建证明，可用 `gh attestation verify <文件> -R YouzSpace/3xui-hub` 校验。
+> 生产环境请固定 Release tag，不要用 `main` 分支的原始文件。Release 的二进制产物由 `checksums.txt` 覆盖，但 `checksums.txt` **不包含** `install.sh`、`3hub`、`uninstall.sh` 等仓库脚本；脚本的强校验请用 GitHub keyless 构建证明：`gh attestation verify install.sh -R YouzSpace/3xui-hub`。
 >
 > 节点通道（`/api/node-api/*`、`/node-ws`）默认要求 HTTPS/WSS：面板没上 TLS 时节点会拒绝注册；内网调试可显式设 `ALLOW_INSECURE_NODE_CHANNEL=1`。
 
@@ -69,11 +81,15 @@ cd 3xui-hub/docker && docker-compose up -d
 
 访问 `http://localhost:8080`；宿主端口被占用时 `CONTROLHUB_PORT=18080 docker-compose up -d`。
 
-**源码编译**（需联网下载 Go 与 Node 工具链）
+**源码编译**（在服务器上编译，需联网下载 Go 与 Node 工具链）
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/YouzSpace/3xui-hub/main/install.sh | FROM_SOURCE=1 bash
+TAG=vX.Y.Z
+curl -fsSL -o install.sh "https://raw.githubusercontent.com/YouzSpace/3xui-hub/${TAG}/install.sh"
+sudo env FROM_SOURCE=1 bash install.sh
 ```
+
+> 源码编译会以 root 执行 `npm ci`，npm 默认会运行依赖包的生命周期脚本（`postinstall` 等），相当于让第三方依赖以 root 身份执行代码。不需要这些脚本时，设置 `NPM_IGNORE_SCRIPTS=1` 传给安装器：`sudo env FROM_SOURCE=1 NPM_IGNORE_SCRIPTS=1 bash install.sh`（个别需要原生二进制的包在忽略脚本后可能需手动补齐，构建报错时按提示处理）。
 
 贡献代码前先读 [CONTRIBUTING.md](CONTRIBUTING.md)：环境、提交前必须通过的命令、代码规范都在里面。
 

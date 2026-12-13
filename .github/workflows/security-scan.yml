@@ -23,6 +23,9 @@ jobs:
   govulncheck:
     name: govulncheck · ${{ matrix.module }}
     runs-on: ubuntu-latest
+    env:
+      # 固定版本，直接 go install，不依赖包装 action 内部解析的版本
+      GOVULNCHECK_VERSION: v1.11.0
     strategy:
       fail-fast: false
       matrix:
@@ -32,16 +35,21 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       # 用 release.yml 同一个 Go 版本扫，报告才代表用户实际跑的二进制
-      - name: 扫描 ${{ matrix.module }}
-        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          repo-checkout: false # 上面已 checkout
-          go-version-input: '1.26.12'
-          work-dir: ${{ matrix.module }}
-          go-package: ./...
+          go-version: '1.26.12'
           cache-dependency-path: ${{ matrix.module }}/go.sum
-          output-format: text
-          output-file: govulncheck-${{ matrix.module }}.txt
+
+      - name: 安装 govulncheck（固定版本）
+        run: go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}
+
+      - name: 扫描 ${{ matrix.module }}
+        run: |
+          set -o pipefail
+          "$(go env GOPATH)/bin/govulncheck" -C ${{ matrix.module }} ./... | tee govulncheck-${{ matrix.module }}.txt
+          # 报告必须非空，避免工具异常时静默通过
+          test -s govulncheck-${{ matrix.module }}.txt
 
       - name: 上传报告
         if: always()
@@ -144,6 +152,9 @@ jobs:
   gosec:
     name: gosec · ${{ matrix.module }}
     runs-on: ubuntu-latest
+    env:
+      # 固定版本：不解析 latest，扫描结果才可复现
+      GOSEC_VERSION: v2.30.0
     strategy:
       fail-fast: false
       matrix:
@@ -161,7 +172,7 @@ jobs:
       - name: 扫描 ${{ matrix.module }}
         continue-on-error: true
         run: |
-          go install github.com/securego/gosec/v2/cmd/gosec@latest
+          go install github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION}
           cd ${{ matrix.module }}
           "$(go env GOPATH)/bin/gosec" -no-fail -fmt sarif -out gosec-${{ matrix.module }}.sarif ./... 2>&1 | tail -40
 

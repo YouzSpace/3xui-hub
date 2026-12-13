@@ -7,6 +7,10 @@ name: Release
 # 版本号：tag 名去 v 前缀（v2.0.0 → 2.0.0），由 GoReleaser 从 git tag 取，烙进 main.Version。
 # agent 版本独立：从 assets/manifest.json 的 agent.version 读，不跟 tag 走——面板发版而
 # agent 没变时，节点不重复升级。
+#
+# 供应链隔离：前端构建（npm ci 会执行依赖的生命周期脚本）放在独立的 frontend job 里，
+# 该 job 只有 contents: read、checkout 不持久化凭据，拿不到发布 token / OIDC。产物经
+# artifact 传给 release job，GoReleaser 与 attestation 的凭据不经过 npm。
 
 on:
   push:
@@ -23,13 +27,53 @@ permissions:
   contents: read
 
 jobs:
+  # 前端单独构建：npm 生命周期脚本在此运行，刻意不接触任何发布凭据。
+  frontend:
+    name: 构建前端（隔离发布凭据）
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          # npm 依赖的 postinstall 以仓库 checkout 身份运行，不能让它拿到写权限 token
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend
+        run: |
+          npm --prefix frontend ci --no-audit --no-fund
+          npm --prefix frontend run build
+
+      - name: Upload frontend dist
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: frontend-dist
+          path: server/internal/web/dist
+          retention-days: 1
+          if-no-files-found: error
+
   release:
     name: GoReleaser
+    needs: frontend
     runs-on: ubuntu-latest
     permissions:
       contents: write # GoReleaser 创建 Release 并上传产物
       id-token: write # Sigstore keyless 证明（attest-build-provenance）
       attestations: write
+    env:
+      GOVULNCHECK_VERSION: v1.11.0
+      # 发布工具本身也固定版本 + SHA256，避免 runner 上解析最新版导致不可复现。
+      GORELEASER_VERSION: v2.20.6
+      GORELEASER_SHA256: 73322553fcadde34cb79b8f889d97f08065d9eb33d54aa99a14500fd3c3def02
     steps:
       - name: Checkout
         # 固定到 commit SHA：可变 tag 被改写时不会悄悄换代码（下同）
@@ -37,16 +81,33 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.ref }}
           fetch-depth: 0 # GoReleaser 要完整历史与 tag 来算版本号
+          # GoReleaser 用 env GITHUB_TOKEN 发布，不需要 git 凭据常驻
+          persist-credentials: false
 
-      # 手动触发时 github.ref_name 是分支名，版本号必须来自输入的那个 tag
-      - name: 校验 ref 是 v* tag
+      # 手动触发时 github.ref_name 是分支名，版本号必须来自输入的那个 tag。
+      # 严格匹配 vX.Y.Z（可带 -rc.1 / +meta 后缀），不接受任意 v* 前缀。
+      - name: 校验 ref 是严格 vX.Y.Z tag
         env:
           REF: ${{ inputs.ref || github.ref_name }}
         run: |
-          case "$REF" in
-            v*) echo "OK：$REF" ;;
-            *) echo "::error::只能对 v* tag 发版（当前 ref：$REF）"; exit 1 ;;
-          esac
+          if [[ "$REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$ ]]; then
+            echo "OK：$REF"
+          else
+            echo "::error::只能对严格 vX.Y.Z tag 发版（当前 ref：$REF）"
+            exit 1
+          fi
+
+      # 前端产物由 frontend job 构建，这里只下载，不再在发布凭据环境里跑 npm。
+      - name: 下载前端产物
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: frontend-dist
+          path: server/internal/web/dist
+
+      - name: 断言前端产物存在
+        run: |
+          test -f server/internal/web/dist/index.html
+          echo "index.html OK"
 
       - name: Setup Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
@@ -56,40 +117,20 @@ jobs:
             server/go.sum
             agent/go.sum
 
-      - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      # 前端构建放在 GoReleaser 之外：npm ci 会执行依赖的生命周期脚本，
-      # 不能让它继承 GoReleaser 步骤里 contents:write 的 GITHUB_TOKEN。
-      - name: Build frontend (no release token in env)
-        run: |
-          npm --prefix frontend ci --no-audit --no-fund
-          npm --prefix frontend run build
+      - name: 安装 govulncheck（固定版本）
+        run: go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}
 
       # 发布门禁：已知漏洞必须为 0 才允许出包（来源库会随时间更新）。
+      # 直接 go install 固定版本，避免包装 action 内部解析的版本漂移。
       - name: govulncheck (server)
-        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1
-        with:
-          repo-checkout: false
-          go-version-input: '1.26.12'
-          work-dir: server
-          go-package: ./...
-          output-format: text
-          output-file: govulncheck-server.txt
+        run: |
+          set -o pipefail
+          "$(go env GOPATH)/bin/govulncheck" -C server ./... | tee govulncheck-server.txt
 
       - name: govulncheck (agent)
-        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1
-        with:
-          repo-checkout: false
-          go-version-input: '1.26.12'
-          work-dir: agent
-          go-package: ./...
-          output-format: text
-          output-file: govulncheck-agent.txt
+        run: |
+          set -o pipefail
+          "$(go env GOPATH)/bin/govulncheck" -C agent ./... | tee govulncheck-agent.txt
 
       # agent 版本号从 manifest 读。hooks 是子进程，导出变量回传不到 goreleaser 进程，
       # 所以在 step 里读出来写进 GITHUB_ENV，由 .goreleaser.yaml 的 {{ .Env.AGENT_VERSION }} 用。
@@ -99,18 +140,25 @@ jobs:
           echo "agent 版本：$AGENT_VER"
           echo "AGENT_VERSION=$AGENT_VER" >> "$GITHUB_ENV"
 
+      - name: 安装 GoReleaser（固定版本 + SHA256）
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          curl -fsSL --retry 3 --retry-delay 2 \
+            -o "$tmp/goreleaser.tar.gz" \
+            "https://github.com/goreleaser/goreleaser/releases/download/${GORELEASER_VERSION}/goreleaser_Linux_x86_64.tar.gz"
+          echo "${GORELEASER_SHA256}  $tmp/goreleaser.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp/goreleaser.tar.gz" -C "$tmp" goreleaser
+          install -m 0755 "$tmp/goreleaser" /usr/local/bin/goreleaser
+          goreleaser --version
+
       - name: GoReleaser
-        uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
-        with:
-          distribution: goreleaser
-          # 固定版本：'~> v2' 会在每次运行时解析最新 2.x，发布工具本身也应是可复现的。
-          version: 'v2.20.6'
-          args: release --clean
+        run: goreleaser release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # keyless 证明：把 release 产物绑定到本次 GitHub Actions 的 OIDC 身份。
-      # 用户可用 `gh attestation verify <文件> -R YouzSpace/3xui-hub` 校验。
+      # keyless 证明：把 release 产物与仓库里的安装脚本绑定到本次 GitHub Actions 的 OIDC 身份。
+      # 用户可用 `gh attestation verify <文件> -R YouzSpace/3xui-hub` 校验，包括 curl 下来的 installer。
       - name: Attest release artifacts
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
@@ -119,6 +167,11 @@ jobs:
             dist/controlhub-agent-linux-64
             dist/controlhub-*-linux-*.tar.gz
             dist/checksums.txt
+            install.sh
+            3hub
+            uninstall.sh
+            assets/node-install.sh
+            assets/node-agent.sh
 
   manifest:
     name: 回写 agent manifest
@@ -126,33 +179,53 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write # 回写 assets/manifest.json 需要 push
+      attestations: read # gh attestation verify 读取 Release 的构建证明
     steps:
-      # tag 是游离头，回写必须 checkout 分支（沿用旧流程：写 main）
+      # tag 是游离头，回写必须 checkout 分支（沿用旧流程：写 main）。
+      # 注意：main 与 tag 的分支保护属于仓库设置，不在本文件内；这里保留直接 push main 的旧行为。
       - name: Checkout main
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: main
 
-      - name: 取版本号（tag 去 v 前缀）
+      - name: 取版本号（tag 去 v 前缀，严格校验）
         id: version
         env:
           REF: ${{ inputs.ref || github.ref_name }}
-        run: echo "version=${REF#v}" >> "$GITHUB_OUTPUT"
+        run: |
+          if [[ "$REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$ ]]; then
+            echo "version=${REF#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::非法 tag：$REF"
+            exit 1
+          fi
 
-      - name: 下载 agent 产物
+      # 复验：同 tag 的 checksums.txt 里必须有 agent 这一行，并且 Release attestation 能验证通过。
+      # 任一失败即中止，不写 manifest。
+      - name: 下载 agent 产物并复验
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: v${{ steps.version.outputs.version }}
         run: |
+          set -euo pipefail
           mkdir -p dist
-          gh release download "$TAG" --pattern controlhub-agent-linux-64 --dir dist --clobber
+          gh release download "$TAG" \
+            --pattern controlhub-agent-linux-64 \
+            --pattern checksums.txt \
+            --dir dist --clobber
+          grep ' controlhub-agent-linux-64$' dist/checksums.txt | (cd dist && sha256sum -c -)
+          gh attestation verify dist/controlhub-agent-linux-64 --repo "${{ github.repository }}"
+        # 说明：checksums.txt 与 attestation 任一不通过都会让本 step 非 0，
+        # 后续 manifest 步骤不会执行（GitHub Actions 默认 step 失败即中止该 job）。
 
       # 只更新 sha256/size/url，version 保持（本地只在 agent 源码真变时 bump）
       - name: 更新 manifest 的 agent 段
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           python3 - <<'PY'
-          import hashlib, json
-          tag = "${{ steps.version.outputs.version }}"
+          import hashlib, json, os
+          tag = os.environ["VERSION"]
           fname = "controlhub-agent-linux-64"
           data = open(f"dist/{fname}", "rb").read()
           sha = hashlib.sha256(data).hexdigest()
@@ -178,9 +251,11 @@ jobs:
           PY
 
       - name: 回写 manifest 到仓库
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           git config user.name github-actions
           git config user.email github-actions@github.com
           git add assets/manifest.json
-          git commit -m "chore(release): agent manifest v${{ steps.version.outputs.version }}" || echo "manifest 无变化"
+          git commit -m "chore(release): agent manifest v${VERSION}" || echo "manifest 无变化"
           git push

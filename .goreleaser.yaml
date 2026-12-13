@@ -125,6 +125,10 @@ archives:
           mode: 0755
 
 checksum:
+  # 注意：checksums.txt 只覆盖上面 archives 产出的二进制 / 压缩包。
+  # 仓库根目录的 install.sh、3hub、uninstall.sh 与 assets/node-*.sh 不在本文件内，
+  # 它们的完整性依赖 release.yml 里的 GitHub keyless 构建证明（attest-build-provenance）：
+  # 用户用 `gh attestation verify <文件> -R YouzSpace/3xui-hub` 校验，不要拿 checksums.txt 当脚本校验源。
   name_template: checksums.txt
   algorithm: sha256
 
