@@ -506,16 +506,11 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 		// /admin-api 旧前缀仍按原设计 404（它是废弃路径，不该被"激活"）。
 		if strings.HasSuffix(p, "-api/login-config") && !httpx.IsLegacyAdminAPIPath(p) {
 			opLog.RecordProbe(c, 404)
+			// 假响应必须与真实响应同形状（同一构造函数 admin.LoginConfigData），
+			// 否则「多一个键」本身就变成识别真实后台前缀的指纹（见上）。
 			c.JSON(200, gin.H{
 				"code": 0,
-				"data": gin.H{
-					"provider":           "",
-					"fallback":           "",
-					"turnstile_site_key": "",
-					"cap_endpoint":       "",
-					"cap_site_key":       "",
-					"turnstile_enabled":  false,
-				},
+				"data": admin.LoginConfigData("", "", "", "", "", false),
 			})
 			return
 		}

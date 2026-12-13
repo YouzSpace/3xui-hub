@@ -127,7 +127,6 @@ func (h *AdminAuthRoutes) readCaptchaConfig(ctx context.Context, keys []string) 
 	return out
 }
 
-
 // decryptCaptchaSecret 解 site_configs 里加密存的 secret。
 func (h *AdminAuthRoutes) decryptCaptchaSecret(encrypted string) string {
 	if encrypted == "" || h.appKey == nil {
@@ -184,14 +183,50 @@ func (h *AdminAuthRoutes) LoginConfig(c *gin.Context) {
 
 	c.JSON(200, gin.H{
 		"code": 0,
-		"data": gin.H{
-			"provider":           provider,
-			"fallback":           values["captcha_fallback"],
-			"turnstile_site_key": values["turnstile_site_key"],
-			"cap_endpoint":       values["cap_endpoint"],
-			"cap_site_key":       values["cap_site_key"],
-			// 兼容老前端：旧版登录页读的是这两个字段
-			"turnstile_enabled": provider == "turnstile",
-		},
+		"data": LoginConfigData(
+			provider,
+			values["captcha_fallback"],
+			values["turnstile_site_key"],
+			values["cap_endpoint"],
+			values["cap_site_key"],
+			h.otpRequired(c.Request.Context()),
+		),
 	})
+}
+
+// LoginConfigData 构造 /<prefix>-api/login-config 的 data 体。
+//
+// 真实响应（本文件 LoginConfig）与路由层反枚举用的假响应（cmd/server 的 NoRoute）
+// 都调这一个函数，保证两边字段结构天然一致。反枚举依赖「真假响应同形状」：只要
+// 有一边多一个键，攻击者拿字典刷就能用「响应里有没有这个键」定位真实后台前缀
+// （渗透测试报告 V2）。以后新增字段只改这里，不要再在两处各写一份 gin.H。
+func LoginConfigData(provider, fallback, turnstileSiteKey, capEndpoint, capSiteKey string, otpRequired bool) gin.H {
+	return gin.H{
+		"provider":           provider,
+		"fallback":           fallback,
+		"turnstile_site_key": turnstileSiteKey,
+		"cap_endpoint":       capEndpoint,
+		"cap_site_key":       capSiteKey,
+		// 兼容老前端：旧版登录页读的是这两个字段
+		"turnstile_enabled": provider == "turnstile",
+		// 站点是否启用了谷歌 2FA：让登录页首屏就把验证码框展示出来，
+		// 避免「先提交被拒、框才出现、再提交」的二次人机验证。
+		"otp_required": otpRequired,
+	}
+}
+
+// otpRequired 判断站点是否启用了谷歌 2FA（任一管理员开启即视为启用）。
+//
+// 只暴露「本站开没开 2FA」这个布尔，不暴露是哪个账号、也不碰密钥；登录名不需要
+// 用户先知道，所以站点级判断足够，不引入按用户名探测的接口（那会变成账号枚举）。
+// 读库失败或未接线（单测 h.db==nil）时回落 false —— 登录页不展示验证码框，
+// 与原行为一致，不会因为探测失败就把没开 2FA 的站挡在门外。
+func (h *AdminAuthRoutes) otpRequired(ctx context.Context) bool {
+	if h.db == nil {
+		return false
+	}
+	var one int
+	err := h.db.QueryRowContext(ctx,
+		"SELECT 1 FROM admins WHERE google2fa_enabled = 1 LIMIT 1").Scan(&one)
+	return err == nil
 }
