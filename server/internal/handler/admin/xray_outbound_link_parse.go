@@ -212,7 +212,7 @@ func parseSSLink(link string) (*jsObj, error) {
 		rest = rest[:idx]
 	}
 
-	method, password, host := "", "", ""
+	var method, password, host string
 	var port int64
 
 	if strings.Contains(rest, "@") {

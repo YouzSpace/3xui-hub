@@ -331,7 +331,7 @@ func (m *OperationLogMiddleware) Handler() gin.HandlerFunc {
 // 不依赖 handler/api 包类型（避免循环 import），只按字段名取。
 func extractUserFields(v any) (*uint64, *string) {
 	rv := reflect.ValueOf(v)
-	if rv.Kind() == reflect.Ptr {
+	if rv.Kind() == reflect.Pointer {
 		if rv.IsNil() {
 			return nil, nil
 		}

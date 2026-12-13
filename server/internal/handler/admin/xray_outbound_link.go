@@ -245,12 +245,12 @@ func hysteriaObfs(stream any) (string, string) {
 
 func outboundSocksLikeURI(first *jsObj, name string, isHTTP bool) string {
 	address := jsonGetString(first, "address")
-	port := jsonIntDefault(first, "port", 443)
+	// HTTP 默认 8080、SOCKS 默认 1080；只读一次配置，默认值按协议选。
+	defaultPort := int64(1080)
 	if isHTTP {
-		port = jsonIntDefault(first, "port", 8080)
-	} else {
-		port = jsonIntDefault(first, "port", 1080)
+		defaultPort = 8080
 	}
+	port := jsonIntDefault(first, "port", defaultPort)
 	user, _ := jsonGet(first, "users", "0").(*jsObj)
 	username := jsonGetString(user, "user")
 	password := jsonGetString(user, "pass")

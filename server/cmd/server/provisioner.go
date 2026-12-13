@@ -44,7 +44,7 @@ func NewQueueProvisioner(db *sql.DB, queue *task.Queue, appKey []byte, logger *l
 // 判据写在 SQL 里而不是先查一次绑定：注册/购买这条链路上 Dispatch 是同步调用，
 // 少一次往返就少一段锁窗口，同一语句同一快照也天然没有 TOCTOU。
 func (p *queueProvisioner) Dispatch(ctx context.Context, user *api.User) error {
-	scope, err := groupdispatch.LoadScope(ctx, p.db, uint64(user.ID))
+	scope, err := groupdispatch.LoadScope(ctx, p.db, user.ID)
 	if err != nil {
 		return fmt.Errorf("解析套餐组级范围失败: %w", err)
 	}

@@ -47,7 +47,7 @@ func (r *commandRunner) runThirdPartyFetch(ctx context.Context) error {
 		links, fetchErr := r.fetchThirdPartyLinks(ctx, sub.URL)
 		now := r.now().UTC()
 		if fetchErr != nil || len(links) == 0 {
-			msg := ""
+			var msg string
 			if fetchErr != nil {
 				msg = fetchErr.Error()
 			} else {

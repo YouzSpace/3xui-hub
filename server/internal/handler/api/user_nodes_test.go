@@ -152,7 +152,7 @@ func TestNodesWithPlanUnchanged(t *testing.T) {
 		t.Fatalf("OnlineNodesForProtocol 调用次数 = %d, 期望 1", st.onlineCalls)
 	}
 	// 绑定过滤要靠用户 id：handler 必须把当前登录用户传下去（0 会被当成「无绑定」）。
-	if len(st.onlineUserIDs) != 1 || st.onlineUserIDs[0] != uint64(user.ID) {
+	if len(st.onlineUserIDs) != 1 || st.onlineUserIDs[0] != user.ID {
 		t.Fatalf("OnlineNodesForProtocol 收到 userID = %v, 期望 [%d]", st.onlineUserIDs, user.ID)
 	}
 	if st.planCalls != 2 {

@@ -140,7 +140,7 @@ func (r *commandRunner) runXrayRefreshOutboundSubs(ctx context.Context) error {
 		// 拉取并解析
 		outbounds, fetchErr := r.fetchOutboundSub(ctx, sub.URL)
 		if fetchErr != nil || len(outbounds) == 0 {
-			msg := ""
+			var msg string
 			if fetchErr != nil {
 				msg = fetchErr.Error()
 			} else {

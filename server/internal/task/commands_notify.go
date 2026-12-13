@@ -182,7 +182,7 @@ func (r *commandRunner) dispatchNotifyOnce(ctx context.Context, scene string, u 
 	}
 
 	// 解析收件人
-	to := rendered.ToEmail
+	var to string
 	if rendered.ToType == "admin" {
 		to = r.siteConfig(ctx, "notify_admin_email", "")
 	} else {

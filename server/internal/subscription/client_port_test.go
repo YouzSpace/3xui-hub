@@ -91,7 +91,7 @@ func vmessPortOf(t *testing.T, uri string) string {
 	if err := json.Unmarshal(decoded, &doc); err != nil {
 		t.Fatalf("vmess 链接 JSON 解析失败: %v", err)
 	}
-	return itoa(int64(phpInt(doc["port"])))
+	return itoa(phpInt(doc["port"]))
 }
 
 // 老数据：client_port 为 0（库里的 NULL）→ 链接端口就是入站 port。

@@ -322,7 +322,9 @@ func (q *Queue) execute(ctx context.Context, job JobPayload) {
 			q.logf("[queue] %s task=%d item=%s 整链超时（>%s），放弃重试",
 				job.Kind, job.TaskID, job.ItemKey, q.jobTimeout)
 			summary := "任务执行超时"
-			if lastErr != nil {
+			// 首轮循环进入这里时还没执行过任何一次，lastErr 天然为 nil；
+			// 第二轮及以后才会带上上一次的具体错误。静态分析只看单轮迭代，会判成恒假。
+			if lastErr != nil { //nolint:govet // nilness 误报：跨迭代才可能非 nil
 				summary = "任务执行超时：" + lastErr.Error()
 			}
 			q.failItem(ctx, job, summary)

@@ -1060,7 +1060,7 @@ func (d *MailDomain) mailSaveScheduleConfig(c *gin.Context) {
 		return
 	}
 
-	wasEnabled := false
+	var wasEnabled bool
 	{
 		cur, err := d.store.MailConfigMany(ctxOf(c), []string{"schedule_mail_enabled"})
 		if err != nil {

@@ -861,11 +861,10 @@ func parseJSONOrEmpty(raw []byte) any {
 func routingSettings(n *NodeRecord) *jsObj {
 	raw := nodeDriverConfig(n, "xray_routing")
 	strategy := "AsIs"
-	matcher := ""
 	if v := jsonGetString(raw, "domainStrategy"); v != "" {
 		strategy = v
 	}
-	matcher = jsonGetString(raw, "domainMatcher")
+	matcher := jsonGetString(raw, "domainMatcher")
 	return jo("domainStrategy", strategy, "domainMatcher", matcher)
 }
 

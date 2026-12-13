@@ -123,7 +123,7 @@ func (s *domainSQLStore) SetPrimary(ctx context.Context, id uint64) error {
 // DeleteDomain 删除一行；若删的是主域，剩余 enabled 里字典序第一行提为主域。
 // 返回被提为主域的行（无则 nil）。
 func (s *domainSQLStore) DeleteDomain(ctx context.Context, id uint64) (*DomainRow, error) {
-	wasPrimary := false
+	var wasPrimary bool
 	{
 		var isPrimary int
 		err := s.db.QueryRowContext(ctx,

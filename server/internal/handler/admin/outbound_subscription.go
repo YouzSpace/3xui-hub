@@ -275,7 +275,7 @@ func (d *NodeDomain) refreshOutboundSub(c *gin.Context, sub *OutboundSubRecord) 
 
 	outbounds, identities, fetchErr := d.ops.OutboundSubFetch(ctx, url)
 	if fetchErr != nil || len(outbounds) == 0 {
-		msg := ""
+		var msg string
 		if fetchErr != nil {
 			msg = fetchErr.Error()
 		} else {

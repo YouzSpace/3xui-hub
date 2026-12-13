@@ -216,7 +216,7 @@ const codeLength = 8
 // 对齐 PHP 的 randomBody：逐字节取随机数，>= limit 的重取，保证每个字符等概率。
 func (s *PaymentService) generateDiscountCode(ctx context.Context, prefix string) (string, error) {
 	size := int64(len(codeAlphabet))
-	limit := int64(256/size) * size
+	limit := (256 / size) * size
 
 	for attempt := 0; attempt < 20; attempt++ {
 		var body strings.Builder
