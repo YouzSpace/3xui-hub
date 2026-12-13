@@ -238,7 +238,9 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 		Logf:     logger.Printf,
 	})
 	r.GET("/node-ws", func(c *gin.Context) {
-		wsServer.ServeHTTP(c.Writer, c.Request)
+		// 与 HTTP 节点端点同口径：把真实来源 IP 带进 context，供鉴权失败节流使用。
+		ctx := nodeapi.WithClientIP(c.Request.Context(), c.ClientIP())
+		wsServer.ServeHTTP(c.Writer, c.Request.WithContext(ctx))
 	})
 
 	// ── 管理端 /admin-api/* ──

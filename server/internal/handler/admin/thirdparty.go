@@ -51,9 +51,14 @@ func (d *NodeDomain) thirdPartyStore(c *gin.Context) {
 	if val, present := input["enabled"]; present {
 		enabled = inputBool(val)
 	}
+	url, err := d.ops.SanitizeSubURL(ctxOf(c), nodeStringField(input, "url"))
+	if err != nil {
+		d.fail(c, err.Error(), 500)
+		return
+	}
 	created, err := d.store.CreateThirdPartySub(ctxOf(c), ThirdPartySubInput{
 		Name:    nodeStringField(input, "name"),
-		URL:     nodeStringField(input, "url"),
+		URL:     url,
 		Enabled: enabled,
 	})
 	if err != nil {
@@ -93,6 +98,14 @@ func (d *NodeDomain) thirdPartyUpdate(c *gin.Context) {
 		Name:    nodeOptionalString(input, "name"),
 		URL:     nodeOptionalString(input, "url"),
 		Enabled: nil,
+	}
+	if update.URL != nil {
+		url, err := d.ops.SanitizeSubURL(ctxOf(c), *update.URL)
+		if err != nil {
+			d.fail(c, err.Error(), 500)
+			return
+		}
+		update.URL = &url
 	}
 	if val, present := input["enabled"]; present {
 		b := inputBool(val)
@@ -213,7 +226,17 @@ func (d *NodeDomain) fetchThirdPartySub(c *gin.Context, id uint64) bool {
 		return false
 	}
 
-	links, fetchErr := d.ops.ThirdPartyFetch(ctx, sub.URL)
+	// 兜底历史行/直写 DB：写库前已校验过，但旧数据仍可能有内网 URL。
+	url, sanErr := d.ops.SanitizeSubURL(ctx, sub.URL)
+	if sanErr != nil {
+		if err := d.store.SaveThirdPartyFetch(ctx, id, nil, sanErr.Error()); err != nil {
+			d.failServer(c, "记录第三方拉取失败", err)
+			return false
+		}
+		return true
+	}
+
+	links, fetchErr := d.ops.ThirdPartyFetch(ctx, url)
 	if fetchErr != nil || len(links) == 0 {
 		msg := ""
 		if fetchErr != nil {
@@ -253,4 +276,3 @@ func presentThirdPartySub(s *ThirdPartySubRecord) *jsObj {
 		"last_error", nullableStr(s.LastError),
 	)
 }
-

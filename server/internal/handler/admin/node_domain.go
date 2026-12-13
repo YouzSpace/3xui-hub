@@ -19,6 +19,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log"
 	"math/big"
 	"net/url"
@@ -353,26 +354,35 @@ func phpRawURLEncode(s string) string {
 //
 // 用 crypto/rand：这个函数同时用于节点密钥、中转 client UUID/trojan 密码，
 // 都是网络凭据，不能用 math/rand（全局状态可被观测/预测）。
-func randomAlnum(n int) string {
+//
+// 熵源失败返回 error，绝不回退到弱随机：调用方必须把失败当作请求失败处理。
+func randomAlnum(n int) (string, error) {
 	const alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	if n < 0 {
+		return "", fmt.Errorf("admin: 随机串长度不能为负: %d", n)
+	}
 	b := make([]byte, n)
 	for i := range b {
-		b[i] = alphabet[randIntn(len(alphabet))]
+		v, err := randIntn(len(alphabet))
+		if err != nil {
+			return "", err
+		}
+		b[i] = alphabet[v]
 	}
-	return string(b)
+	return string(b), nil
 }
 
-// randIntn 返回 [0,n) 的密码学随机数（中转 UUID/密钥用）。
-// 熵源失败直接 panic：继续签发可预测的凭据比停服更危险。
-func randIntn(n int) int {
+// randIntn 返回 [0,n) 的密码学随机数（节点密钥/中转凭据用）。
+// 熵源失败返回 error，由调用方上报，不静默降级。
+func randIntn(n int) (int, error) {
 	if n <= 0 {
-		return 0
+		return 0, fmt.Errorf("admin: 随机数上界必须为正: %d", n)
 	}
 	v, err := rand.Int(rand.Reader, big.NewInt(int64(n)))
 	if err != nil {
-		panic("admin: 生成随机数失败: " + err.Error())
+		return 0, fmt.Errorf("admin: 读取密码学随机源: %w", err)
 	}
-	return int(v.Int64())
+	return int(v.Int64()), nil
 }
 
 // nodeFloatPtr 把 decimal 字符串按 PHP (float) 输出（nil → null）。

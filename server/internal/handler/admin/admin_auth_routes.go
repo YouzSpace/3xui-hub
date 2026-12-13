@@ -138,8 +138,9 @@ func (h *AdminAuthRoutes) Login(c *gin.Context) {
 	h.refreshFromConfig(c.Request.Context())
 
 	ip := c.ClientIP()
-	// 判锁排在查库之前：限流/锁定期内连正确密码也拒，也不做任何凭据比对
+	// 账号/IP 维度的锁排在查库之前：锁定期内连正确密码也拒，也不做任何凭据比对
 	// （爆破方拿不到「密码对了」这个信号，账号是否存在同样不泄露）。
+	// 全站维度不在此列：它只把失败响应升为 429，正确密码仍走完整校验（M11）。
 	// 先判后记：第 N+1 次请求被判限，本次不再计入 IP 窗口（否则窗口会被自己越推越满）。
 	// 开关关闭时 blocked 恒放行（仍会 recordAttempt / recordFailure 记账与审计）。
 	if locked, retryAfter := h.auth.blocked(ip, body.Username); locked {
@@ -215,6 +216,9 @@ func (h *AdminAuthRoutes) mustChangePassword(ctx context.Context, adminID uint64
 // 跳过），改为在失败数到阈值时只写一条汇总（type='system'，带窗口内次数）——
 // issue #142 实测 18,756 行登录失败把审计表占了 92.5%，真正的系统事件被埋。
 func (h *AdminAuthRoutes) loginFailure(c *gin.Context, ip, username, msg string) {
+	// 全站冷却只升级失败响应，不拦截凭据校验：第三方合计的失败不能让正确密码
+	// 也登不进来。进入本次失败前已在冷却中 → 回 429；否则维持 401。
+	cooling, retryAfter := h.auth.globalCoolingDown()
 	ev := h.auth.recordFailure(ip, username)
 	c.Set(httpx.OpLogSkipKey, true)
 	if ev != nil && h.auditLogin != nil {
@@ -222,6 +226,10 @@ func (h *AdminAuthRoutes) loginFailure(c *gin.Context, ip, username, msg string)
 		if err := h.auditLogin(context.Background(), ev); err != nil {
 			log.Printf("记录登录失败汇总失败: %v", err)
 		}
+	}
+	if cooling {
+		h.failLocked(c, retryAfter)
+		return
 	}
 	h.fail(c, msg, 401)
 }
@@ -527,8 +535,9 @@ func (h *AdminAuthRoutes) Google2faEnable(c *gin.Context) {
 	}
 
 	var body struct {
-		Secret string `json:"secret"`
-		OTP    string `json:"otp"`
+		Secret   string `json:"secret"`
+		OTP      string `json:"otp"`
+		Password string `json:"password"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		h.fail(c, "参数错误", 400)
@@ -548,6 +557,19 @@ func (h *AdminAuthRoutes) Google2faEnable(c *gin.Context) {
 	}
 	if strings.TrimSpace(body.OTP) == "" {
 		h.fail(c, "请输入验证码", 400)
+		return
+	}
+
+	// 二次认证：拿到会话不等于能改绑第二因素。与关闭 2FA 同口径按会话身份查库，
+	// 否则被盗会话可以直接把 2FA 覆盖成攻击者的种子（M3）。
+	var passwordHash string
+	if err := h.db.QueryRowContext(c.Request.Context(),
+		"SELECT password FROM admins WHERE id = ?", admin.ID).Scan(&passwordHash); err != nil {
+		h.fail(c, "服务器错误", 500)
+		return
+	}
+	if bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(body.Password)) != nil {
+		h.fail(c, "密码错误", 400)
 		return
 	}
 

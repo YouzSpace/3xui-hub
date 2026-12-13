@@ -33,6 +33,7 @@ const passwordForm = ref({ old_password: '', new_password: '', confirm_password:
 const tfaSecret = ref('')
 const tfaQrUrl = ref('')
 const tfaOtp = ref('')
+const tfaEnablePassword = ref('')
 const tfaDisablePassword = ref('')
 const tfaStep = ref('idle') // idle | scan | verify
 // 二维码优先用后端给的 otpauth:// 链接；后端没给（旧版）时回落到本地按 secret 拼，
@@ -150,6 +151,7 @@ const generate2fa = async () => {
     tfaSecret.value = res.secret
     tfaQrUrl.value = res.qr_url
     tfaOtp.value = ''
+    tfaEnablePassword.value = ''
     tfaStep.value = 'scan'
   } catch (e) {
     toast.error('生成失败')
@@ -165,16 +167,22 @@ const enable2fa = async () => {
     toast.error('请输入6位验证码')
     return
   }
+  if (!tfaEnablePassword.value) {
+    toast.error('请输入当前密码')
+    return
+  }
   saving.value = true
   try {
-    // 必须把 secret 一起提交：后端用它算 TOTP 并落库，只传 otp 会「请先生成密钥」
-    await adminApi.google2faEnable(tfaSecret.value, tfaOtp.value)
+    // 必须把 secret 一起提交：后端用它算 TOTP 并落库，只传 otp 会「请先生成密钥」。
+    // 同时带当前密码：改绑第二因素必须证明是本人操作，不能只凭一个有效会话。
+    await adminApi.google2faEnable(tfaSecret.value, tfaOtp.value, tfaEnablePassword.value)
     toast.success('谷歌验证已启用')
     admin.value.google2fa_enabled = true
     tfaStep.value = 'idle'
     tfaSecret.value = ''
     tfaQrUrl.value = ''
     tfaOtp.value = ''
+    tfaEnablePassword.value = ''
   } catch (e) {
     toast.error(e.message || '验证失败')
   } finally {
@@ -205,6 +213,7 @@ const cancel2fa = () => {
   tfaSecret.value = ''
   tfaQrUrl.value = ''
   tfaOtp.value = ''
+  tfaEnablePassword.value = ''
 }
 
 onMounted(load)
@@ -307,10 +316,13 @@ onActivated(load)
             <p v-else class="st-info">二维码生成失败，请用下方密钥手动添加。</p>
           </div>
           <p class="st-info">2. 或手动输入密钥：<code class="st-tfa-secret">{{ tfaSecret }}</code></p>
-          <p class="st-info">3. 输入应用显示的6位验证码：</p>
+          <p class="st-info">3. 输入应用显示的6位验证码，并确认当前密码：</p>
           <div class="st-tfa-verify">
             <Input v-model="tfaOtp" mono placeholder="000000" maxlength="6" />
             <Button variant="primary" size="sm" :loading="saving" @click="enable2fa">验证并启用</Button>
+          </div>
+          <div class="st-tfa-disable" style="margin-bottom: 12px;">
+            <Input v-model="tfaEnablePassword" type="password" placeholder="当前密码（用于确认本人操作）" />
           </div>
           <Button variant="ghost" size="sm" @click="cancel2fa">取消</Button>
         </div>

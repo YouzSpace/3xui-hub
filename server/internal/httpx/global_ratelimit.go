@@ -396,6 +396,26 @@ func (l *GlobalRateLimiter) Allow(ip string) bool {
 	return l.Check(ip, "", "").Allowed
 }
 
+// Banned 只读查询该 IP 是否处于封禁期（不计数、不写审计、不续期）。
+//
+// 供节点鉴权等「只想在查库/解密前做一次封禁预检」的调用方使用：它们需要
+// 失败计数，但不能把预检本身算作一次请求（否则封禁会被自己无限延期）。
+func (l *GlobalRateLimiter) Banned(ip string) (time.Duration, bool) {
+	if l == nil || ip == "" {
+		return 0, false
+	}
+	now := l.now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.enabled {
+		return 0, false
+	}
+	if b, ok := l.bans[ip]; ok && now.Before(b.until) {
+		return b.until.Sub(now), true
+	}
+	return 0, false
+}
+
 // Check 判断该 IP 本次请求是否放行；超阈值时触发一次封禁并写审计。
 //
 // path/method 只用于审计记录，可为空。

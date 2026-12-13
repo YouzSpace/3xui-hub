@@ -235,6 +235,15 @@ resolve_listen_port() {
 
 # 清理历史 CLI opcache 配置（旧版曾默认开启，之后回退为默认关）
 #
+# 记录「本次安装脚本自己装上的」运行环境，供卸载 --all 判断是否该 purge。
+# 安装前机器上已有 Nginx/MySQL/Redis 时不写记录 —— 卸载不能把别站的运行环境带走。
+mark_runtime_installed() {
+    local f=/etc/3xui-hub/runtime-installed
+    mkdir -p "$(dirname "$f")" 2>/dev/null || true
+    touch "$f" 2>/dev/null || true
+    grep -qx "$1" "$f" 2>/dev/null || printf '%s\n' "$1" >> "$f"
+}
+
 # 安装 Nginx
 install_nginx() {
     if command -v nginx &>/dev/null; then
@@ -251,6 +260,7 @@ install_nginx() {
             apt-get install -y nginx
             ;;
     esac
+    command -v nginx >/dev/null 2>&1 && mark_runtime_installed nginx
 
     systemctl enable nginx
     systemctl start nginx
@@ -619,6 +629,7 @@ install_mysql() {
             systemctl start mariadb 2>/dev/null || systemctl start mysql 2>/dev/null || true
             ;;
     esac
+    command -v mysql >/dev/null 2>&1 && mark_runtime_installed mysql
 
     # 数据库认证：**不动 root**。
     #
@@ -668,7 +679,9 @@ install_redis() {
         return 0
     fi
 
+    local redis_fresh=0
     if ! command -v redis-server &>/dev/null; then
+        redis_fresh=1
         info "安装 Redis..."
         case $PKG_MANAGER in
             yum)
@@ -686,6 +699,7 @@ install_redis() {
         warn "Redis 安装失败，面板仍可正常安装使用（地区调度退化为进程内锁）"
         return 0
     fi
+    [ "$redis_fresh" -eq 1 ] && mark_runtime_installed redis
 
     systemctl enable redis-server 2>/dev/null || systemctl enable redis 2>/dev/null || true
     systemctl start redis-server 2>/dev/null || systemctl start redis 2>/dev/null || true
@@ -1746,7 +1760,7 @@ main() {
     ensure_cloudflare_realip_install
 
     # 兜底 nginx server：未配过的域名断开（不暴露面板）；没证书的机器自动跳过
-    "${HUB_BIN_DIR}/3hub" fix-nginx >/dev/null 2>&1 || true
+    CONTROLHUB_INSTANCE="$INSTANCE" "${HUB_BIN_DIR}/3hub" fix-nginx >/dev/null 2>&1 || true
 
 
     # 备份目录（数据库每日 03:30 定时备份的落盘位置）

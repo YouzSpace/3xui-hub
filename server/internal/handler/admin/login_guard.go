@@ -27,7 +27,9 @@ package admin
 //     重新触发一轮冷却 —— 攻击者被压到「每轮冷却最多再试一次」，正常管理员只要密码
 //     正确就能立刻登录（成功登录不计数、也不清全站窗口，否则握一个合法账号即可刷掉
 //     全站计数）；
-//   - 判定（blocked）排在查库之前 —— 限流/锁定期内连正确密码也拒，且不做任何凭据比对；
+//   - 账号 / IP 维度判定（blocked）排在查库之前 —— 锁定期内连正确密码也拒，且不做任何
+//     凭据比对；全站维度例外：它只把「失败响应」升级为 429，**绝不拦截凭据校验**，
+//     否则任何能制造 100 次失败的第三方都能让正确密码的管理员登不进来（M11 DoS）；
 //   - 账号不存在、密码错误、2FA 输错共用同一套计数（对外文案见 handler）；
 //   - 登录成功清掉账号维度的失败计数（IP / 全站维度不因成功而重置）；
 //   - 计数只在内存（进程重启即清空），惰性清理过期项 + 条目数硬上限，防止被灌大内存；
@@ -431,7 +433,7 @@ func loginUserKey(name, ip string) string {
 //   - user: 失败数到阈值 → 锁 session（默认 900 秒）；
 //   - ip:   窗口内尝试次数到每分钟上限 → 只等本分钟结束（最多 60 秒），不产生长锁；
 //   - ip:   失败滑动窗口内失败数到上限 → 等到最老一次失败滑出窗口（最多一个窗口）；
-//   - 全站: 冷却期内 → 一律拒，等到冷却结束（最长一个冷却，默认 120 秒）。
+//   - 全站: 冷却期内 → 不在这里拒；由 handler 在凭据失败后回 429。正确密码永远放行。
 func (g *loginGuard) blocked(ip, username string) (bool, time.Duration) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -445,11 +447,9 @@ func (g *loginGuard) blocked(ip, username string) (bool, time.Duration) {
 	g.sweepLocked(now)
 
 	var remaining time.Duration
-	// 全站冷却优先：命中时本次请求直接拒，既不查库也不计入任何维度
-	// （handler 在 blocked 之后才查库，这里返回非零 remaining 即可拦住）。
-	if now.Before(g.globalBlockUntil) {
-		remaining = g.globalBlockUntil.Sub(now)
-	}
+	// 全站冷却**不**在这里硬拦：全站失败数是所有来源合计、第三方可控，
+	// 用它拒绝凭据校验会让攻击者把正确密码的管理员一起锁在外面（M11）。
+	// 它只由 loginFailure 用来把失败响应升级为 429。
 	pick := func(e *loginAttempt, threshold int) {
 		if e == nil || threshold <= 0 || e.hits < threshold {
 			return
@@ -626,10 +626,11 @@ func (g *loginGuard) trimIPFailuresLocked(w *loginIPFailureWindow, now time.Time
 
 // recordGlobalFailureLocked 把一次失败推进全站滑动窗口，到阈值即开一轮整站冷却。
 //
-// 冷却到期**不**把窗口清零：窗口里剩下的失败仍算数，所以攻击者冷却一结束再试一次
-// 就会立刻重新触发冷却（每轮最多多试一次）；而正常管理员用正确密码登录不产生失败，
-// 冷却一到期就能进 —— 这就是「冷却 N 秒」而不是「锁到窗口滑空」的原因：
-// 后者会让攻击者的一次冲动变成全站十几分钟登不进。
+// 冷却只影响失败响应的状态码（429），不会拦截正确密码；已在冷却中时后续失败
+// 不会把截止时刻继续后推（避免攻击者用廉价失败无限顺延）。
+//
+// 冷却到期**不**把窗口清零：窗口里剩下的失败仍算数，所以攻击者冷却一结束再失败一次
+// 就会立刻重新触发冷却；正常管理员用正确密码登录不产生失败，随时能进。
 func (g *loginGuard) recordGlobalFailureLocked(now time.Time) {
 	if g.globalFailMax <= 0 || g.globalFailWindow <= 0 {
 		return
@@ -641,9 +642,26 @@ func (g *loginGuard) recordGlobalFailureLocked(now time.Time) {
 	if len(g.globalFailures) > g.globalFailMax {
 		g.globalFailures = g.globalFailures[len(g.globalFailures)-g.globalFailMax:]
 	}
-	if len(g.globalFailures) >= g.globalFailMax {
+	if len(g.globalFailures) >= g.globalFailMax && !now.Before(g.globalBlockUntil) {
 		g.globalBlockUntil = now.Add(g.globalCooldown)
 	}
+}
+
+// globalCoolingDown 返回全站失败冷却是否生效及剩余时长（只读，不计数、不延期）。
+//
+// 用途：handler 在记录失败后据此把响应升级为 429，让爆破方看到整体限速；
+// 正确密码在登录成功路径直接放行，永远不经过这个判定。
+func (g *loginGuard) globalCoolingDown() (bool, time.Duration) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.enabled {
+		return false, 0
+	}
+	now := g.now()
+	if now.Before(g.globalBlockUntil) {
+		return true, g.globalBlockUntil.Sub(now)
+	}
+	return false, 0
 }
 
 // trimGlobalLocked 丢掉全站窗口里滑出的失败时刻（升序切片，从头丢）。

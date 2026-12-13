@@ -16,6 +16,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"controlhub-server/internal/httpx"
 )
 
 // cachePrefixShared 与 collector.cacheKeyPrefix 同口径。
@@ -113,12 +115,15 @@ func newGzipFileImpl(path string) (gzipWriteCloser, error) {
 }
 
 // httpGetImpl 发起 HTTP GET 请求。
-func httpGetImpl(ctx context.Context, url string, timeout time.Duration) ([]byte, error) {
+// client 为 nil 时使用带 SSRF 防护的订阅客户端（可被环境开关放行内网）。
+func httpGetImpl(ctx context.Context, url string, timeout time.Duration, client *http.Client) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return nil, err
 	}
-	client := &http.Client{Timeout: timeout}
+	if client == nil {
+		client = httpx.NewSubscribeClient(timeout)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err

@@ -92,7 +92,11 @@ func (d *NodeDomain) nodeRotateSecret(c *gin.Context) {
 	if !ok {
 		return
 	}
-	secret := randomAlnum(32)
+	secret, err := randomAlnum(32)
+	if err != nil {
+		d.failServer(c, "生成节点密钥", err)
+		return
+	}
 	if err := d.store.SetNodeSecret(ctxOf(c), node.ID, secret); err != nil {
 		d.failServer(c, "轮换节点密钥", err)
 		return
@@ -189,7 +193,12 @@ func (d *NodeDomain) nodeStore(c *gin.Context) {
 	create.TrafficMultiplier = multiplierInput(input["traffic_multiplier"])
 
 	if driverType == "xray" {
-		create.NodeSecret = randomAlnum(32)
+		secret, err := randomAlnum(32)
+		if err != nil {
+			d.failServer(c, "生成节点密钥", err)
+			return
+		}
+		create.NodeSecret = secret
 		// issue #88：host_v6 进 driver_config（nodes 表没这列），空串 = 未配置。
 		create.HostV6 = nodeOptionalString(input, "host_v6")
 		pull := int64(30)
@@ -350,7 +359,11 @@ func (d *NodeDomain) nodeUpdate(c *gin.Context) {
 
 	// xray：确保 node_secret 存在（首次转 xray 时补生成）。
 	if updated.IsXray() && updated.NodeSecret == nil {
-		secret := randomAlnum(32)
+		secret, err := randomAlnum(32)
+		if err != nil {
+			d.failServer(c, "生成节点密钥", err)
+			return
+		}
 		if err := d.store.SetNodeSecret(ctxOf(c), updated.ID, secret); err != nil {
 			d.failServer(c, "生成节点密钥", err)
 			return

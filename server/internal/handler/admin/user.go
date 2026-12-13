@@ -252,8 +252,18 @@ func (d *UserDomain) userStore(c *gin.Context) {
 			in.Email = &s
 		}
 	}
-	in.Token = "sub_" + randomToken(32)
-	in.UUID = randomUUID()
+	token, err := randomToken(32)
+	if err != nil {
+		d.failServer(c, "生成订阅令牌", err)
+		return
+	}
+	in.Token = "sub_" + token
+	uuid, err := randomUUID()
+	if err != nil {
+		d.failServer(c, "生成订阅 UUID", err)
+		return
+	}
+	in.UUID = uuid
 	in.Protocol = "vless"
 	if raw, has := data["protocol"]; has && raw != nil {
 		if s, ok2 := inputString(raw); ok2 {
@@ -611,8 +621,17 @@ func (d *UserDomain) userResetSubscription(c *gin.Context) {
 		return
 	}
 
-	newToken := "sub_" + randomToken(32)
-	newUUID := randomUUID()
+	token, err := randomToken(32)
+	if err != nil {
+		d.failServer(c, "生成订阅令牌", err)
+		return
+	}
+	newToken := "sub_" + token
+	newUUID, err := randomUUID()
+	if err != nil {
+		d.failServer(c, "生成订阅 UUID", err)
+		return
+	}
 	patch := UserPatch{
 		Token: &newToken, TokenSet: true,
 		UUID: &newUUID, UUIDSet: true,

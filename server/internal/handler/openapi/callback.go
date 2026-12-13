@@ -14,12 +14,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+
+	"controlhub-server/internal/httpx"
 )
 
 // dujiaoCallbackPath 回调签名固定路径。
@@ -30,6 +31,7 @@ const dujiaoCallbackPath = "/api/v1/upstream/callback"
 // 对接方可以自己填 callback_url，我们又是主动发起请求的一方——不拦的话
 // 它能让我们去探测内网服务（MySQL/Redis）或云厂商 metadata。
 // 只允许公网 http(s)，回环/私有/链路本地/未指定地址一律拒绝。
+// 域名解析到内网的情况由 callbackClient 的 dial 期拦截兜底。
 func validateCallbackURL(raw string) error {
 	if raw == "" {
 		return fmt.Errorf("回调地址为空")
@@ -46,20 +48,33 @@ func validateCallbackURL(raw string) error {
 	if host == "" {
 		return fmt.Errorf("缺少主机名")
 	}
-	if h := strings.ToLower(host); h == "localhost" {
-		return fmt.Errorf("不允许指向 localhost")
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
-			ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
-			return fmt.Errorf("不允许指向内网/保留地址 %s", host)
-		}
+	if httpx.IsBlockedHost(host) {
+		return fmt.Errorf("不允许指向内网/保留地址 %s", host)
 	}
 	return nil
 }
 
 // callbackClient 回调专用：超时短，避免下游挂了把 goroutine 拖死。
-var callbackClient = &http.Client{Timeout: 10 * time.Second}
+// Transport 在 dial 期拦截内网；最多跟随 2 次重定向（via 达到 3 即拒绝），
+// 且每跳都重新校验目标地址。
+var callbackClient = newCallbackClient()
+
+func newCallbackClient() *http.Client {
+	return &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: httpx.NewSafeTransport(),
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			// via 是已经发出的请求；达到 3 说明已经跳了 2 次，不再继续。
+			if len(via) >= 3 {
+				return fmt.Errorf("重定向次数过多")
+			}
+			if err := validateCallbackURL(req.URL.String()); err != nil {
+				return fmt.Errorf("重定向地址不合法: %w", err)
+			}
+			return nil
+		},
+	}
+}
 
 // notifyDownstream 异步把开通结果推给下游。
 func (s *Service) notifyDownstream(client *Client, callbackURL string, res *CreateOrderResult) {

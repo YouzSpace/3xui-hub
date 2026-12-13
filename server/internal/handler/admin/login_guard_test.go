@@ -721,23 +721,24 @@ func TestLoginGlobalFailureRateBlocksRotatingIPs(t *testing.T) {
 			defaultLoginGlobalFailMax, failures)
 	}
 
-	// 到阈值后：换一个全新 IP、用正确密码也必须 429（判定在查库之前）。
+	// M11：全站冷却只影响失败响应，正确密码必须照常登录（不能第三方锁死管理员）。
 	code, body := postLogin(t, f.h, "203.0.113.200", "admin", "correct-horse", "")
-	if code != http.StatusTooManyRequests {
-		t.Fatalf("全站 %d 次失败后应整站 429，得到 HTTP %d: %s", failures, code, body)
+	if code != http.StatusOK || decodeLogin(t, body).Msg != "登录成功" {
+		t.Fatalf("全站冷却期间正确密码应能登录，得到 HTTP %d: %s", code, body)
 	}
-	if got := decodeLogin(t, body); got.Code != 429 || !strings.Contains(got.Msg, "登录失败次数过多") {
-		t.Fatalf("全站限流响应应为 code 429 + 现有文案，得到 %+v", got)
+	// 失败请求则被升级为 429，证明全站窗口仍在工作。
+	if code, body := postLogin(t, f.h, "203.0.113.202", "admin", "wrong-password", ""); code != http.StatusTooManyRequests {
+		t.Fatalf("全站冷却期间失败请求应 429，得到 HTTP %d: %s", code, body)
 	}
 
-	// 冷却期内的请求一律拒，且被拒的请求不再累计失败（否则冷却会被自己无限顺延）。
+	// 冷却期内连续正确登录都放行，且成功登录不写入全站失败窗口。
 	for i := 1; i <= 5; i++ {
-		if code, body := postLogin(t, f.h, "203.0.113.201", "admin", "correct-horse", ""); code != http.StatusTooManyRequests {
-			t.Fatalf("冷却期内第 %d 次请求应 429，得到 HTTP %d: %s", i, code, body)
+		if code, body := postLogin(t, f.h, "203.0.113.201", "admin", "correct-horse", ""); code != http.StatusOK {
+			t.Fatalf("冷却期内第 %d 次正确密码应 200，得到 HTTP %d: %s", i, code, body)
 		}
 	}
 	if got := len(f.h.auth.globalFailures); got != defaultLoginGlobalFailMax {
-		t.Fatalf("冷却期内的请求不应计入全站窗口，窗口应有 %d 条，实际 %d 条", defaultLoginGlobalFailMax, got)
+		t.Fatalf("正确登录不应计入全站窗口，窗口应有 %d 条，实际 %d 条", defaultLoginGlobalFailMax, got)
 	}
 }
 
@@ -772,8 +773,15 @@ func TestLoginGlobalFailureCountsEmptyUsername(t *testing.T) {
 	for i := 1; i <= 3; i++ {
 		postLogin(t, f.h, "198.18.3."+itoa(i), "", "x", "")
 	}
-	if code, body := postLogin(t, f.h, "203.0.113.215", "admin", "correct-horse", ""); code != http.StatusTooManyRequests {
-		t.Fatalf("空用户名的失败也应计入全站窗口，第 4 次应 429，得到 HTTP %d: %s", code, body)
+	if cooling, _ := f.h.auth.globalCoolingDown(); !cooling {
+		t.Fatal("空用户名的失败也应计入全站窗口并触发冷却")
+	}
+	// 正确密码不受全站冷却影响；失败请求才回 429。
+	if code, body := postLogin(t, f.h, "203.0.113.215", "admin", "correct-horse", ""); code != http.StatusOK {
+		t.Fatalf("全站冷却期间正确密码应 200，得到 HTTP %d: %s", code, body)
+	}
+	if code, body := postLogin(t, f.h, "203.0.113.216", "admin", "wrong-password", ""); code != http.StatusTooManyRequests {
+		t.Fatalf("全站冷却期间失败请求应 429，得到 HTTP %d: %s", code, body)
 	}
 }
 
@@ -789,30 +797,67 @@ func TestLoginGlobalCooldownExpiresAndRecovers(t *testing.T) {
 	for i := 1; i <= 3; i++ {
 		postLogin(t, f.h, "198.18.2."+itoa(i), "ghost"+itoa(i), "x", "")
 	}
-	if code, body := postLogin(t, f.h, ip, "admin", "correct-horse", ""); code != http.StatusTooManyRequests {
-		t.Fatalf("全站 3 次失败后应 429，得到 HTTP %d: %s", code, body)
+	// 正确密码始终可登录；失败请求在冷却期回 429。
+	if code, body := postLogin(t, f.h, ip, "admin", "correct-horse", ""); code != http.StatusOK {
+		t.Fatalf("全站冷却期间正确密码应 200，得到 HTTP %d: %s", code, body)
+	}
+	if code, body := postLogin(t, f.h, ip, "admin", "wrong-password", ""); code != http.StatusTooManyRequests {
+		t.Fatalf("全站冷却期间失败请求应 429，得到 HTTP %d: %s", code, body)
 	}
 
-	// 冷却 30 秒：29 秒时仍拒。
+	// 冷却 30 秒：29 秒时失败仍 429，正确密码仍 200。
 	f.clock.advance(29 * time.Second)
-	if code, body := postLogin(t, f.h, ip, "admin", "correct-horse", ""); code != http.StatusTooManyRequests {
-		t.Fatalf("冷却未到期（29s）应仍 429，得到 HTTP %d: %s", code, body)
+	if code, body := postLogin(t, f.h, ip, "admin", "wrong-password", ""); code != http.StatusTooManyRequests {
+		t.Fatalf("冷却未到期（29s）失败应仍 429，得到 HTTP %d: %s", code, body)
 	}
-	// 冷却到期自动恢复：正确密码能直接登录（成功登录不计数，也不清窗口）。
+	if code, body := postLogin(t, f.h, ip, "admin", "correct-horse", ""); code != http.StatusOK {
+		t.Fatalf("冷却未到期（29s）正确密码应 200，得到 HTTP %d: %s", code, body)
+	}
+	// 冷却到期：失败回到 401（这次失败会触发新一轮冷却），正确密码仍可登录。
 	f.clock.advance(2 * time.Second)
-	if code, body := postLogin(t, f.h, ip, "admin", "correct-horse", ""); code != http.StatusOK ||
-		decodeLogin(t, body).Msg != "登录成功" {
-		t.Fatalf("冷却到期（31s）后应恢复登录，得到 HTTP %d: %s", code, body)
-	}
-
-	// 窗口内失败数仍在上限之上：攻击者下一次失败会立刻重新触发一轮冷却，
-	// 也就是每轮冷却最多只能多试一次。
 	if code, body := postLogin(t, f.h, ip, "ghost-retry", "x", ""); code != http.StatusUnauthorized ||
 		decodeLogin(t, body).Code != 401 {
-		t.Fatalf("重新触发前的这次失败应回 401，得到 HTTP %d: %s", code, body)
+		t.Fatalf("冷却到期后的失败应回 401，得到 HTTP %d: %s", code, body)
 	}
-	if code, body := postLogin(t, f.h, ip, "admin", "correct-horse", ""); code != http.StatusTooManyRequests {
-		t.Fatalf("窗口内仍有 3 次失败，再失败一次应立刻重新开冷却，得到 HTTP %d: %s", code, body)
+	if code, body := postLogin(t, f.h, ip, "admin", "correct-horse", ""); code != http.StatusOK ||
+		decodeLogin(t, body).Msg != "登录成功" {
+		t.Fatalf("冷却到期后正确密码应恢复登录，得到 HTTP %d: %s", code, body)
+	}
+	// 窗口内失败数仍在上限之上：再失败一次会立刻进入新一轮冷却。
+	if code, body := postLogin(t, f.h, ip, "ghost-retry-2", "x", ""); code != http.StatusTooManyRequests {
+		t.Fatalf("窗口内仍有失败，再失败一次应 429，得到 HTTP %d: %s", code, body)
+	}
+}
+
+// TestLoginGlobalCooldownNotExtendedByFailures 冷却期内的失败不能把截止时刻继续后推。
+func TestLoginGlobalCooldownNotExtendedByFailures(t *testing.T) {
+	clock := &fakeClock{t: time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)}
+	g := newLoginGuard(5, 900*time.Second, clock.now)
+	g.globalFailMax = 3
+	g.globalFailWindow = 5 * time.Minute
+	g.globalCooldown = 30 * time.Second
+
+	for i := 1; i <= 3; i++ {
+		g.recordFailure("198.18.4."+itoa(i), "ghost"+itoa(i))
+	}
+	if cooling, _ := g.globalCoolingDown(); !cooling {
+		t.Fatal("3 次失败后应进入冷却")
+	}
+	until := g.globalBlockUntil
+	clock.advance(10 * time.Second)
+	g.recordFailure("198.18.4.10", "ghost-extra")
+	if !g.globalBlockUntil.Equal(until) {
+		t.Fatalf("冷却期内的失败不应顺延截止时刻：%v -> %v", until, g.globalBlockUntil)
+	}
+}
+
+func TestLoginGlobalCoolingDownRespectsDisabled(t *testing.T) {
+	clock := &fakeClock{t: time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)}
+	g := newLoginGuard(5, 900*time.Second, clock.now)
+	g.globalBlockUntil = clock.now().Add(time.Minute)
+	g.enabled = false
+	if cooling, _ := g.globalCoolingDown(); cooling {
+		t.Fatal("限流关闭后 globalCoolingDown 应为 false")
 	}
 }
 

@@ -258,7 +258,7 @@ func TestStd02ThirdPartyFetch(t *testing.T) {
 	}))
 	defer bad.Close()
 
-	r := std02Runner(t, db, now, CommandDeps{})
+	r := std02Runner(t, db, now, CommandDeps{HTTPClient: good.Client()})
 	mustExecTask(t, db, "INSERT INTO third_party_subs (id, name, url, enabled, node_count, last_status, cached_links) VALUES (1,'good',?,1,0,'pending',NULL)", good.URL)
 	mustExecTask(t, db, "INSERT INTO third_party_subs (id, name, url, enabled, node_count, last_status, cached_links) VALUES (2,'bad',?,1,0,'success','stale-link')", bad.URL)
 	mustExecTask(t, db, "INSERT INTO third_party_subs (id, name, url, enabled, node_count, last_status) VALUES (3,'disabled',?,0,0,'pending')", bad.URL)
@@ -302,6 +302,24 @@ func TestStd02ThirdPartyFetch(t *testing.T) {
 	}
 }
 
+// TestStd02ThirdPartyFetchRejectsPrivateByDefault：未注入客户端时必须用带
+// SSRF 防护的默认客户端，127.0.0.1 的订阅源要直接失败。
+func TestStd02ThirdPartyFetchRejectsPrivateByDefault(t *testing.T) {
+	t.Setenv("CONTROLHUB_ALLOW_PRIVATE_SUBSCRIBE", "")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "dmxlc3M6Ly91dWlkQGV4YW1wbGUuY29tOjQ0MyNKUDE=")
+	}))
+	defer srv.Close()
+
+	_, err := httpGetImpl(context.Background(), srv.URL, 3*time.Second, nil)
+	if err == nil {
+		t.Fatal("默认客户端访问 127.0.0.1 必须失败")
+	}
+	if !strings.Contains(strings.ToLower(err.Error()), "ssrf") {
+		t.Fatalf("错误应包含 ssrf，实际: %v", err)
+	}
+}
+
 // ─────────── 出站订阅刷新 ───────────
 
 // TestStd02RefreshOutboundSubs：内容变化才 bump config_version；未到期跳过。
@@ -318,6 +336,7 @@ func TestStd02RefreshOutboundSubs(t *testing.T) {
 
 	var bumped []uint64
 	r := std02Runner(t, db, now, CommandDeps{
+		HTTPClient: srv.Client(),
 		BumpConfigVersion: func(_ context.Context, nodeID uint64) (int64, error) {
 			bumped = append(bumped, nodeID)
 			return 7, nil

@@ -75,7 +75,10 @@ func (h *Handler) now() time.Time {
 func (h *Handler) NodeAuth() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		secret := c.GetHeader("X-Node-Secret")
-		node, err := h.authenticate(c.Request.Context(), secret)
+		// 把真实来源 IP 带进 context：Repo.Authenticate 用它做失败节流。
+		// gin 的可信代理白名单已在 cmd/server 配置，ClientIP 不接受公网伪造的 XFF。
+		ctx := WithClientIP(c.Request.Context(), c.ClientIP())
+		node, err := h.authenticate(ctx, secret)
 		if err != nil {
 			switch {
 			case errors.Is(err, ErrMissingSecret):

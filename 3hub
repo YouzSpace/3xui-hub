@@ -7,6 +7,9 @@ VERSION="1.0.0"
 # 允许环境变量覆盖安装目录 / .env 路径：仅为离线验证和特殊布局，正常部署不设置，
 # 行为与写死时完全一致。
 INSTALL_DIR="${INSTALL_DIR:-/www/wwwroot/3xui-hub}"
+# 实例后缀：install.sh 以 CONTROLHUB_INSTANCE=... 调用内部命令（fix-nginx 等），
+# 这里先映射到全局 INSTANCE；deploy_layout_init 还会从 shared/.instance 兜底恢复。
+INSTANCE="${CONTROLHUB_INSTANCE:-${INSTANCE:-}}"
 # 运行时环境文件（Go 后端读仓库根 .env；install.sh 生成、3hub 改 APP_URL 都落这里）
 # 先记录调用方是否显式覆盖：update 走 tar 包新布局时，未显式覆盖就改用 shared/.env，
 # 其它 16 个命令仍按 INSTALL_DIR 计算，保持原行为。
@@ -132,9 +135,9 @@ nginx_conf_path() {
     if [ -n "${HUB_NGINX_CONF:-}" ]; then
         echo "${HUB_NGINX_CONF}"
     elif [ -d /www/server/panel ] || [ -d /www/server/nginx ]; then
-        echo "/www/server/panel/vhost/nginx/3xui-hub.conf"
+        echo "/www/server/panel/vhost/nginx/3xui-hub${INSTANCE:+-${INSTANCE}}.conf"
     else
-        echo "/etc/nginx/conf.d/3xui-hub.conf"
+        echo "/etc/nginx/conf.d/3xui-hub${INSTANCE:+-${INSTANCE}}.conf"
     fi
 }
 
@@ -179,7 +182,8 @@ _ensure_aux_nginx_files() {
     local dir realip guard ip
     dir="$(nginx_confd_dir)"
     realip="$dir/zz-cloudflare-realip.conf"
-    guard="$dir/zz-panel-login-guard.conf"
+    # 登录限流按实例隔离：旁路实例与主实例的 rate/zone 互不覆盖。
+    guard="$dir/zz-panel-login-guard${INSTANCE:+-${INSTANCE}}.conf"
     mkdir -p "$dir" 2>/dev/null || return 1
 
     local t1="$realip.new" t2="$guard.new"
@@ -218,7 +222,7 @@ GUARD
 # 不加这道，误删该文件会让 nginx 重启直接失败（zero size shared memory zone）。
 nginx_guard_selfcheck() {
     local conf guard
-    conf="$(nginx_conf_path)"; guard="$(nginx_confd_dir)/zz-panel-login-guard.conf"
+    conf="$(nginx_conf_path)"; guard="$(nginx_confd_dir)/zz-panel-login-guard${INSTANCE:+-${INSTANCE}}.conf"
     [ -f "$conf" ] || return 0
     grep -q 'zone=panel_login' "$conf" 2>/dev/null || return 0
     [ -f "$guard" ] && return 0
@@ -558,7 +562,7 @@ migrate_nginx_xff() {
     main_conf="$(nginx_conf_path)"
     dir="$(dirname "$main_conf")"
     stamp="$(date +%Y%m%d%H%M%S)"
-    for conf in "${dir}/3xui-hub.conf" "${dir}/3xui-hub-domains.conf"; do
+    for conf in "$main_conf" "${dir}/3xui-hub-domains.conf"; do
         [ -f "$conf" ] || continue
         _migrate_xff_in_file "$conf" "$stamp"
         rc=$?
@@ -2127,7 +2131,7 @@ cmd_fix_nginx() {
         echo -e "${GREEN}nginx -t 通过${NC}"
         echo -e "  当前: $(nginx_conf_path)"
         echo -e "  真实IP还原: $(nginx_confd_dir)/zz-cloudflare-realip.conf"
-        echo -e "  登录限流:   $(nginx_confd_dir)/zz-panel-login-guard.conf"
+        echo -e "  登录限流:   $(nginx_confd_dir)/zz-panel-login-guard${INSTANCE:+-${INSTANCE}}.conf"
         return 0
     fi
     echo -e "${RED}nginx -t 未通过${NC}，请检查 $(nginx_conf_path)"
@@ -2302,11 +2306,25 @@ nginx_conf_outdated() {
 # 也是这么教的；两处各写一份只会随时间漂移（哪个删了哪个没删）。
 # 同 fix-nginx 的思路：3hub 是入口，不是第二份实现。
 cmd_uninstall() {
-    local SCRIPT="${INSTALL_DIR}/uninstall.sh"
+    # 先识别部署布局：新布局的脚本在 <root>/current/uninstall.sh，旧源码树在
+    # INSTALL_DIR/uninstall.sh。以前这里直接取默认 /www/wwwroot/...，新布局机器
+    # 上 `3hub uninstall` 永远报「未找到卸载脚本」而什么都不删（M9）。
+    local ORIG_INSTALL_DIR="$INSTALL_DIR" SCRIPT
+    local ROOT_ARG=() INSTANCE_ARG=()
+    if deploy_layout_init && { [ -L "$CURRENT_LINK" ] || [ -d "$RELEASES_DIR" ]; }; then
+        SCRIPT="${INSTALL_DIR}/uninstall.sh"
+        ROOT_ARG=(CONTROLHUB_ROOT="$ROOT_DIR")
+        INSTANCE_ARG=(CONTROLHUB_INSTANCE="$INSTANCE")
+    else
+        SCRIPT="${ORIG_INSTALL_DIR}/uninstall.sh"
+        # 旧源码树显式钉住根，避免 uninstall.sh 在同机有新布局时误卸载 /opt/controlhub。
+        ROOT_ARG=(CONTROLHUB_ROOT="$ORIG_INSTALL_DIR")
+        INSTANCE_ARG=(CONTROLHUB_INSTANCE="")
+    fi
 
     if [ ! -f "$SCRIPT" ]; then
         echo -e "${RED}未找到卸载脚本: ${SCRIPT}${NC}"
-        echo "面板目录可能已被删除，或安装路径不是 ${INSTALL_DIR}。"
+        echo "面板目录可能已被删除，或安装路径不是 ${SCRIPT%/uninstall.sh}。"
         return 1
     fi
 
@@ -2321,7 +2339,7 @@ cmd_uninstall() {
         echo ""
     fi
 
-    bash "$SCRIPT" "$@"
+    env "${ROOT_ARG[@]}" "${INSTANCE_ARG[@]}" bash "$SCRIPT" "$@"
 }
 
 # 修改管理员账号

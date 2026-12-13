@@ -324,3 +324,38 @@ func containsAll(s string, subs ...string) bool {
 	}
 	return true
 }
+
+// TestGlobalRateLimiterBannedWithoutCounting 钉死只读预检语义：
+// Banned 不计数、不续期，封禁到期后自动恢复；供节点鉴权在查库前使用（M12）。
+func TestGlobalRateLimiterBannedWithoutCounting(t *testing.T) {
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	l := NewGlobalRateLimiter(GlobalRateOptions{PerMinute: 1, BanMinutes: 5, Now: clock})
+
+	if _, banned := l.Banned("203.0.113.9"); banned {
+		t.Fatal("未触发封禁时 Banned 应为 false")
+	}
+	if !l.Allow("203.0.113.9") {
+		t.Fatal("第一次请求应放行")
+	}
+	if l.Allow("203.0.113.9") {
+		t.Fatal("第二次请求应触发封禁")
+	}
+	retry, banned := l.Banned("203.0.113.9")
+	if !banned || retry <= 0 {
+		t.Fatalf("封禁期内 Banned 应返回 true + 剩余时长，得到 banned=%v retry=%v", banned, retry)
+	}
+	// 反复预检不能把封禁时间越推越长。
+	for i := 0; i < 10; i++ {
+		if _, again := l.Banned("203.0.113.9"); !again {
+			t.Fatal("封禁期内重复预检不应解除封禁")
+		}
+	}
+	if later, _ := l.Banned("203.0.113.9"); later > retry {
+		t.Fatalf("Banned 不应延长封禁：%v > %v", later, retry)
+	}
+	now = now.Add(6 * time.Minute)
+	if _, banned := l.Banned("203.0.113.9"); banned {
+		t.Fatal("封禁到期后 Banned 应恢复 false")
+	}
+}

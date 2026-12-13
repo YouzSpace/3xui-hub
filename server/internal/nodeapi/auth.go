@@ -26,9 +26,17 @@ var (
 )
 
 // Authenticate 校验密钥并返回节点。secret 为空 → ErrMissingSecret。
+//
+// 非空 secret 先做一次「来源 IP 是否已被封禁」的只读预检：封禁期间直接拒绝，
+// 不再查节点表、不再做 O(N) 次解密。只有鉴权失败才计入失败节流，合法节点
+// 用正确 secret 永远不会被计数（M12）。
 func (r *Repo) Authenticate(ctx context.Context, secret string, key []byte) (Node, error) {
 	if secret == "" {
 		return Node{}, ErrMissingSecret
+	}
+	ip := clientIPFromContext(ctx)
+	if r.authBlocked(ip) {
+		return Node{}, ErrInvalidSecret
 	}
 
 	nodes, err := r.XrayNodes(ctx)
@@ -38,6 +46,7 @@ func (r *Repo) Authenticate(ctx context.Context, secret string, key []byte) (Nod
 	if node, ok := matchNodeSecret(nodes, secret, key); ok {
 		return node, nil
 	}
+	r.noteAuthFailure(ip)
 	return Node{}, ErrInvalidSecret
 }
 

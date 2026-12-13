@@ -20,6 +20,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"strings"
 	"time"
@@ -339,19 +340,19 @@ func validateSummary(errs []string) string {
 
 // randomToken 对齐 Laravel Str::random($n)：[A-Za-z0-9]，熵源用 crypto/rand
 // （PHP 的 Str::random 走 random_bytes，是 CSPRNG；用户订阅令牌不能用 math/rand）。
-func randomToken(n int) string {
+//
+// 熵源失败返回 error，绝不回退到 math/rand 或时间戳签发可预测的订阅令牌。
+func randomToken(n int) (string, error) {
 	const alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	buf := make([]byte, n)
 	if _, err := randRead(buf); err != nil {
-		// 熵源失败时交给 randomAlnum 重试 crypto/rand；仍失败会 panic，
-		// 绝不再退回 math/rand 签发可预测的订阅令牌。
-		return randomAlnum(n)
+		return "", fmt.Errorf("admin: 生成订阅令牌随机源: %w", err)
 	}
 	out := make([]byte, n)
 	for i := range buf {
 		out[i] = alphabet[int(buf[i])%len(alphabet)]
 	}
-	return string(out)
+	return string(out), nil
 }
 
 // bcryptHash 对齐 Hash::make（cost 取 BCRYPT_ROUNDS，默认 12）。

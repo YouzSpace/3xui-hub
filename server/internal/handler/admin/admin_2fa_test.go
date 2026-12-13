@@ -20,6 +20,7 @@ import (
 	"encoding/base32"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -32,6 +33,7 @@ import (
 	"controlhub-server/internal/httpx"
 
 	"github.com/gin-gonic/gin"
+	"golang.org/x/crypto/bcrypt"
 )
 
 // adminCtxKeyForTest 与 httpx 内部注入管理员用的 gin.Context 键保持一致
@@ -224,12 +226,16 @@ func TestGoogle2faEnable_AcceptsGeneratedSecretAndOTP(t *testing.T) {
 	}
 	code := totpCode(key, now.Unix()/30)
 
-	rec := &execRecorder{}
+	pwHash, err := bcrypt.GenerateFromPassword([]byte("admin-password"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("生成测试口令哈希失败: %v", err)
+	}
+	rec := &execRecorder{passwordHash: string(pwHash)}
 	h.db = openFakeDB(t, rec)
 
 	en := newTestRouter("/en", withAdmin(&httpx.AdminIdentity{ID: 1, Username: "zoe"},
 		func(c *gin.Context) { h.Google2faEnable(c) }))
-	out = postJSON(t, en, "/en", map[string]any{"secret": secret, "otp": code})
+	out = postJSON(t, en, "/en", map[string]any{"secret": secret, "otp": code, "password": "admin-password"})
 	if codeOf(out) != 0 {
 		t.Fatalf("带正确 secret+otp 应启用成功，实际 code=%v msg=%v", out["code"], out["msg"])
 	}
@@ -265,11 +271,15 @@ func TestGoogle2faEnable_EncryptsSecretWithAppKey(t *testing.T) {
 	}
 	code := totpCode(key, now.Unix()/30)
 
-	rec := &execRecorder{}
+	pwHash, err := bcrypt.GenerateFromPassword([]byte("admin-password"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("生成测试口令哈希失败: %v", err)
+	}
+	rec := &execRecorder{passwordHash: string(pwHash)}
 	h.db = openFakeDB(t, rec)
 	en := newTestRouter("/en", withAdmin(&httpx.AdminIdentity{ID: 1, Username: "zoe"},
 		func(c *gin.Context) { h.Google2faEnable(c) }))
-	out = postJSON(t, en, "/en", map[string]any{"secret": secret, "otp": code})
+	out = postJSON(t, en, "/en", map[string]any{"secret": secret, "otp": code, "password": "admin-password"})
 	if codeOf(out) != 0 {
 		t.Fatalf("带正确 secret+otp 应启用成功，实际 code=%v msg=%v", out["code"], out["msg"])
 	}
@@ -289,6 +299,46 @@ func TestGoogle2faEnable_EncryptsSecretWithAppKey(t *testing.T) {
 	}
 }
 
+// TestGoogle2faEnable_RequiresPassword 钉死 M3：只凭一个有效管理会话不能改绑第二因素。
+func TestGoogle2faEnable_RequiresPassword(t *testing.T) {
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	h := &AdminAuthRoutes{now: func() time.Time { return now }}
+	gen := newTestRouter("/gen", withAdmin(&httpx.AdminIdentity{ID: 1, Username: "zoe"},
+		func(c *gin.Context) { h.Google2faGenerate(c) }))
+	secret, _ := dataOf(t, postJSON(t, gen, "/gen", nil))["secret"].(string)
+	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(secret)
+	if err != nil {
+		t.Fatalf("secret 解码失败: %v", err)
+	}
+	code := totpCode(key, now.Unix()/30)
+
+	pwHash, err := bcrypt.GenerateFromPassword([]byte("admin-password"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("生成测试口令哈希失败: %v", err)
+	}
+	for name, body := range map[string]map[string]any{
+		"缺少密码": {"secret": secret, "otp": code},
+		"错误密码": {"secret": secret, "otp": code, "password": "wrong-password"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := &execRecorder{passwordHash: string(pwHash)}
+			h.db = openFakeDB(t, rec)
+			en := newTestRouter("/en", withAdmin(&httpx.AdminIdentity{ID: 1, Username: "zoe"},
+				func(c *gin.Context) { h.Google2faEnable(c) }))
+			out := postJSON(t, en, "/en", body)
+			if codeOf(out) == 0 {
+				t.Fatalf("%s 不应启用 2FA", name)
+			}
+			if !strings.Contains(msgOf(out), "密码错误") {
+				t.Fatalf("%s 应提示密码错误，实际 %q", name, msgOf(out))
+			}
+			if len(rec.calls) != 0 {
+				t.Fatalf("%s 不应写库，实际 %+v", name, rec.calls)
+			}
+		})
+	}
+}
+
 // ---- 假驱动：只用于精确断言「谁写了什么」 ----
 
 type execCall struct {
@@ -299,6 +349,8 @@ type execCall struct {
 type execRecorder struct {
 	mu    sync.Mutex
 	calls []execCall
+	// passwordHash 是 SELECT password FROM admins WHERE id=? 的返回值。
+	passwordHash string
 }
 
 var (
@@ -360,5 +412,25 @@ func (c *fake2faConn) ExecContext(_ context.Context, query string, args []driver
 }
 
 func (c *fake2faConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
+	if strings.Contains(query, "SELECT password FROM admins WHERE id = ?") {
+		return &singleValueRows{value: c.rec.passwordHash}, nil
+	}
 	return nil, fmt.Errorf("本测试不应发起查询: %s", query)
+}
+
+// singleValueRows 是一条 `SELECT password ...` 的假结果集。
+type singleValueRows struct {
+	value string
+	done  bool
+}
+
+func (r *singleValueRows) Columns() []string { return []string{"password"} }
+func (r *singleValueRows) Close() error      { return nil }
+func (r *singleValueRows) Next(dest []driver.Value) error {
+	if r.done {
+		return io.EOF
+	}
+	r.done = true
+	dest[0] = r.value
+	return nil
 }

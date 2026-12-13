@@ -80,7 +80,7 @@ func (r *commandRunner) runThirdPartyFetch(ctx context.Context) error {
 // fetchThirdPartyLinks 拉取第三方订阅并解析节点链接。
 func (r *commandRunner) fetchThirdPartyLinks(ctx context.Context, url string) ([]string, error) {
 	// 订阅内容通常是 base64 编码的 URI 列表
-	body, err := httpGet(ctx, url, 15*time.Second)
+	body, err := r.httpGet(ctx, url, 15*time.Second)
 	if err != nil {
 		return nil, err
 	}

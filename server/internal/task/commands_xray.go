@@ -189,7 +189,7 @@ func (r *commandRunner) runXrayRefreshOutboundSubs(ctx context.Context) error {
 
 // fetchOutboundSub 拉取出站订阅并解析出站列表。
 func (r *commandRunner) fetchOutboundSub(ctx context.Context, url string) ([]map[string]any, error) {
-	body, err := httpGet(ctx, url, 30*time.Second)
+	body, err := r.httpGet(ctx, url, 30*time.Second)
 	if err != nil {
 		return nil, err
 	}

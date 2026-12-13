@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"controlhub-server/internal/groupdispatch"
+	"controlhub-server/internal/httpx"
 	"controlhub-server/internal/protocol"
 )
 
@@ -30,10 +31,15 @@ type Repo struct {
 	// 回执里有节点证书私钥，明文存 30 天等于把私钥交给所有只读库的人。
 	// 为空（测试 / 未注入）时保持明文，读取侧兼容两种形态。
 	ResultKey []byte
+	// authLimiter 是节点鉴权失败节流（按来源 IP）。nil = 不启用（测试/旧构造）。
+	// 合法节点用正确 secret 永远不会被计数；只有鉴权失败才记一次。
+	authLimiter *httpx.GlobalRateLimiter
 }
 
 // NewRepo 构造 Repo。
-func NewRepo(db *sql.DB) *Repo { return &Repo{DB: db} }
+func NewRepo(db *sql.DB) *Repo {
+	return &Repo{DB: db, authLimiter: newAuthFailureLimiterFromEnv()}
+}
 
 func (r *Repo) now() time.Time {
 	if r.Now != nil {

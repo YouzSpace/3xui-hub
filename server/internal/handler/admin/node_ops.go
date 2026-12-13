@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -21,6 +20,7 @@ import (
 
 	"controlhub-server/internal/driver/threexui"
 	"controlhub-server/internal/driver/xray"
+	"controlhub-server/internal/httpx"
 )
 
 // RealNodeOps 实现 NodeOps 接口。
@@ -326,7 +326,7 @@ func (o *RealNodeOps) OutboundSubFetch(ctx context.Context, rawURL string) ([]an
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
-	client := &http.Client{Timeout: timeout}
+	client := httpx.NewSubscribeClient(timeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, nil, fmt.Errorf("拉取失败: %w", err)
@@ -392,19 +392,9 @@ func (o *RealNodeOps) SanitizeSubURL(ctx context.Context, rawURL string) (string
 	return trimmed, nil
 }
 
-// isPrivateOrLoopback 判断 host 是否为内网/回环地址。
+// isPrivateOrLoopback 判断 host 是否为内网/回环地址（实现见 httpx.IsBlockedHost）。
 func isPrivateOrLoopback(host string) bool {
-	// 去掉 IPv6 括号
-	host = strings.Trim(host, "[]")
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
-	}
-	// hostname: 检查 localhost / *.local
-	lower := strings.ToLower(host)
-	if lower == "localhost" || strings.HasSuffix(lower, ".local") || strings.HasSuffix(lower, ".internal") {
-		return true
-	}
-	return false
+	return httpx.IsBlockedHost(host)
 }
 
 // ThirdPartyFetch 拉取第三方机场订阅，返回节点链接。
@@ -419,7 +409,7 @@ func (o *RealNodeOps) ThirdPartyFetch(ctx context.Context, rawURL string) ([]str
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
-	client := &http.Client{Timeout: timeout}
+	client := httpx.NewSubscribeClient(timeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("拉取失败: %w", err)
@@ -508,4 +498,3 @@ func (o *RealNodeOps) Manifest(ctx context.Context) (*ManifestAgent, error) {
 	}
 	return nil, nil
 }
-

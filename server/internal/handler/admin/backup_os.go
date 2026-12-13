@@ -17,6 +17,14 @@ import (
 	"strings"
 )
 
+// 备份产物的文件/目录权限。dump、zip、上传的 SQL、.env 里是整库数据与凭据
+// （APP_KEY、数据库密码、证书私钥），只允许运行面板的身份访问；临时目录必须
+// 0700，否则同机任意用户都能读走目录里的备份文件。
+const (
+	backupDirPerm  os.FileMode = 0o700
+	backupFilePerm os.FileMode = 0o600
+)
+
 // ---- BackupTools：mysqldump / mysql ----
 
 // OSBackupTools 用宿主机 CLI 工具做数据库导出/导入。
@@ -36,7 +44,7 @@ func (t *OSBackupTools) ExportDump(ctx context.Context, cfg BackupDBConfig, dest
 	if cfg.Password != "" {
 		cmd.Env = append(os.Environ(), "MYSQL_PWD="+cfg.Password)
 	}
-	f, err := os.OpenFile(destPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+	f, err := os.OpenFile(destPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, backupFilePerm)
 	if err != nil {
 		return fmt.Errorf("创建 dump 文件失败: %w", err)
 	}
@@ -113,7 +121,7 @@ var (
 // includeAcme： acme/（/root/.acme.sh 递归，含账户与续期 conf）
 // 路径不存在时跳过、不报错（非标准部署没有这些目录也要能导出）。
 func (z *OSBackupZip) Build(dumpPath, zipPath, envContents string, includeNginx, includeAcme bool) error {
-	out, err := os.OpenFile(zipPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+	out, err := os.OpenFile(zipPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, backupFilePerm)
 	if err != nil {
 		return err
 	}
@@ -285,7 +293,7 @@ func (z *OSBackupZip) ExtractSQL(zipPath, destSQL string) (string, bool, error) 
 			if err != nil {
 				return "", false, err
 			}
-			out, err := os.OpenFile(destSQL, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+			out, err := os.OpenFile(destSQL, os.O_RDWR|os.O_CREATE|os.O_TRUNC, backupFilePerm)
 			if err != nil {
 				rc.Close()
 				return "", false, err
@@ -365,16 +373,22 @@ func NewOSBackupFiles() *OSBackupFiles {
 }
 
 // TmpDir 返回（并创建）备份临时目录。
+//
+// MkdirAll 不会收紧已存在目录的权限，所以建完再 Chmod 一次：老部署里遗留的
+// 0755 目录（含 dump/.env 临时文件）也要一并收敛到 0700。
 func (s *OSBackupFiles) TmpDir() (string, error) {
-	if err := os.MkdirAll(s.tmpDir, 0o755); err != nil {
-		return "", err
+	if err := os.MkdirAll(s.tmpDir, backupDirPerm); err != nil {
+		return "", fmt.Errorf("创建备份临时目录失败: %w", err)
+	}
+	if err := os.Chmod(s.tmpDir, backupDirPerm); err != nil {
+		return "", fmt.Errorf("收紧备份临时目录权限失败: %w", err)
 	}
 	return s.tmpDir, nil
 }
 
-// WriteFile 写文件。
+// WriteFile 写文件（dump/.env/上传的 SQL 等，含凭据，固定 0600）。
 func (s *OSBackupFiles) WriteFile(path string, data []byte) error {
-	return os.WriteFile(path, data, 0o644)
+	return os.WriteFile(path, data, backupFilePerm)
 }
 
 // ReadFile 读文件。
@@ -419,7 +433,7 @@ func (s *OSBackupFiles) CopyFile(src, dst string) error {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+	out, err := os.OpenFile(dst, os.O_RDWR|os.O_CREATE|os.O_TRUNC, backupFilePerm)
 	if err != nil {
 		return err
 	}

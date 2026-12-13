@@ -11,6 +11,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -117,18 +118,22 @@ type CommandDeps struct {
 	// RealityFailoverState 是 REALITY 切换的跨轮次内存状态（失败计数 / 冷却）。
 	// 为 nil 时命令运行器自建；需要跨运行器共享（如测试多轮调用）时注入。
 	RealityFailoverState *realityFailoverStore
+
+	// HTTPClient 是订阅抓取（third-party:fetch / xray:refresh-outbound-subs）用的
+	// HTTP 客户端。为 nil 时用带 SSRF 防护的订阅客户端；单测注入 httptest 客户端。
+	HTTPClient *http.Client
 }
 
 // ReconcileSummary 是对账命令需要的最小统计（刻意不引用 collector 的类型，避免包耦合）。
 type ReconcileSummary struct {
 	Nodes, Users, Probed int
 	// ProbeFailed 是探测本身失败（超时/5xx/登录态失效）的条数，与 Unknown（探测到了但读不全）分开。
-	ProbeFailed                int
-	Registered, Fixed, Drift   int
-	DriftFixed                 int // 漂移里被自动修复（写回节点并复核一致）的条数
-	DriftSafe, DriftEarlyCut   int
-	DriftLoose                 int
-	Opened, Closed, Unchanged  int
+	ProbeFailed               int
+	Registered, Fixed, Drift  int
+	DriftFixed                int // 漂移里被自动修复（写回节点并复核一致）的条数
+	DriftSafe, DriftEarlyCut  int
+	DriftLoose                int
+	Opened, Closed, Unchanged int
 	// Attached 是「client 已存在但没挂到该协议全部入站」→ 补挂的条数（入站维度对账）。
 	Attached                   int
 	Unknown, Deferred, Foreign int
@@ -141,7 +146,7 @@ type ReconcileSummary struct {
 	// BareBumped 是因此触发重拉的节点数；BareDrift（字段不一致）与 BareStale
 	// （已禁用的残留）只报告，不触发重拉。
 	BareNodes, BareMismatch, BareBumped, BareDrift, BareStale int
-	ElapsedMs                                                int64
+	ElapsedMs                                                 int64
 }
 
 // DriftEarlyCutWarning 是「有用户正被节点提前掐」的告警判定（drift_early_cut>0）。
@@ -337,9 +342,9 @@ func toInt64Value(v any) int64 {
 	return toInt64(v)
 }
 
-// httpGet 发起 HTTP GET 请求。
-func httpGet(ctx context.Context, url string, timeout time.Duration) ([]byte, error) {
-	return httpGetImpl(ctx, url, timeout)
+// httpGet 发起 HTTP GET 请求（订阅抓取用；测试可注入 deps.HTTPClient）。
+func (r *commandRunner) httpGet(ctx context.Context, url string, timeout time.Duration) ([]byte, error) {
+	return httpGetImpl(ctx, url, timeout, r.deps.HTTPClient)
 }
 
 // decodeBase64 base64 解码。

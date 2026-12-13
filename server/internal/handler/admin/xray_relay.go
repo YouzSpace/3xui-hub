@@ -11,7 +11,9 @@ package admin
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
+	"fmt"
 
 	"controlhub-server/internal/driver/xray"
 
@@ -155,11 +157,15 @@ func (d *NodeDomain) ensureXrayRelayClient(c *gin.Context, source, target *NodeR
 		return existing.ClientID, nil
 	}
 
-	clientID := ""
+	var clientID string
 	if inbound.Protocol == "trojan" {
-		clientID = randomAlnum(32)
+		// trojan 凭据就是密码本身，沿用 Str::random(32) 的字母数字形态。
+		clientID, err = randomAlnum(32)
 	} else {
-		clientID = randomUUID()
+		clientID, err = randomUUID()
+	}
+	if err != nil {
+		return "", fmt.Errorf("生成中转凭据: %w", err)
 	}
 	email := truncateRunes("relay_"+uInt64String(source.ID)+"_"+uInt64String(target.ID)+"_"+uInt64String(inbound.ID), 128)
 
@@ -254,9 +260,6 @@ func jsToNative(v any) any {
 	return v
 }
 
-// randByte 由 crypto/rand 提供（与 randomAlnum 同源）。
-func randByte() int { return randIntn(256) }
-
 // sanitizeRelayCustomTag 对齐 validateCustomTag()：长度 + 非空 + 非保留字。
 func sanitizeRelayCustomTag(tag string) string {
 	tag = phpTrimSpaceOnly(tag)
@@ -270,10 +273,13 @@ func sanitizeRelayCustomTag(tag string) string {
 }
 
 // randomUUID 复刻 (string) Str::uuid()（v4 形态）。
-func randomUUID() string {
+//
+// 一次 crypto/rand 取满 16 字节后按 RFC 4122 置版本位（4）与变体位（10xx）；
+// 熵源失败返回 error，不回退到时间戳等可预测来源。
+func randomUUID() (string, error) {
 	var b [16]byte
-	for i := range b {
-		b[i] = byte(randByte())
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("admin: 读取 UUID 随机源: %w", err)
 	}
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
@@ -285,7 +291,7 @@ func randomUUID() string {
 		}
 		out = append(out, hexDigits[v>>4], hexDigits[v&0xf])
 	}
-	return string(out)
+	return string(out), nil
 }
 
 // 编译期断言：确保 context 包在本文件被使用（ctxOf 返回 context.Context）。

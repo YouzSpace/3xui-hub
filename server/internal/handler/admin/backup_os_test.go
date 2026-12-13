@@ -227,3 +227,50 @@ func TestOSBackupZip_Build_FilePerm0600(t *testing.T) {
 		t.Fatalf("备份 zip 权限 = %o，期望 600（含 .env 与 acme 私钥，不能让同机其它用户读）", perm)
 	}
 }
+
+// 备份临时目录里会落 dump.sql / 上传的 SQL / .env 临时副本，目录必须 0700；
+// 老部署遗留的 0755 目录也要在下次 TmpDir 时被收紧（MkdirAll 不会改已存在目录）。
+func TestOSBackupFiles_TmpDirPerm0700(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 的 FileMode.Perm 不反映 ACL，权限断言只在 Linux 有意义")
+	}
+
+	dir := filepath.Join(t.TempDir(), "controlhub-backup")
+	// 预建一个 0755 目录，模拟历史版本留下的宽权限目录
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("预建目录失败: %v", err)
+	}
+
+	s := &OSBackupFiles{tmpDir: dir}
+	got, err := s.TmpDir()
+	if err != nil {
+		t.Fatalf("TmpDir 失败: %v", err)
+	}
+	st, err := os.Stat(got)
+	if err != nil {
+		t.Fatalf("stat 备份临时目录失败: %v", err)
+	}
+	if perm := st.Mode().Perm(); perm != 0o700 {
+		t.Fatalf("备份临时目录权限 = %o，期望 700（目录里有整库 dump / .env 临时文件）", perm)
+	}
+}
+
+// WriteFile 用于落 dump 记录 / 上传的 SQL / .env，成品文件固定 0600。
+func TestOSBackupFiles_WriteFilePerm0600(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 的 FileMode.Perm 不反映 ACL，权限断言只在 Linux 有意义")
+	}
+
+	path := filepath.Join(t.TempDir(), "dump.sql")
+	s := &OSBackupFiles{}
+	if err := s.WriteFile(path, []byte("-- dump\n")); err != nil {
+		t.Fatalf("WriteFile 失败: %v", err)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat 备份文件失败: %v", err)
+	}
+	if perm := st.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("备份文件权限 = %o，期望 600（含数据库 dump / 凭据）", perm)
+	}
+}
