@@ -185,7 +185,9 @@ xray_pid() {
   if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
     local cmd
     cmd="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
-    if [ -z "$cmd" ] || printf '%s' "$cmd" | grep -q 'xray'; then
+    # 用 bash 内建匹配而不是 `printf | grep -q`：pipefail 下 grep 命中即退出会让
+    # printf 收 SIGPIPE，整条管道返回 141，xray 明明在跑也被判成没跑、重复拉起。
+    if [ -z "$cmd" ] || [[ "$cmd" == *xray* ]]; then
       printf '%s' "$pid"
       return 0
     fi

@@ -953,7 +953,7 @@ remote_latest_tag() {
 # 检测更新（以 git tag 为准；commit 哈希仅作版本对应关系的参考）
 cmd_check_update() {
     check_install
-    cd "$INSTALL_DIR"
+    cd "$INSTALL_DIR" || { echo -e "${RED}无法进入 ${INSTALL_DIR}${NC}" >&2; return 1; }
 
     echo -e "${CYAN}检查更新...${NC}"
 
@@ -1908,10 +1908,14 @@ cmd_update_phase2() {
 # 旧源码树布局：unit 缺失时补一份（老 PHP 机器升级时没有 controlhub.service）。
 # 端口沿用 .env 已配置的 LISTEN_ADDR，不能写死 8080。
 _ensure_legacy_unit() {
-    local svc="$1" HUB_PORT
+    local svc="$1" HUB_PORT asset_root
     [ -f "/etc/systemd/system/${svc}.service" ] && return 0
     echo -e "${CYAN}创建 ${svc}.service（老机器升级缺失）...${NC}"
     HUB_PORT=$(hub_listen_port)
+    # 老布局没有 shared/：资产与 geo 落在 ${INSTALL_DIR}/assets。
+    # 这几项不显式传的话，后端按相对路径找 manifest 会落空 —— 节点 agent 静默不升级，
+    # 而服务照常 active、/api/ping 照常 200，只有日志里一行「manifest 里没有 agent 版本号」。
+    asset_root="${INSTALL_DIR}/assets"
     cat > "/etc/systemd/system/${svc}.service" << EOF
 [Unit]
 Description=ControlHub Go 后端（面板 API + 定时调度 + 节点 WS 通道）
@@ -1925,6 +1929,10 @@ Type=simple
 User=root
 WorkingDirectory=${INSTALL_DIR}/server
 Environment=CONFIG_ENV=${ENV_FILE}
+Environment=NODE_ASSET_ROOT=${asset_root}
+Environment=NODE_GEO_ROOT=${asset_root}/geo
+Environment=GEODATA_DIR=${asset_root}/geo
+Environment=BACKUP_DIR=${BACKUP_DIR}
 Environment=LISTEN_ADDR=127.0.0.1:${HUB_PORT}
 ExecStart=${INSTALL_DIR}/server/controlhub-server
 Restart=always
@@ -1952,6 +1960,16 @@ _legacy_env_fixups() {
     if [ -f "${ENV_FILE}" ] && ! grep -q '^REDIS_ADDR=' "${ENV_FILE}" 2>/dev/null; then
         printf '\n# Redis（地区功能的调度分配锁 / 节点负载缓存）；不装则调度降级为进程内锁\nREDIS_ADDR=127.0.0.1:6379\n' >> "${ENV_FILE}"
         echo -e "${CYAN}.env 已补充 REDIS_ADDR=127.0.0.1:6379${NC}"
+    fi
+    # 老 unit 可能缺后来才引入的环境变量（历史版本只写了 CONFIG_ENV + LISTEN_ADDR）。
+    # 缺 NODE_ASSET_ROOT 的后果最隐蔽：后端按相对路径找 manifest 落空 → 节点 agent
+    # 永远不升级，而服务照常 active、/api/ping 照常 200，只有日志一行「manifest 里没有
+    # agent 版本号」。缺 BACKUP_DIR 则备份落到默认路径、3hub backup 找不到。
+    if [ -f "$unit" ] && ! grep -q '^Environment=NODE_ASSET_ROOT=' "$unit" 2>/dev/null; then
+        local _asset="${INSTALL_DIR}/assets"
+        sed -i "/^Environment=CONFIG_ENV=/a Environment=NODE_ASSET_ROOT=${_asset}\nEnvironment=NODE_GEO_ROOT=${_asset}/geo\nEnvironment=GEODATA_DIR=${_asset}/geo\nEnvironment=BACKUP_DIR=${BACKUP_DIR}" "$unit"
+        systemctl daemon-reload
+        echo -e "${CYAN}${1}.service: 已补 NODE_ASSET_ROOT / NODE_GEO_ROOT / GEODATA_DIR / BACKUP_DIR${NC}"
     fi
 }
 
@@ -2840,7 +2858,7 @@ cmd_doctor() {
         case "$v" in
             ''|.|..) continue ;;
         esac
-        if rm -rf -- "${RELEASES_DIR}/${v}"; then
+        if rm -rf -- "${RELEASES_DIR:?}/${v}"; then
             echo -e "  已删除 ${v}"
             ok=$((ok + 1))
         else
