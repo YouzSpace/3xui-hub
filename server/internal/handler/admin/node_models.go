@@ -96,6 +96,10 @@ type NodeCreateInput struct {
 	// HostV6 仅 xray 节点：IPv6 入口地址，写入 driver_config.host_v6
 	// （nodes 表没有该列，老库也不做 ALTER；与 node_secret 同住 JSON 列）。
 	HostV6 *string
+	// RegionID / Capacity：创建时就落库（新建服务器选了地区必须一步到位，
+	// 不能先建裸机再调 NodeSetRegion——那会把裸机当前可见的老用户快照成存量）。
+	RegionID *uint64
+	Capacity *int64
 	// Inbounds 仅 3x-ui 节点：新建时要落的入站。
 	Inbounds map[string][]int64
 }
@@ -368,31 +372,6 @@ type RoutingRuleInput struct {
 	Sort        *int64
 }
 
-// BalancerRecord 是 xray_balancers 一行。
-type BalancerRecord struct {
-	ID          uint64
-	NodeID      uint64
-	Tag         string
-	Selectors   []byte
-	Strategy    string
-	FallbackTag *string
-	Remark      *string
-	Enabled     bool
-	Sort        int64
-}
-
-// BalancerInput 是负载均衡器落库字段。
-type BalancerInput struct {
-	NodeID      uint64
-	Tag         string
-	Selectors   []byte
-	Strategy    string
-	FallbackTag *string
-	Remark      *string
-	Enabled     *bool
-	Sort        *int64
-}
-
 // ---- 中转凭据 ----
 
 // RelayClientRecord 是 xray_relay_clients 一行。
@@ -607,18 +586,12 @@ type NodeStore interface {
 	OutboundTraffic(ctx context.Context, nodeID uint64) (map[string]OutboundTraffic, error)
 	XrayOutboundTags(ctx context.Context, nodeID uint64) ([]string, error)
 
-	// 路由 / 负载均衡
+	// 路由
 	RoutingRulesByNode(ctx context.Context, nodeID uint64) ([]RoutingRuleRecord, error)
 	RoutingRuleByID(ctx context.Context, nodeID, id uint64) (*RoutingRuleRecord, error)
 	CreateRoutingRule(ctx context.Context, in RoutingRuleInput) (*RoutingRuleRecord, error)
 	UpdateRoutingRule(ctx context.Context, id uint64, in RoutingRuleInput) (*RoutingRuleRecord, error)
 	DeleteRoutingRule(ctx context.Context, id uint64) error
-	BalancersByNode(ctx context.Context, nodeID uint64, enabledOnly bool) ([]BalancerRecord, error)
-	BalancerByID(ctx context.Context, nodeID, id uint64) (*BalancerRecord, error)
-	BalancerTagTaken(ctx context.Context, nodeID uint64, tag string, excludeID *uint64) (bool, error)
-	CreateBalancer(ctx context.Context, in BalancerInput) (*BalancerRecord, error)
-	UpdateBalancer(ctx context.Context, id uint64, in BalancerInput) (*BalancerRecord, error)
-	DeleteBalancer(ctx context.Context, id uint64) error
 
 	// 中转凭据
 	RelayClientBySource(ctx context.Context, targetNodeID, inboundID, sourceNodeID uint64) (*RelayClientRecord, error)

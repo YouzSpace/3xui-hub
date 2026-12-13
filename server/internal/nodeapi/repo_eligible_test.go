@@ -64,6 +64,14 @@ CREATE TABLE user_nodes (
   KEY idx_node (node_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE node_group_legacy (
+  node_id bigint unsigned NOT NULL,
+  user_id bigint unsigned NOT NULL,
+  created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (node_id, user_id),
+  KEY idx_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE regions (
   id bigint unsigned NOT NULL AUTO_INCREMENT,
   name varchar(64) NOT NULL DEFAULT '',

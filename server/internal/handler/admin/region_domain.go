@@ -425,6 +425,7 @@ func (d *RegionDomain) regionInbounds(c *gin.Context) {
 			"node_id", p.NodeID,
 			"node_name", p.NodeName,
 			"tag", p.Tag,
+			"remark", p.Remark,
 			"protocol", p.Protocol,
 			"port", p.Port,
 			"enabled", p.Enabled,
@@ -535,7 +536,7 @@ func (d *RegionDomain) nodeCapacity(c *gin.Context) {
 // POST /admin-api/regions/:region/strict {strict}
 //
 // 开 = 该组成为「隔离组」：默认谁都不下发，只有套餐 plan_grants 勾了整组 / 整台 / 单个入站才给。
-// 关 = 默认组：自动对所有人可用，组内按人头分 1 台（组内跟随）。
+// 关 = 默认均衡组：老用户组内跟随看整组，新用户建号 / 换套餐时绑 1 台。
 func (d *RegionDomain) regionStrict(c *gin.Context) {
 	id, ok := parseUint(c.Param("region"))
 	if !ok {

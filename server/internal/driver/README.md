@@ -15,7 +15,7 @@ internal/driver/
 │   └── testdata/        gen_golden.php + golden_threexui.json（PHP 真实现产出）
 ├── xray/                xray 裸内核节点
 │   ├── config.go        全量 config 渲染（入站/clients/policy）
-│   ├── routing.go       出站/路由/balancer/observatory 渲染
+│   ├── routing.go       出站/路由渲染
 │   ├── subscription.go  订阅 URI 生成 + serverNameFor / sameSite
 │   ├── relay.go         中转出站决策与组装
 │   ├── reality.go       X25519 密钥对 / shortId / 私钥推公钥

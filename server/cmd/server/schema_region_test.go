@@ -31,7 +31,9 @@ CREATE TABLE users (
   email varchar(255) NOT NULL DEFAULT '',
   plan_id bigint unsigned DEFAULT NULL,
   enabled tinyint(1) NOT NULL DEFAULT 1,
+  traffic_limit bigint NOT NULL DEFAULT 0,
   traffic_used bigint NOT NULL DEFAULT 0,
+  expired_at datetime DEFAULT NULL,
   created_at timestamp NULL DEFAULT NULL,
   updated_at timestamp NULL DEFAULT NULL,
   PRIMARY KEY (id)
@@ -101,6 +103,7 @@ CREATE TABLE plans (
   type varchar(16) NOT NULL DEFAULT 'period',
   price decimal(10,2) NOT NULL DEFAULT 0.00,
   is_active tinyint(1) NOT NULL DEFAULT 1,
+  include_local tinyint(1) NOT NULL DEFAULT 1,
   third_party_sub_ids text,
   created_at timestamp NULL DEFAULT NULL,
   updated_at timestamp NULL DEFAULT NULL,

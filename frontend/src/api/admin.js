@@ -437,10 +437,7 @@ export const adminApi = {
   // 节点侧最坏要等满后端 8s 才回「pending」，放宽到 20s 免得被全局 30s 之外的抖动误判。
   testXrayRoutingOutbounds: (nodeId, data) =>
     client.post(`/admin-api/nodes/${nodeId}/xray-routing/outbound-test`, data, { timeout: 20000 }),
-  // 负载均衡器 + 基础设置
-  createXrayBalancer: (nodeId, data) => client.post(`/admin-api/nodes/${nodeId}/xray-routing/balancers`, data),
-  updateXrayBalancer: (nodeId, id, data) => client.put(`/admin-api/nodes/${nodeId}/xray-routing/balancers/${id}`, data),
-  deleteXrayBalancer: (nodeId, id) => client.delete(`/admin-api/nodes/${nodeId}/xray-routing/balancers/${id}`),
+  // 路由基础设置
   updateXrayRoutingSettings: (nodeId, data) => client.put(`/admin-api/nodes/${nodeId}/xray-routing/settings`, data),
 
   // xray 节点配置：WARP

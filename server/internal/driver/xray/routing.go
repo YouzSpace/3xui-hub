@@ -208,15 +208,6 @@ func renderRouting(d *Data) (phpjson.Object, error) {
 		},
 	}
 
-	// balancer tag 集合：规则目标命中 balancer 时渲染成 balancerTag（而非 outboundTag）
-	balancerTags := map[string]bool{}
-	for _, b := range d.Balancers {
-		if !hasUsableSelectors(b) {
-			continue // 无 selector 的 balancer 选不出任何出站，跳过防误配
-		}
-		balancerTags[b.Tag] = true
-	}
-
 	// UDP 兼容护栏：http 出站内核硬拒绝 UDP（proxy/http: UDP is not supported by HTTP outbound）；
 	// socks 出站取决于对端服务端是否实现 UDP ASSOCIATE，未探测确认前同样按 TCP-only 处理。
 	// 被路由进这些出站的 UDP 流量会静默黑洞（实测：DNS 全部超时，客户端
@@ -259,12 +250,9 @@ func renderRouting(d *Data) (phpjson.Object, error) {
 		}
 
 		key := "outboundTag"
-		if balancerTags[rule.OutboundTag] {
-			key = "balancerTag"
-		}
 		frag = append(frag, phpjson.Member{Key: key, Value: rule.OutboundTag})
 
-		if key == "outboundTag" && tcpOnlyOutboundTags[rule.OutboundTag] &&
+		if tcpOnlyOutboundTags[rule.OutboundTag] &&
 			(rule.Network == nil || *rule.Network == "udp") {
 			udpFrag := frag.Clone()
 			udpFrag.Set("network", "udp")
@@ -286,10 +274,6 @@ func renderRouting(d *Data) (phpjson.Object, error) {
 		routing = append(routing, phpjson.Member{Key: "domainMatcher", Value: opts.DomainMatcher})
 	}
 
-	if balancers := renderBalancers(d); len(balancers) > 0 {
-		routing = append(routing, phpjson.Member{Key: "balancers", Value: balancers})
-	}
-
 	routing = append(routing, phpjson.Member{Key: "rules", Value: rules})
 	return routing, nil
 }
@@ -307,94 +291,4 @@ func stringArray(raw json.RawMessage) (phpjson.Array, error) {
 		}
 	}
 	return out, nil
-}
-
-func hasUsableSelectors(b Balancer) bool {
-	sel, err := stringArray(b.Selectors)
-	return err == nil && len(sel) > 0
-}
-
-func renderBalancers(d *Data) phpjson.Array {
-	out := phpjson.Array{}
-	for _, b := range d.Balancers {
-		selectors, err := stringArray(b.Selectors)
-		if err != nil || len(selectors) == 0 {
-			continue // 无 selector 的 balancer 选不出任何出站，跳过防误配
-		}
-		frag := phpjson.Object{
-			{Key: "tag", Value: b.Tag},
-			{Key: "selector", Value: selectors},
-			{Key: "strategy", Value: phpjson.Object{{Key: "type", Value: b.Strategy}}},
-		}
-		if b.FallbackTag != nil && *b.FallbackTag != "" {
-			frag = append(frag, phpjson.Member{Key: "fallbackTag", Value: *b.FallbackTag})
-		}
-		out = append(out, frag)
-	}
-	return out
-}
-
-// renderObservatory 复刻 renderObservatory()：按 balancer 策略决定
-// observatory / burstObservatory；有 burst 需求时把 leastPing 的 selector 一并并入。
-//
-// 这两个段必须位于 config 根（而非 routing 内）——
-// xray 对 leastPing / leastLoad 及「random|roundRobin + fallbackTag」策略
-// 需要观测器数据，否则启动即报 "not all dependencies are resolved"。
-func renderObservatory(d *Data) phpjson.Object {
-	observatorySelectors := phpjson.Array{}
-	burstSelectors := phpjson.Array{}
-
-	for _, b := range d.Balancers {
-		selectors, err := stringArray(b.Selectors)
-		if err != nil || len(selectors) == 0 {
-			continue
-		}
-		switch {
-		case b.Strategy == "leastPing":
-			observatorySelectors = append(observatorySelectors, selectors...)
-		case b.Strategy == "leastLoad" ||
-			((b.Strategy == "random" || b.Strategy == "roundRobin") &&
-				b.FallbackTag != nil && *b.FallbackTag != ""):
-			burstSelectors = append(burstSelectors, selectors...)
-		}
-	}
-
-	if len(burstSelectors) > 0 {
-		merged := uniqueStrings(append(append(phpjson.Array{}, burstSelectors...), observatorySelectors...))
-		return phpjson.Object{{Key: "burstObservatory", Value: phpjson.Object{
-			{Key: "subjectSelector", Value: merged},
-			{Key: "pingConfig", Value: phpjson.Object{
-				{Key: "destination", Value: "https://www.google.com/generate_204"},
-				{Key: "interval", Value: "1m"},
-				{Key: "connectivity", Value: ""},
-				{Key: "timeout", Value: "5s"},
-				{Key: "sampling", Value: 2},
-				{Key: "httpMethod", Value: "HEAD"},
-			}},
-		}}}
-	}
-	if len(observatorySelectors) > 0 {
-		return phpjson.Object{{Key: "observatory", Value: phpjson.Object{
-			{Key: "subjectSelector", Value: uniqueStrings(observatorySelectors)},
-			{Key: "probeURL", Value: "https://www.google.com/generate_204"},
-			{Key: "probeInterval", Value: "1m"},
-			{Key: "enableConcurrency", Value: true},
-		}}}
-	}
-	return nil
-}
-
-// uniqueStrings 复刻 array_unique（保持首次出现顺序）。
-func uniqueStrings(in phpjson.Array) phpjson.Array {
-	seen := map[string]bool{}
-	out := phpjson.Array{}
-	for _, v := range in {
-		s := phpval.String(v)
-		if seen[s] {
-			continue
-		}
-		seen[s] = true
-		out = append(out, s)
-	}
-	return out
 }

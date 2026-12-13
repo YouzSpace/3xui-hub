@@ -35,7 +35,7 @@ const API_PORT = 10085
 //
 // 切片顺序就是数据库返回顺序，必须与 PHP 侧一致：
 //   - Users           eligibleUserRows() 无 orderBy → 由 MySQL 决定（两级查询同源即同序）
-//   - Inbounds/Outbounds/Balancers/Rules  enabledFor() 的 sort, id
+//   - Inbounds/Outbounds/Rules  enabledFor() 的 sort, id
 //   - Subscriptions   enabledFor() 的 priority, id
 //   - RelayClients    clientsForInbound() 的 id
 type Data struct {
@@ -43,7 +43,6 @@ type Data struct {
 	Users         []User
 	Inbounds      []Inbound
 	Outbounds     []Outbound
-	Balancers     []Balancer
 	RoutingRules  []RoutingRule
 	Subscriptions []OutboundSubscription
 	RelayClients  []RelayClient
@@ -115,14 +114,6 @@ type Outbound struct {
 	//
 	// 只影响路由护栏是否把 UDP 流量拉回 direct；其它协议恒为 true，用不到该字段。
 	UDPCapability *bool
-}
-
-// Balancer 是启用负载均衡器。
-type Balancer struct {
-	Tag         string
-	Selectors   json.RawMessage
-	Strategy    string
-	FallbackTag *string
 }
 
 // RoutingRule 是启用路由规则。
@@ -197,9 +188,6 @@ func Render(d *Data, key []byte) (phpjson.Object, error) {
 		{Key: "outbounds", Value: outbounds},
 		{Key: "routing", Value: routing},
 		{Key: "inbounds", Value: inbounds},
-	}
-	for _, m := range renderObservatory(d) {
-		out = append(out, m)
 	}
 	return out, nil
 }

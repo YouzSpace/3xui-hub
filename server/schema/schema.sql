@@ -648,25 +648,6 @@ CREATE TABLE `client_hwids` (
   KEY `client_hwids_user_last_seen_index` (`user_id`,`last_seen_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Table: xray_balancers
-CREATE TABLE `xray_balancers` (
-  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
-  `node_id` bigint unsigned NOT NULL,
-  `tag` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,
-  `selectors` json NOT NULL,
-  `strategy` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'roundRobin',
-  `fallback_tag` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
-  `remark` varchar(128) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
-  `enabled` tinyint(1) NOT NULL DEFAULT '1',
-  `sort` int unsigned NOT NULL DEFAULT '0',
-  `created_at` timestamp NULL DEFAULT NULL,
-  `updated_at` timestamp NULL DEFAULT NULL,
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `xray_balancers_node_id_tag_unique` (`node_id`,`tag`),
-  KEY `xray_balancers_node_id_enabled_sort_index` (`node_id`,`enabled`,`sort`),
-  CONSTRAINT `xray_balancers_node_id_foreign` FOREIGN KEY (`node_id`) REFERENCES `nodes` (`id`) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
 -- Table: xray_inbounds
 CREATE TABLE `xray_inbounds` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT,

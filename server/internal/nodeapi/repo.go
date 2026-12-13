@@ -295,7 +295,7 @@ func (r *Repo) PullInterval(ctx context.Context) int {
 //
 // SQL 与 PHP 侧逐条对应：
 //   - eligibleUserRows(): plan_id 非空 + enabled + traffic_disabled_at 为空，**无 ORDER BY**
-//   - XrayInbound/Outbound/Balancer/RoutingRule::enabledFor(): sort, id
+//   - XrayInbound/Outbound/RoutingRule::enabledFor(): sort, id
 //   - XrayOutboundSubscription::enabledFor(): priority, id
 //   - XrayRelayClient::forInbound(): id
 func (r *Repo) LoadRenderData(ctx context.Context, node Node) (*RenderData, error) {
@@ -333,12 +333,6 @@ func (r *Repo) LoadRenderData(ctx context.Context, node Node) (*RenderData, erro
 		return nil, err
 	}
 	d.Outbounds = outbounds
-
-	balancers, err := r.enabledBalancers(ctx, node.ID)
-	if err != nil {
-		return nil, err
-	}
-	d.Balancers = balancers
 
 	rules, err := r.enabledRoutingRules(ctx, node.ID)
 	if err != nil {
@@ -409,14 +403,10 @@ func inboundIDs(inbounds []RenderInbound) []int64 {
 // 判据与 PHP 侧 eligibleUserRows() 一致：plan_id 非空 + enabled + traffic_disabled_at 为空，
 // **无 ORDER BY**（渲染顺序由调用方 payload 决定，不能在这里引入排序）。
 //
-// 分发模式（nodes.dispatch_mode，分组分发）：
-//   - full → 全量下发，注入全部合格用户；
-//   - group → 只下发绑到本节点的用户（缺绑定的用户在该节点配置里不出现，这是分片本意）；
-//   - inherit（默认，老数据）→ 本节点一条绑定都没有 → 全量；否则只下发绑定到本节点的用户
-//     （本函数的原判据，空表 / 没归组的老机器升级后行为逐字节一致）。
-//
-// 为什么不再用「节点有没有归属地区」判断：没归地区的老机器 region_id 全是 NULL，
-// 按它判空会让它们升级后对所有人全量下发，绑定形同作废。
+// 旧 nodes.dispatch_mode 只保留一个兼容语义：显式 full 仍按「全量下发」处理
+// （见 internal/groupdispatch.explicitFull）。inherit / group 等旧值在组级模型下不再
+// 是独立模式，实际可见性统一由 groupdispatch.NodeVisible 判定：裸机全量、默认组
+// 「绑定用户 + 存量名单」、严格组按套餐勾选。
 func (r *Repo) eligibleUsers(ctx context.Context, node Node) ([]RenderUser, error) {
 	// 组级下发模型：谁该注入这台裸内核由 groupdispatch.NodeVisible 统一决定。
 	//
@@ -431,15 +421,14 @@ func (r *Repo) eligibleUsers(ctx context.Context, node Node) ([]RenderUser, erro
 		return nil, err
 	}
 
-	// 绑定集合只有「默认组 + 非 full」的组内跟随才用得到；其它情况不必查。
+	// 绑定集合 + 存量名单只有「默认组 + 非 full」才用得到；其它情况不必查。
 	boundToNode := map[int64]bool{}
-	boundInRegion := map[int64]bool{}
+	legacyToNode := map[int64]bool{}
 	if nodeRegion != nil && !nodeStrict && node.DispatchMode != "full" {
 		if boundToNode, err = r.boundUserSet(ctx, "un.node_id = ?", node.ID); err != nil {
 			return nil, err
 		}
-		if boundInRegion, err = r.boundUserSet(ctx,
-			"un.node_id IN (SELECT id FROM nodes WHERE region_id = ?)", *nodeRegion); err != nil {
+		if legacyToNode, err = groupdispatch.LegacyUserSet(ctx, r.DB, node.ID); err != nil {
 			return nil, err
 		}
 	}
@@ -464,7 +453,7 @@ func (r *Repo) eligibleUsers(ctx context.Context, node Node) ([]RenderUser, erro
 			return nil, fmt.Errorf("读取渲染用户失败: %w", err)
 		}
 		scope, _ := groupdispatch.ParseGrants(grant.String)
-		if !scope.NodeVisible(nctx, boundToNode[u.ID], boundInRegion[u.ID]) {
+		if !scope.NodeVisible(nctx, boundToNode[u.ID], legacyToNode[u.ID]) {
 			continue
 		}
 		u.Grants = scope
@@ -685,35 +674,6 @@ func (r *Repo) enabledOutbounds(ctx context.Context, nodeID int64) ([]RenderOutb
 		// 指纹失配 → nil（未知 → 路由护栏按不支持兜底），与管理员预览口径同源。
 		ob.UDPCapability = protocol.OutboundUDPCapability(ob.Protocol, ob.Settings, support, target)
 		out = append(out, ob)
-	}
-	return out, rows.Err()
-}
-
-func (r *Repo) enabledBalancers(ctx context.Context, nodeID int64) ([]RenderBalancer, error) {
-	rows, err := r.DB.QueryContext(ctx,
-		"SELECT tag, selectors, strategy, fallback_tag FROM xray_balancers "+
-			"WHERE node_id = ? AND enabled = 1 ORDER BY sort, id", nodeID)
-	if err != nil {
-		return nil, fmt.Errorf("查询负载均衡失败: %w", err)
-	}
-	defer rows.Close()
-
-	var out []RenderBalancer
-	for rows.Next() {
-		var (
-			b         RenderBalancer
-			selectors sql.NullString
-			fallback  sql.NullString
-		)
-		if err := rows.Scan(&b.Tag, &selectors, &b.Strategy, &fallback); err != nil {
-			return nil, fmt.Errorf("读取负载均衡失败: %w", err)
-		}
-		b.Selectors = rawOrNilString(selectors)
-		if fallback.Valid {
-			v := fallback.String
-			b.FallbackTag = &v
-		}
-		out = append(out, b)
 	}
 	return out, rows.Err()
 }

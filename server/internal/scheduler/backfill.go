@@ -11,7 +11,7 @@ package scheduler
 //   - 选择节点的口径完全复用 pickNode（负载率升序、NULL 最后、平局小 id），
 //     保证「批量补」与「正常分配」落到同一台节点上。
 //
-// 合格用户：enabled=1、未软删、有套餐且未过期、user_nodes 一条绑定都没有。
+// 合格用户：enabled=1、未软删、有套餐且未过期、总量/月量都还有余量、user_nodes 一条绑定都没有。
 // 每用户每地区最多一条（INSERT IGNORE，重复键直接忽略）；套餐限制地区时只在套餐允许的地区里补。
 //
 // 幂等：真实执行只写 user_nodes，重复调用不会产生重复绑定（主键 + INSERT IGNORE）；
@@ -184,8 +184,16 @@ func (s *Scheduler) Backfill(ctx context.Context, opts BackfillOptions) (Backfil
 }
 
 // insertBackfillBinding 写一条绑定并返回实际插入行数（重复键 = 0，不算错误）。
+//
+// 写绑定和清同组旧存量放同一事务：批量入组把用户绑到某台后，该用户在同一均衡组
+// 的其它存量行必须一起消失，否则「每人每组一台」会失效。
 func (s *Scheduler) insertBackfillBinding(ctx context.Context, userID uint64, nodeID int64) (int, error) {
-	r, err := s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("开启批量入组事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	r, err := tx.ExecContext(ctx,
 		"INSERT IGNORE INTO user_nodes (user_id, node_id) VALUES (?, ?)", userID, nodeID)
 	if err != nil {
 		return 0, fmt.Errorf("写入用户节点绑定失败: %w", err)
@@ -193,6 +201,14 @@ func (s *Scheduler) insertBackfillBinding(ctx context.Context, userID uint64, no
 	n, err := r.RowsAffected()
 	if err != nil {
 		return 0, fmt.Errorf("读取绑定写入结果失败: %w", err)
+	}
+	if n > 0 {
+		if err := groupdispatch.DeleteLegacyForUserInNodeRegion(ctx, tx, userID, nodeID); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("提交批量入组绑定失败: %w", err)
 	}
 	return int(n), nil
 }
@@ -213,11 +229,10 @@ func pickAndUse(cands []candidate) (int64, bool) {
 }
 
 // backfillCandidateWhere 是「合格老用户」的统一过滤条件（users 别名必须是 u）。
-const backfillCandidateWhere = `
-	u.enabled = 1
-	AND u.deleted_at IS NULL
-	AND u.plan_id IS NOT NULL
-	AND (u.expired_at IS NULL OR u.expired_at > NOW())
+//
+// 与存量名单口径共用 UsableUserWhere：没购买过、套餐到期、禁用、超量的用户
+// 不能正常使用，不进入批量入组候选。
+const backfillCandidateWhere = groupdispatch.UsableUserWhere + `
 	AND NOT EXISTS (SELECT 1 FROM user_nodes un WHERE un.user_id = u.id)`
 
 // backfillCandidateCount 数一遍合格候选用户（「remaining」的分母）。

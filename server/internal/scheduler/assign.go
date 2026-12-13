@@ -13,6 +13,11 @@ import (
 
 // Assign 为该用户在「还没有绑定记录的每一个地区」里各分配一个节点。
 //
+// 触发时机只有：建号、换套餐（含支付成功后的套餐生效）。**不会**在节点改归属、
+// 往均衡组加机器时自动给存量老用户补绑定——「之前的老用户一点不改」是产品硬口径
+// （见 groupdispatch 包注释）。给老用户批量补绑定只能走管理员显式操作
+// 「老用户批量入组」，不是自动流程。
+//
 // 单个地区失败（该地区没有可售节点等）不打断其他地区：继续处理后面的地区，
 // 最后把所有错误汇总（errors.Join）返回 —— 调用方用 errors.Is(err, ErrNoCapacity)
 // 判断是否只是「该地区暂无可售」。返回值只包含真正写入的绑定。
@@ -59,9 +64,22 @@ func (s *Scheduler) AssignRegion(ctx context.Context, userID uint64, regionID in
 	if err != nil {
 		return 0, err
 	}
-	if _, err := s.db.ExecContext(ctx,
+	// 绑定与「清同组旧存量」必须原子：只写绑定不清存量，用户会同时看到同组多台；
+	// 只清存量不写绑定，用户会瞬间失去该组的所有入口。
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("开启用户节点绑定事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx,
 		"INSERT IGNORE INTO user_nodes (user_id, node_id) VALUES (?, ?)", userID, nodeID); err != nil {
 		return 0, fmt.Errorf("写入用户节点绑定失败: %w", err)
+	}
+	if err := groupdispatch.DeleteLegacyForUserInNodeRegion(ctx, tx, userID, nodeID); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("提交用户节点绑定失败: %w", err)
 	}
 	return nodeID, nil
 }

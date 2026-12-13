@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+
+	"controlhub-server/internal/groupdispatch"
 )
 
 // ensureSchema 启动时做增量建表 / 加列（全部幂等，老用户升级不用手跑 SQL）。
@@ -14,6 +16,10 @@ import (
 // 新增列同理：老库的 xray_inbounds 不会有新列，读写会直接 Unknown column 报错。
 // 所以每新增一张表 / 一列，都要在这里补一条幂等语句，保证老用户升级全自动。
 func ensureSchema(db *sql.DB) error {
+	legacyTableExisted, err := tableExists(db, "node_group_legacy")
+	if err != nil {
+		return err
+	}
 	stmts := []string{
 		// 订阅请求上报的设备标识（只做统计，不做封禁）。唯一键 user+hwid：
 		// 同一台设备重复请求只累加 request_count，不同用户互不影响。
@@ -186,6 +192,17 @@ func ensureSchema(db *sql.DB) error {
 			KEY idx_node (node_id)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
+		// 均衡组节点的「存量名单」：节点进入默认组（strict=0）那一刻，已经能看到
+		// 它的老用户。老用户不补 user_nodes、不改订阅，只靠这张表继续可见；新节点
+		// 没有存量行 → 默认 0 人可见，等新购买时再按 user_nodes 分配。
+		`CREATE TABLE IF NOT EXISTS node_group_legacy (
+			node_id bigint unsigned NOT NULL,
+			user_id bigint unsigned NOT NULL,
+			created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (node_id, user_id),
+			KEY idx_user (user_id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
 		`CREATE TABLE IF NOT EXISTS user_node_migrations (
 			id bigint unsigned NOT NULL AUTO_INCREMENT,
 			user_id bigint unsigned NOT NULL,
@@ -283,7 +300,6 @@ func ensureSchema(db *sql.DB) error {
 			return fmt.Errorf("增量建表失败: %w", err)
 		}
 	}
-
 	// 增量加列：HY2 的 salamander 混淆密码（issue #94）。密码是高敏字段，
 	// 独立加密列存密文，stream_settings 里只留 {"type":"salamander"} 占位。
 	columns := []struct{ table, column, definition string }{
@@ -330,11 +346,11 @@ func ensureSchema(db *sql.DB) error {
 		{"orders", "pay_expires_at", "datetime DEFAULT NULL COMMENT '支付链接失效时刻（下单时按全局支付有效期算出）'"},
 		// 地区（#地区功能）：NULL = 该节点不属于任何地区，不做地区过滤（升级默认状态）。
 		{"nodes", "region_id", "bigint unsigned DEFAULT NULL COMMENT '所属地区 id，NULL=不参与地区过滤'"},
-		// 分发模式（分组分发）：inherit=跟随绑定（老数据默认，行为与升级前一致）/
-		// group=只发给绑定到本节点的用户 / full=全量下发。显式字段取代「按 region_id 判空」，
-		// 没归地区的老机器升级后仍走原来的绑定判定。
+		// 分发模式（旧版兼容）：只有显式 full 仍按「全量下发」处理；inherit / group 等
+		// 旧值在组级模型下不再有特殊含义，实际下发由 internal/groupdispatch 决定。
 		{"nodes", "dispatch_mode", "varchar(16) NOT NULL DEFAULT 'inherit'"},
-		// 分组严格模式（分组分发）：1=只输出该组机器 + 全量机器，未归组的机器不再漏入。
+		// 分组严格模式：1=严格组，只有套餐勾选了该组才下发；0=默认均衡组
+		// （老用户组内跟随看整组，新用户建号/换套餐时绑 1 台）。
 		{"regions", "strict", "tinyint(1) NOT NULL DEFAULT 0"},
 		// 容量（#地区功能）：该节点能承载的用户数上限，NULL = 不限。
 		{"nodes", "capacity", "int DEFAULT NULL COMMENT '承载用户数上限，NULL=不限'"},
@@ -355,8 +371,8 @@ func ensureSchema(db *sql.DB) error {
 		// 配置模板（#地区功能-19）：1 = 该节点的入站/出站/路由被单独改过，
 		// 套用模板时默认跳过它（勾「覆盖单独配置」才重写）。套用成功会清回 0。
 		// 断崖保护（返工说明 3.1）：上次成功下发的客户端数（-1 = 从未下发过）。
-	{"nodes", "render_clients", "int NOT NULL DEFAULT -1 COMMENT '上次成功下发的客户端数，-1=未知'"},
-	{"nodes", "is_custom_config", "tinyint NOT NULL DEFAULT 0 COMMENT '1=该节点配置已单独改过，不跟随模板'"},
+		{"nodes", "render_clients", "int NOT NULL DEFAULT -1 COMMENT '上次成功下发的客户端数，-1=未知'"},
+		{"nodes", "is_custom_config", "tinyint NOT NULL DEFAULT 0 COMMENT '1=该节点配置已单独改过，不跟随模板'"},
 		// SMTP 账号池的「默认账号」标记：挑号时优先用 is_default=1 的那个（仍受
 		// 日限额 / 冷却 / 停用约束），它不可用时才按「最久未用」轮换其它号。
 		// 默认账号只允许有一个；接口里「设为默认」会把其它行清零。
@@ -443,6 +459,15 @@ func ensureSchema(db *sql.DB) error {
 		}
 	}
 
+	// 首次升级：把现有默认组节点的「当前可用老用户」固化成存量名单。
+	// 必须放在补列之后：UsableUserWhere 会读 expired_at / traffic_disabled_at /
+	// monthly_traffic_* 等列，极老库只有先补列才查得动。新装/已有表不重复回填。
+	if !legacyTableExisted {
+		if err := backfillNodeGroupLegacy(db); err != nil {
+			return err
+		}
+	}
+
 	// 版本记录：只记「这一版结构已经跑过」，不做迁移框架（没有 up/down、不回滚）。
 	// 用 INSERT IGNORE + version 主键做幂等闸门：重复启动不会改 applied_at，
 	// 也不会多出行；将来结构再变时把 schemaVersion 调成新值，旧行自然留在表里
@@ -454,6 +479,17 @@ func ensureSchema(db *sql.DB) error {
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='结构版本记录（只记版本，不做迁移）'`); err != nil {
 		return fmt.Errorf("建结构版本表失败: %w", err)
 	}
+	// 存量名单口径升级：把历史上按「可见性」回填、但其实不能正常使用的用户清掉。
+	// 只在 schemaVersion 首次落库时跑一次，避免每次启动都扫表；失败不写版本，下次启动重试。
+	var versionApplied int
+	if err := db.QueryRow("SELECT COUNT(*) FROM schema_version WHERE version = ?", schemaVersion).Scan(&versionApplied); err != nil {
+		return fmt.Errorf("检查结构版本失败: %w", err)
+	}
+	if versionApplied == 0 {
+		if err := cleanupNodeGroupLegacy(db); err != nil {
+			return err
+		}
+	}
 	if _, err := db.Exec("INSERT IGNORE INTO schema_version (version) VALUES (?)", schemaVersion); err != nil {
 		return fmt.Errorf("写结构版本失败: %w", err)
 	}
@@ -464,7 +500,7 @@ func ensureSchema(db *sql.DB) error {
 //
 // 只在「结构又变了」时改：由负责该次变更的人把它调成当天的 yyyymmdd，
 // 老版本的行保留在 schema_version 里作为升级历史。
-const schemaVersion = "20261207"
+const schemaVersion = "20261213"
 
 // ensureIndex 幂等加索引。
 //
@@ -515,6 +551,73 @@ func ensureVarcharAtLeast(db *sql.DB, table, column string, n int) error {
 		"ALTER TABLE `%s` MODIFY COLUMN `%s` varchar(%d) COLLATE utf8mb4_unicode_ci NOT NULL",
 		table, column, n)); err != nil {
 		return fmt.Errorf("放长列 %s.%s 失败: %w", table, column, err)
+	}
+	return nil
+}
+
+// tableExists 判断当前库是否存在某张表。
+func tableExists(db *sql.DB, table string) (bool, error) {
+	var n int
+	if err := db.QueryRow(
+		"SELECT COUNT(*) FROM information_schema.TABLES "+
+			"WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?", table).Scan(&n); err != nil {
+		return false, fmt.Errorf("检查表 %s 是否存在失败: %w", table, err)
+	}
+	return n > 0, nil
+}
+
+// backfillNodeGroupLegacy 升级迁移：把默认组节点上「还能正常使用」且在本组没有
+// user_nodes 绑定的老用户写入存量名单。只跑一次（表首次创建时）。
+//
+// 旧实现只按「当前可见」回填，会把没购买过、套餐到期、禁用、超量的用户也算进存量；
+// 这些用户既不能正常使用，也不应该占用存量名单。回填/快照/清理统一使用
+// groupdispatch.UsableUserWhere。已经在同组绑过其它机器的用户由 user_nodes 决定可见性，
+// 不写存量，避免同一用户同时看到同组多台节点。
+func backfillNodeGroupLegacy(db *sql.DB) error {
+	_, err := db.Exec(`
+		INSERT IGNORE INTO node_group_legacy (node_id, user_id)
+		SELECT n.id, u.id
+		FROM nodes n
+		JOIN users u ON 1 = 1
+		WHERE n.region_id IN (SELECT id FROM regions WHERE strict = 0)
+		  AND ` + groupdispatch.UsableUserWhere + `
+		  AND NOT EXISTS (
+			SELECT 1 FROM user_nodes un
+			JOIN nodes n2 ON n2.id = un.node_id
+			WHERE un.user_id = u.id AND n2.region_id = n.region_id
+		  )`)
+	if err != nil {
+		return fmt.Errorf("回填均衡组存量名单失败: %w", err)
+	}
+	return nil
+}
+
+// cleanupNodeGroupLegacy 清理存量名单里「不能正常使用」的用户。
+//
+// 清理口径与 groupdispatch.UsableUserWhere 一致：无套餐 / 禁用 / 软删 / 到期 /
+// 总量或月量超限 / 已被流量关闭，以及已经不在节点上的孤儿行。用户已经在同组绑定了
+// 其它机器时，旧存量行也一并删除——绑定成功后该组只应看到自己绑定的那台。
+func cleanupNodeGroupLegacy(db *sql.DB) error {
+	_, err := db.Exec(`
+		DELETE l FROM node_group_legacy l
+		LEFT JOIN users u ON u.id = l.user_id
+		WHERE u.id IS NULL
+		   OR u.plan_id IS NULL
+		   OR u.enabled = 0
+		   OR u.deleted_at IS NOT NULL
+		   OR u.traffic_disabled_at IS NOT NULL
+		   OR (u.expired_at IS NOT NULL AND u.expired_at <= NOW())
+		   OR (u.traffic_limit > 0 AND u.traffic_used >= u.traffic_limit)
+		   OR (u.monthly_traffic_limit > 0 AND u.monthly_traffic_used >= u.monthly_traffic_limit)
+		   OR NOT EXISTS (SELECT 1 FROM nodes n WHERE n.id = l.node_id)
+		   OR EXISTS (
+			SELECT 1 FROM user_nodes un
+			JOIN nodes n2 ON n2.id = un.node_id
+			WHERE un.user_id = l.user_id
+			  AND n2.region_id = (SELECT n3.region_id FROM nodes n3 WHERE n3.id = l.node_id)
+		   )`)
+	if err != nil {
+		return fmt.Errorf("清理均衡组存量名单失败: %w", err)
 	}
 	return nil
 }

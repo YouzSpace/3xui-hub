@@ -1377,12 +1377,12 @@ func (c *Collector) reconcileUsers(ctx context.Context, nodeID int64) ([]reconci
 		"u.traffic_used, u.monthly_traffic_used, u.monthly_traffic_limit, u.plan_id, p.type, u.email, COALESCE(p.plan_grants, '') " +
 		"FROM users u LEFT JOIN plans p ON p.id = u.plan_id "
 
-	// 节点组上下文 + 绑定集合（与 nodeapi.eligibleUsers 同构）。
+	// 节点组上下文 + 绑定集合 + 存量名单（与 nodeapi.eligibleUsers 同构）。
 	var (
-		nctx          groupdispatch.NodeCtx
-		boundToNode   = map[int64]bool{}
-		boundInRegion = map[int64]bool{}
-		useBindings   bool
+		nctx         groupdispatch.NodeCtx
+		boundToNode  = map[int64]bool{}
+		legacyToNode = map[int64]bool{}
+		useBindings  bool
 	)
 	if nodeID > 0 {
 		var (
@@ -1412,14 +1412,13 @@ func (c *Collector) reconcileUsers(ctx context.Context, nodeID int64) ([]reconci
 		if err != nil {
 			return nil, err
 		}
-		// 只有「默认组 + 非 full」才需要绑定集合（组内跟随）。
+		// 只有「默认组 + 非 full」才需要绑定集合 + 存量名单。
 		useBindings = regionPtr != nil && !regionStrict && dispatchMode.String != "full"
 		if useBindings {
 			if boundToNode, err = c.boundUserSet(ctx, "un.node_id = ?", nodeID); err != nil {
 				return nil, err
 			}
-			if boundInRegion, err = c.boundUserSet(ctx,
-				"un.node_id IN (SELECT id FROM nodes WHERE region_id = ?)", *regionPtr); err != nil {
+			if legacyToNode, err = groupdispatch.LegacyUserSet(ctx, c.db, nodeID); err != nil {
 				return nil, err
 			}
 		}
@@ -1458,7 +1457,7 @@ func (c *Collector) reconcileUsers(ctx context.Context, nodeID int64) ([]reconci
 			scope, _ := groupdispatch.ParseGrants(grantRaw.String)
 			bt, bi := false, false
 			if useBindings {
-				bt, bi = boundToNode[u.ID], boundInRegion[u.ID]
+				bt, bi = boundToNode[u.ID], legacyToNode[u.ID]
 			}
 			if !scope.NodeVisible(nctx, bt, bi) {
 				continue

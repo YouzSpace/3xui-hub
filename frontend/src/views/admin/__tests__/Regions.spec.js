@@ -64,6 +64,8 @@ beforeEach(() => {
       })),
     ),
   )
+  // 地区页「端口」列（#入站级分组）：默认无端口；具体用例按需覆盖
+  adminApi.listRegionPorts = vi.fn(() => Promise.resolve({ inbounds: [] }))
   adminApi.deleteRegion = vi.fn(() => Promise.resolve({}))
   adminApi.balanceRegion = vi.fn(() => Promise.resolve({ moved: 0 }))
   // 分组分发模式 / 严格模式：默认成功（各用例按需覆盖断言）
@@ -606,5 +608,139 @@ describe('Regions.vue — 入站归属（#入站级分组）', () => {
     // 入站 region_id 为 null → 跟随节点地区
     expect(text).toContain('hy2-8443')
     expect(text).toContain('跟随节点')
+  })
+})
+
+describe('Regions.vue — 端口归属（只有端口、没有机器的严格组）', () => {
+  it('地区行显示端口数，展开后列出「直接归到本组的端口」（机器不在本组也算）', async () => {
+    // 线上场景：家宽严格组 0 台机器，只有 1 个端口归过来（机器本身在别的组）
+    adminApi.listRegions = vi.fn(() =>
+      Promise.resolve([
+        { id: 11, name: '家宽', sort: 0, node_count: 0, user_count: 0, capacity_total: 0, capacity_used: 0, strict: 1 },
+      ]),
+    )
+    adminApi.listNodes = vi.fn(() => Promise.resolve([]))
+    adminApi.listRegionNodes = vi.fn(() => Promise.resolve({ region_id: 11, region_name: '家宽', nodes: [] }))
+    adminApi.listRegionPorts = vi.fn(() =>
+      Promise.resolve({
+        region_id: 11,
+        region_name: '家宽',
+        inbounds: [
+          { id: 781, node_id: 991302, node_name: 'home-zz', tag: '家宽-直连', protocol: 'vless', port: 443, enabled: true },
+        ],
+      }),
+    )
+
+    const wrapper = await mountPage()
+    const row = regionRow(wrapper, '家宽')
+    expect(row).toBeTruthy()
+    expect(adminApi.listRegionPorts).toHaveBeenCalledWith(11)
+
+    // 端口列显示 1，但节点数仍是 0（端口不计入「节点数」）
+    const cells = row.findAll('td').map((td) => td.text())
+    expect(cells[2]).toBe('0') // 节点数
+    expect(cells[3]).toBe('1') // 端口
+
+    await row.trigger('click')
+    await flushPromises()
+
+    const portRows = wrapper.findAll('[data-test="region-port-row"]')
+    expect(portRows.length, '只有端口没有机器时，展开区也要按行列出该端口').toBe(1)
+    const ptText = portRows[0].text()
+    expect(ptText).toContain('home-zz') // 机器
+    expect(ptText).toContain(':443') // 端口
+    expect(ptText).toContain('vless') // 协议
+    expect(ptText).toContain('启用') // 状态
+    expect(ptText).toContain('家宽-直连') // 备注（tag）
+  })
+})
+
+describe('Regions.vue — 端口展示口径（机器 vs 单独端口）', () => {
+  it('机器已在组里：端口跟着机器行展示，不再单独列「本组端口」', async () => {
+    adminApi.listRegions = vi.fn(() =>
+      Promise.resolve([
+        { id: 11, name: '家宽', sort: 0, node_count: 1, user_count: 0, capacity_total: 0, capacity_used: 0, strict: 1 },
+      ]),
+    )
+    adminApi.listNodes = vi.fn(() =>
+      Promise.resolve([
+        { id: 55, name: 'home-1', host: 'h1', driver_type: 'xray', status: 'online', capacity: null, bound_users: 0, region_id: 11 },
+      ]),
+    )
+    adminApi.listRegionNodes = vi.fn(() =>
+      Promise.resolve({
+        region_id: 11,
+        region_name: '家宽',
+        nodes: [
+          {
+            id: 55, name: 'home-1', host: 'h1', driver_type: 'xray', status: 'online', capacity: null, bound_users: 0, region_id: 11,
+            inbounds: [{ id: 801, tag: 'home-443', protocol: 'vless', port: 443, enabled: true, region_id: 11, region_name: '家宽' }],
+          },
+        ],
+      }),
+    )
+    // 该端口的宿主机器就在本组 → 不应出现在「本组端口」里
+    adminApi.listRegionPorts = vi.fn(() =>
+      Promise.resolve({
+        region_id: 11,
+        region_name: '家宽',
+        inbounds: [{ id: 801, node_id: 55, node_name: 'home-1', tag: 'home-443', protocol: 'vless', port: 443, enabled: true }],
+      }),
+    )
+
+    const wrapper = await mountPage()
+    const row = regionRow(wrapper, '家宽')
+    expect(row.findAll('td')[3].text()).toBe('—') // 端口列：无单独端口
+
+    await row.trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('[data-test="region-port-row"]').length).toBe(0)
+    const inbRow = wrapper.findAll('tr.rg-inbounds-row')
+    expect(inbRow.length).toBeGreaterThan(0)
+    expect(inbRow[0].text()).toContain('home-443')
+  })
+
+  it('均衡组不展示严格组端口；该端口只在严格组的「本组端口」里列一行', async () => {
+    adminApi.listRegions = vi.fn(() =>
+      Promise.resolve([
+        { id: 6, name: '美国精品', sort: 0, node_count: 1, user_count: 0, capacity_total: 0, capacity_used: 0, strict: 0 },
+        { id: 11, name: '家宽', sort: 1, node_count: 0, user_count: 0, capacity_total: 0, capacity_used: 0, strict: 1 },
+      ]),
+    )
+    adminApi.listNodes = vi.fn(() =>
+      Promise.resolve([
+        { id: 55, name: 'us-1', host: 'u1', driver_type: 'xray', status: 'online', capacity: null, bound_users: 0, region_id: 6 },
+      ]),
+    )
+    adminApi.listRegionNodes = vi.fn((id) =>
+      Promise.resolve({
+        region_id: id,
+        region_name: id === 6 ? '美国精品' : '家宽',
+        nodes: id === 6
+          ? [{
+              id: 55, name: 'us-1', host: 'u1', driver_type: 'xray', status: 'online', capacity: null, bound_users: 0, region_id: 6,
+              // 这台机器在均衡组，但有个端口单独归到严格组「家宽」
+              inbounds: [{ id: 801, tag: 'us-443', protocol: 'vless', port: 443, enabled: true, region_id: 11, region_name: '家宽' }],
+            }]
+          : [],
+      }),
+    )
+    adminApi.listRegionPorts = vi.fn((id) =>
+      Promise.resolve(
+        id === 11
+          ? { region_id: 11, region_name: '家宽', inbounds: [{ id: 801, node_id: 55, node_name: 'us-1', tag: 'us-443', protocol: 'vless', port: 443, enabled: true }] }
+          : { region_id: id, region_name: '美国精品', inbounds: [] },
+      ),
+    )
+
+    const wrapper = await mountPage()
+    // 均衡组：端口列 —
+    expect(regionRow(wrapper, '美国精品').findAll('td')[3].text()).toBe('—')
+    // 展开均衡组：机器行不列出归到「家宽」的端口
+    await regionRow(wrapper, '美国精品').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('tr.rg-inbounds-row').length).toBe(0)
+    // 严格组「家宽」：端口宿主机器不在本组 → 单独列 1 行
+    expect(regionRow(wrapper, '家宽').findAll('td')[3].text()).toBe('1')
   })
 })

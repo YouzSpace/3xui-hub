@@ -384,7 +384,21 @@ func (s *adminUserSQLStore) UpdateUser(ctx context.Context, id uint64, patch Use
 }
 
 func (s *adminUserSQLStore) DeleteUser(ctx context.Context, id uint64) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, id)
+	// 用户删除后，user_nodes / node_group_legacy 没有外键级联，必须同一事务清掉：
+	// 留着绑定会让节点容量统计虚高，留着存量行会让下一任同 id 用户意外继承旧可见性。
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM node_group_legacy WHERE user_id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM user_nodes WHERE user_id = ?`, id); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
@@ -395,7 +409,7 @@ func (s *adminUserSQLStore) DeleteUser(ctx context.Context, id uint64) error {
 	if n == 0 {
 		return sql.ErrNoRows
 	}
-	return nil
+	return tx.Commit()
 }
 
 // DeleteAccessTokens 对齐 AccessToken::where('user_id', ...)->delete()。

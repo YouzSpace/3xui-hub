@@ -40,7 +40,7 @@ const (
 	//
 	//	[{"tag":"hk-1","ok":true,"latency_ms":12,"error":""}, ...]
 	//
-	// 内置 direct/blocked、负载均衡 tag、UDP 出站（wireguard/warp）由面板侧过滤，
+	// 内置 direct/blocked、UDP 出站（wireguard/warp）由面板侧过滤，
 	// 不会出现在 payload 里。agent 侧实现不在本仓（本任务只定义协议）。
 	ActionOutboundTest = "test_outbound"
 

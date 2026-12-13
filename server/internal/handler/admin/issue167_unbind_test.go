@@ -139,10 +139,21 @@ var ch167DDL = []string{
 		client_targets json DEFAULT NULL,
 		dispatch_mode varchar(16) NOT NULL DEFAULT 'inherit',
 		tag varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+		remark varchar(128) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
 		protocol varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'vless',
 		port int unsigned NOT NULL DEFAULT 443,
+		listen varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '0.0.0.0',
+		client_host varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+		client_port int unsigned DEFAULT NULL,
+		settings json DEFAULT NULL,
+		stream_settings json DEFAULT NULL,
+		sniffing json DEFAULT NULL,
+		reality_private_key text COLLATE utf8mb4_unicode_ci,
+		salamander_password text COLLATE utf8mb4_unicode_ci,
 		enabled tinyint(1) NOT NULL DEFAULT 1,
 		sort int unsigned NOT NULL DEFAULT 0,
+		created_at timestamp NULL DEFAULT NULL,
+		updated_at timestamp NULL DEFAULT NULL,
 		PRIMARY KEY (id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	`CREATE TABLE xray_outbounds (
@@ -335,9 +346,9 @@ func TestIssue167RegionOutUnbinds(t *testing.T) {
 		t.Fatalf("移出地区应成功，实际 code=%d msg=%s", resp.Code, resp.Msg)
 	}
 	var data struct {
-		ID      uint64 `json:"id"`
+		ID      uint64  `json:"id"`
 		Region  *uint64 `json:"region_id"`
-		Unbound int64  `json:"unbound"`
+		Unbound int64   `json:"unbound"`
 	}
 	if err := json.Unmarshal(resp.Data, &data); err != nil {
 		t.Fatalf("解析 data 失败: %v（data=%s）", err, resp.Data)

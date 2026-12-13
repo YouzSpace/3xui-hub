@@ -302,6 +302,8 @@ func (d *UserDomain) userStore(c *gin.Context) {
 		}
 	}
 
+	// 默认组口径：存量老用户不补绑定、订阅不变；新用户建号 / 换套餐时才由调度器
+	// 绑定 1 台（管理员建号链路的具体分配接缝见 fix/admin-user-group-dispatch / PR #193）。
 	created, err := d.users.CreateUser(ctxOf(c), in)
 	if err != nil {
 		d.failServer(c, "创建用户", err)

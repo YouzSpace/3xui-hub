@@ -26,7 +26,7 @@ import (
 // nodeID > 0 时按节点统计，判据与 nodeapi.eligibleUsers / subscription / api / 对账完全一致
 // （组级下发模型，见 internal/groupdispatch）：
 //   - 裸机 / 显式 full → 全量；
-//   - 默认组 → 组内跟随：本组一条绑定都没有 → 全量；否则只算绑到本节点的用户；
+//   - 默认组 → 只算 user_nodes 绑到本节点的用户 + 存量名单里的老用户；
 //   - 严格组 → 只算套餐 plan_grants 勾了整组/整台/该入站的用户。
 //   - 套餐有任意严格勾选 → 只算勾选内容（裸机/默认组不算）。
 //
@@ -93,13 +93,12 @@ func (s *nodeSQLStore) countEligibleByNode(ctx context.Context, nodeID int64, wh
 
 	useBindings := regionPtr != nil && !regionStrict && dispatchMode.String != "full"
 	boundToNode := map[int64]bool{}
-	boundInRegion := map[int64]bool{}
+	legacyToNode := map[int64]bool{}
 	if useBindings {
 		if boundToNode, err = s.boundUserSet(ctx, "un.node_id = ?", nodeID); err != nil {
 			return nil, err
 		}
-		if boundInRegion, err = s.boundUserSet(ctx,
-			"un.node_id IN (SELECT id FROM nodes WHERE region_id = ?)", *regionPtr); err != nil {
+		if legacyToNode, err = groupdispatch.LegacyUserSet(ctx, s.db, nodeID); err != nil {
 			return nil, err
 		}
 	}
@@ -124,7 +123,7 @@ func (s *nodeSQLStore) countEligibleByNode(ctx context.Context, nodeID int64, wh
 		scope, _ := groupdispatch.ParseGrants(grants.String)
 		bt, bi := false, false
 		if useBindings {
-			bt, bi = boundToNode[uid], boundInRegion[uid]
+			bt, bi = boundToNode[uid], legacyToNode[uid]
 		}
 		if !scope.NodeVisible(nctx, bt, bi) {
 			continue

@@ -41,8 +41,8 @@ type RegionSummary struct {
 	UserCount     int64
 	CapacityTotal int64
 	CapacityUsed  int64
-	// Strict 是分组严格模式（regions.strict）：1=只输出该组的机器，
-	// 未归组的节点不再漏进绑了该组的套餐。
+	// Strict 是严格组开关（regions.strict）：1=严格组，只有套餐勾选了该组才下发；
+	// 0=默认均衡组（老用户组内跟随看整组，新用户建号/换套餐时绑 1 台）。
 	Strict bool
 }
 
@@ -56,10 +56,8 @@ type RegionNode struct {
 	Capacity   *int64 // NULL = 不限
 	// RegionID 是节点当前归属；NULL = 未归属（全量下发）。前端「设置归属」弹窗回填当前地区用。
 	RegionID *uint64
-	// DispatchMode 是节点分发模式（inherit / group / full）。
-	//
-	// 必须返回给前端：Regions.vue 的「设置」弹窗用它回填初值，缺了会永远显示「跟随」，
-	// 用户只改容量点保存就把节点的 group/full 重置成 inherit（前后端联动 bug）。
+	// DispatchMode 是旧 nodes.dispatch_mode 兼容列（只读）：显式 full 仍按全量下发，
+	// inherit / group 在组级模型下不再有特殊含义；保留返回只为老字段兼容。
 	DispatchMode string
 	BoundUsers   int64
 	// Inbounds 是挂在节点上的入站及其归属（#入站级分组），只读展示。
@@ -91,6 +89,7 @@ type RegionPort struct {
 	NodeID   uint64
 	NodeName string
 	Tag      string
+	Remark   string // 入站备注（备注优先展示，空则回退 Tag，与 displayName 口径一致）
 	Protocol string
 	Port     int64
 	Enabled  bool

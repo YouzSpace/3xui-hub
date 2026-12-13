@@ -34,10 +34,6 @@ func (d *NodeDomain) renderData(c *gin.Context, node *NodeRecord) (*xray.Data, e
 	if err != nil {
 		return nil, err
 	}
-	balancers, err := d.store.BalancersByNode(ctx, node.ID, true)
-	if err != nil {
-		return nil, err
-	}
 	subs, err := d.store.OutboundSubsByNode(ctx, node.ID)
 	if err != nil {
 		return nil, err
@@ -67,7 +63,6 @@ func (d *NodeDomain) renderData(c *gin.Context, node *NodeRecord) (*xray.Data, e
 		},
 		Inbounds:     make([]xray.Inbound, 0, len(inbounds)),
 		Outbounds:    make([]xray.Outbound, 0, len(outbounds)),
-		Balancers:    make([]xray.Balancer, 0, len(balancers)),
 		RoutingRules: make([]xray.RoutingRule, 0, len(rules)),
 	}
 
@@ -100,18 +95,6 @@ func (d *NodeDomain) renderData(c *gin.Context, node *NodeRecord) (*xray.Data, e
 			SecretKey:      ob.SecretKey,
 			// 只有 socks 有意义：探测指纹与当前目标不一致时返回 nil（未知 → 按不支持兜底）。
 			UDPCapability: protocol.OutboundUDPCapability(ob.Protocol, settings, ob.UDPSupport, ob.UDPProbeTarget),
-		})
-	}
-
-	for _, b := range balancers {
-		if !b.Enabled {
-			continue
-		}
-		data.Balancers = append(data.Balancers, xray.Balancer{
-			Tag:         b.Tag,
-			Selectors:   json.RawMessage(b.Selectors),
-			Strategy:    b.Strategy,
-			FallbackTag: b.FallbackTag,
 		})
 	}
 

@@ -59,11 +59,16 @@ func newBackfillScheduler(t *testing.T, caseName string) (*Scheduler, *sql.DB) {
 	for _, stmt := range testSchemaDDL {
 		mustExec(t, db, stmt)
 	}
-	// testSchemaDDL 的 users 只有分配要读的列；批量入组还要按 enabled / expired_at / deleted_at 筛人，
+	// testSchemaDDL 的 users 只有分配要读的列；批量入组还要按「可正常使用」口径筛人，
 	// 用 ALTER 补齐（测试库是自建的，给真库升级用的是 ensureColumn，与这里无关）。
 	for _, stmt := range []string{
 		"ALTER TABLE users ADD COLUMN expired_at datetime DEFAULT NULL",
 		"ALTER TABLE users ADD COLUMN deleted_at timestamp NULL DEFAULT NULL",
+		"ALTER TABLE users ADD COLUMN traffic_disabled_at timestamp NULL DEFAULT NULL",
+		"ALTER TABLE users ADD COLUMN traffic_limit bigint NOT NULL DEFAULT 0",
+		"ALTER TABLE users ADD COLUMN traffic_used bigint NOT NULL DEFAULT 0",
+		"ALTER TABLE users ADD COLUMN monthly_traffic_used bigint NOT NULL DEFAULT 0",
+		"ALTER TABLE users ADD COLUMN monthly_traffic_limit bigint NOT NULL DEFAULT 0",
 	} {
 		mustExec(t, db, stmt)
 	}
@@ -196,6 +201,30 @@ func TestBackfillSkipsUsersWithExistingBindings(t *testing.T) {
 	// 用户 2 的绑定原样保留
 	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes WHERE user_id = 2 AND node_id = 101"); n != 1 {
 		t.Fatalf("已有绑定不能被改动（实际 %d 行命中）", n)
+	}
+}
+
+// ─────────── 批量入组成功后清掉同组旧存量 ───────────
+
+func TestBackfillClearsLegacyInSameRegion(t *testing.T) {
+	s, db := newBackfillScheduler(t, "legacy")
+	addRegion(t, db, 1, "默认组", 1)
+	addNode(t, db, 101, 1, 100, true, "online")
+	addBackfillUser(t, db, 900, backfillUserOpts{planID: 1})
+	mustExec(t, db, "INSERT INTO node_group_legacy (node_id, user_id) VALUES (101, 900)")
+
+	res, err := s.Backfill(context.Background(), BackfillOptions{Dry: false})
+	if err != nil {
+		t.Fatalf("批量入组失败: %v", err)
+	}
+	if res.Assigned != 1 || res.UsersDone != 1 {
+		t.Fatalf("应补 1 人，实际 %+v", res)
+	}
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM node_group_legacy WHERE user_id = 900 AND node_id = 101"); n != 0 {
+		t.Fatalf("绑定成功后同组旧存量应清零，实际剩 %d 行", n)
+	}
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes WHERE user_id = 900 AND node_id = 101"); n != 1 {
+		t.Fatalf("应写入 1 条绑定，实际 %d", n)
 	}
 }
 

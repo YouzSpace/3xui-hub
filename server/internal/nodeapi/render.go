@@ -40,7 +40,7 @@ const (
 //
 // 切片顺序就是数据库返回顺序，必须与 PHP 侧一致：
 //   - Users           eligibleUserRows() 无 orderBy → 由 MySQL 决定（两级查询同源即同序）
-//   - Inbounds/Outbounds/Balancers/Rules  enabledFor() 的 sort, id
+//   - Inbounds/Outbounds/Rules  enabledFor() 的 sort, id
 //   - Subscriptions   enabledFor() 的 priority, id
 //   - RelayClients    clientsForInbound() 的 id
 type RenderData struct {
@@ -53,11 +53,10 @@ type RenderData struct {
 	// 写进 B 组的入站里 —— 订阅里看不到，但拿到地址就能连（越权）。见返工说明 2.3。
 	UsersByInbound map[int64][]RenderUser
 	Inbounds       []RenderInbound
-	Outbounds     []RenderOutbound
-	Balancers     []RenderBalancer
-	RoutingRules  []RenderRoutingRule
-	Subscriptions []RenderSubscription
-	RelayClients  []RenderRelayClient
+	Outbounds      []RenderOutbound
+	RoutingRules   []RenderRoutingRule
+	Subscriptions  []RenderSubscription
+	RelayClients   []RenderRelayClient
 	// Certificates 是 TLS 证书库（id → 已解密材料），供入站按 tlsSettings.tlsCertId 引用。
 	// 私钥只在这里出现，绝不落进 xray_inbounds.stream_settings。
 	Certificates map[int64]Certificate
@@ -127,14 +126,6 @@ type RenderOutbound struct {
 	// UDPCapability 是该 socks 出站已确认的 UDP 能力（nil = 未探测或探测指纹已失配）。
 	// 只参与路由护栏判定，不参与出站配置本身的渲染。
 	UDPCapability *bool `json:"-"`
-}
-
-// RenderBalancer 是启用负载均衡器。
-type RenderBalancer struct {
-	Tag         string          `json:"tag"`
-	Selectors   json.RawMessage `json:"selectors"`
-	Strategy    string          `json:"strategy"`
-	FallbackTag *string         `json:"fallback_tag"`
 }
 
 // RenderRoutingRule 是启用路由规则。
@@ -229,9 +220,6 @@ func Render(d *RenderData, key []byte) (Object, error) {
 		{Key: "outbounds", Value: outbounds},
 		{Key: "routing", Value: routing},
 		{Key: "inbounds", Value: inbounds},
-	}
-	for _, m := range renderObservatory(d) {
-		out = append(out, m)
 	}
 	return out, nil
 }
@@ -919,14 +907,6 @@ func renderRouting(d *RenderData) (Object, error) {
 		},
 	}
 
-	balancerTags := map[string]bool{}
-	for _, b := range d.Balancers {
-		if !hasUsableSelectors(b) {
-			continue // 无 selector 的 balancer 选不出任何出站，跳过防误配
-		}
-		balancerTags[b.Tag] = true
-	}
-
 	// tcpOnlyOutboundTags 收集「不能承载 UDP」的出站：http 是内核硬限制，socks 在
 	// 探测确认对端支持 UDP 之前同样按不支持处理（与 driver/xray 共用同一判定）。
 	tcpOnlyOutboundTags := map[string]bool{}
@@ -966,13 +946,10 @@ func renderRouting(d *RenderData) (Object, error) {
 		}
 
 		key := "outboundTag"
-		if balancerTags[rule.OutboundTag] {
-			key = "balancerTag"
-		}
 		frag = append(frag, Member{Key: key, Value: rule.OutboundTag})
 
 		// UDP 兼容护栏：TCP-only 出站且该规则会吃掉 UDP 时，先出一条同条件 udp→direct。
-		if key == "outboundTag" && tcpOnlyOutboundTags[rule.OutboundTag] &&
+		if tcpOnlyOutboundTags[rule.OutboundTag] &&
 			(rule.Network == nil || *rule.Network == "udp") {
 			udpFrag := frag.Clone()
 			udpFrag.Set("network", "udp")
@@ -993,10 +970,6 @@ func renderRouting(d *RenderData) (Object, error) {
 		routing = append(routing, Member{Key: "domainMatcher", Value: opts.DomainMatcher})
 	}
 
-	if balancers := renderBalancers(d); len(balancers) > 0 {
-		routing = append(routing, Member{Key: "balancers", Value: balancers})
-	}
-
 	routing = append(routing, Member{Key: "rules", Value: rules})
 	return routing, nil
 }
@@ -1014,92 +987,6 @@ func stringArray(raw json.RawMessage) (Array, error) {
 		}
 	}
 	return out, nil
-}
-
-func hasUsableSelectors(b RenderBalancer) bool {
-	sel, err := stringArray(b.Selectors)
-	return err == nil && len(sel) > 0
-}
-
-func renderBalancers(d *RenderData) Array {
-	out := Array{}
-	for _, b := range d.Balancers {
-		selectors, err := stringArray(b.Selectors)
-		if err != nil || len(selectors) == 0 {
-			continue // 无 selector 的 balancer 选不出任何出站，跳过防误配
-		}
-		frag := Object{
-			{Key: "tag", Value: b.Tag},
-			{Key: "selector", Value: selectors},
-			{Key: "strategy", Value: Object{{Key: "type", Value: b.Strategy}}},
-		}
-		if b.FallbackTag != nil && *b.FallbackTag != "" {
-			frag = append(frag, Member{Key: "fallbackTag", Value: *b.FallbackTag})
-		}
-		out = append(out, frag)
-	}
-	return out
-}
-
-// renderObservatory 复刻 renderObservatory()：按 balancer 策略决定 observatory /
-// burstObservatory；有 burst 需求时把 leastPing 的 selector 一并并入。
-func renderObservatory(d *RenderData) Object {
-	observatorySelectors := Array{}
-	burstSelectors := Array{}
-
-	for _, b := range d.Balancers {
-		selectors, err := stringArray(b.Selectors)
-		if err != nil || len(selectors) == 0 {
-			continue
-		}
-		switch {
-		case b.Strategy == "leastPing":
-			observatorySelectors = append(observatorySelectors, selectors...)
-		case b.Strategy == "leastLoad" ||
-			((b.Strategy == "random" || b.Strategy == "roundRobin") &&
-				b.FallbackTag != nil && *b.FallbackTag != ""):
-			burstSelectors = append(burstSelectors, selectors...)
-		}
-	}
-
-	if len(burstSelectors) > 0 {
-		merged := uniqueStrings(append(append(Array{}, burstSelectors...), observatorySelectors...))
-		return Object{{Key: "burstObservatory", Value: Object{
-			{Key: "subjectSelector", Value: merged},
-			{Key: "pingConfig", Value: Object{
-				{Key: "destination", Value: "https://www.google.com/generate_204"},
-				{Key: "interval", Value: "1m"},
-				{Key: "connectivity", Value: ""},
-				{Key: "timeout", Value: "5s"},
-				{Key: "sampling", Value: 2},
-				{Key: "httpMethod", Value: "HEAD"},
-			}},
-		}}}
-	}
-	if len(observatorySelectors) > 0 {
-		return Object{{Key: "observatory", Value: Object{
-			{Key: "subjectSelector", Value: uniqueStrings(observatorySelectors)},
-			{Key: "probeURL", Value: "https://www.google.com/generate_204"},
-			{Key: "probeInterval", Value: "1m"},
-			{Key: "enableConcurrency", Value: true},
-		}}}
-	}
-	return nil
-}
-
-// uniqueStrings 复刻 array_unique（保持首次出现顺序）。
-func uniqueStrings(in Array) Array {
-	seen := map[string]bool{}
-	out := Array{}
-	for _, v := range in {
-		s := stringOf(v)
-		if seen[s] {
-			continue
-		}
-		seen[s] = true
-		out = append(out, s)
-	}
-	return out
 }
 
 // ── 指纹 ─────────────────────────────────────────────────
@@ -1140,7 +1027,6 @@ var fingerprintTables = []struct {
 	{"xray_inbounds", "node_id"},
 	{"xray_outbounds", "node_id"},
 	{"xray_outbound_subscriptions", "node_id"},
-	{"xray_balancers", "node_id"},
 	{"xray_routing_rules", "node_id"},
 }
 
