@@ -202,6 +202,17 @@ func runRmu(p Paths, cmd Command) AckResult {
 	if len(payload.Emails) == 0 {
 		return AckResult{ID: cmd.ID, Success: true, Output: "no emails"}
 	}
+	// 这些值会直接进 xray 的 argv：以 '-' 开头会被 flag 解析当成选项
+	// （例如 email 传 "--server=1.2.3.4:1" 能把 rmu 打到别的实例上，
+	// 面板侧还收到 success）。tag 同理，这里一并挡掉。
+	if strings.HasPrefix(payload.Tag, "-") {
+		return AckResult{ID: cmd.ID, Success: false, Output: "非法的 tag: " + payload.Tag}
+	}
+	for _, e := range payload.Emails {
+		if strings.HasPrefix(e, "-") {
+			return AckResult{ID: cmd.ID, Success: false, Output: "非法的 email: " + e}
+		}
+	}
 
 	args := append([]string{"rmu", apiServerFlag(), "-tag=" + payload.Tag}, payload.Emails...)
 	out, err := execXrayAPI(p, 30*time.Second, args...)

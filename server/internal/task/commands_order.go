@@ -68,6 +68,11 @@ func (r *commandRunner) runOrderExpirePending(ctx context.Context, args map[stri
 		}
 		orders = append(orders, o)
 	}
+	// 同 commands_xray：不查 Err 会把中途断连的残缺订单列表当成全部。
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
 	rows.Close()
 
 	if len(orders) == 0 {

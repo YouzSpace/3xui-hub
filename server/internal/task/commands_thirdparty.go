@@ -33,6 +33,10 @@ func (r *commandRunner) runThirdPartyFetch(ctx context.Context) error {
 		}
 		subs = append(subs, s)
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
 	rows.Close()
 
 	if len(subs) == 0 {

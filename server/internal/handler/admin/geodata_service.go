@@ -234,6 +234,11 @@ func (g *geodataServiceImpl) DispatchToNodes(ctx context.Context) (queued, skipp
 		if err := rows.Scan(&id); err == nil {
 			nodeIDs = append(nodeIDs, id)
 		}
+		// Scan 失败的行静默丢弃（Geo 节点列表缺一台不影响其它节点），
+		// 但连接级错误必须报出去，否则会把残缺列表当成完整列表。
+	}
+	if err := rows.Err(); err != nil {
+		return 0, 0, false, err
 	}
 
 	for _, nodeID := range nodeIDs {
@@ -277,6 +282,9 @@ func (g *geodataServiceImpl) NodeStatuses(ctx context.Context) ([]GeodataNodeSta
 		if err := rows.Scan(&n.ID, &n.Name, &n.Enabled); err == nil {
 			nodes = append(nodes, n)
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 
 	result := make([]GeodataNodeStatus, 0, len(nodes))

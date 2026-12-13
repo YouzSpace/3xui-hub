@@ -43,6 +43,11 @@ func (r *commandRunner) runXrayWarpRotate(ctx context.Context) error {
 		}
 		accounts = append(accounts, a)
 	}
+	// 连接中途断开时 rows.Next() 会返回 false，不查 Err 就会把残缺结果当成全部账号。
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
 	rows.Close()
 
 	now := r.now().UTC()
