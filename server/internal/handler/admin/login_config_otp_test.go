@@ -13,6 +13,8 @@ import (
 	"io"
 	"sync"
 	"testing"
+
+	"github.com/gin-gonic/gin"
 )
 
 var (
@@ -57,9 +59,11 @@ func (otpReqDriver) Open(dsn string) (driver.Conn, error) {
 
 type otpReqConn struct{ rows int }
 
-func (c *otpReqConn) Prepare(string) (driver.Stmt, error) { return nil, fmt.Errorf("不支持 Prepare") }
-func (c *otpReqConn) Close() error                       { return nil }
-func (c *otpReqConn) Begin() (driver.Tx, error)          { return nil, fmt.Errorf("不支持事务") }
+func (c *otpReqConn) Prepare(string) (driver.Stmt, error) {
+	return nil, fmt.Errorf("不支持 Prepare")
+}
+func (c *otpReqConn) Close() error              { return nil }
+func (c *otpReqConn) Begin() (driver.Tx, error) { return nil, fmt.Errorf("不支持事务") }
 
 func (c *otpReqConn) QueryContext(_ context.Context, _ string, _ []driver.NamedValue) (driver.Rows, error) {
 	return &otpReqRows{left: c.rows}, nil
@@ -97,4 +101,40 @@ func TestOtpRequired_FalseWhenDBUnwired(t *testing.T) {
 	if h.otpRequired(context.Background()) {
 		t.Fatal("db 未接线时 otp_required 应回落 false（不挡没开 2FA 的站）")
 	}
+}
+
+// TestLoginConfigData_Shape 锁定 login-config 的字段集合：真实响应与路由层反枚举的
+// 假响应都走 LoginConfigData，这里用「黄金键集合」断言，防止以后新增字段时只改一边，
+// 导致真假响应形状不一致——那本身就会变成识别真实后台前缀的指纹。
+func TestLoginConfigData_Shape(t *testing.T) {
+	data := LoginConfigData("", "", "", "", "", false)
+	want := []string{
+		"provider", "fallback", "turnstile_site_key", "cap_endpoint",
+		"cap_site_key", "turnstile_enabled", "otp_required",
+	}
+	if len(data) != len(want) {
+		t.Fatalf("login-config 字段数 = %d，期望 %d：%v", len(data), len(want), keysOf(data))
+	}
+	for _, k := range want {
+		if _, ok := data[k]; !ok {
+			t.Fatalf("login-config 缺少字段 %q（真/假响应必须同形状）", k)
+		}
+	}
+	// 全空入参（假响应就用这一组）下两个布尔都必须是 false。
+	if data["turnstile_enabled"] != false || data["otp_required"] != false {
+		t.Fatalf("空入参下 turnstile_enabled/otp_required 应为 false，实际 %v / %v",
+			data["turnstile_enabled"], data["otp_required"])
+	}
+	// provider=turnstile、otp=true 时两个派生值都必须为 true。
+	if g := LoginConfigData("turnstile", "", "sitekey", "", "", true); g["turnstile_enabled"] != true || g["otp_required"] != true {
+		t.Fatalf("turnstile + otp=true 派生错误: %v", g)
+	}
+}
+
+func keysOf(m gin.H) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
 }

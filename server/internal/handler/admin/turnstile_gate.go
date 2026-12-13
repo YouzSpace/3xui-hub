@@ -183,19 +183,36 @@ func (h *AdminAuthRoutes) LoginConfig(c *gin.Context) {
 
 	c.JSON(200, gin.H{
 		"code": 0,
-		"data": gin.H{
-			"provider":           provider,
-			"fallback":           values["captcha_fallback"],
-			"turnstile_site_key": values["turnstile_site_key"],
-			"cap_endpoint":       values["cap_endpoint"],
-			"cap_site_key":       values["cap_site_key"],
-			// 兼容老前端：旧版登录页读的是这两个字段
-			"turnstile_enabled": provider == "turnstile",
-			// 站点是否启用了谷歌 2FA：让登录页首屏就把验证码框展示出来，
-			// 避免「先提交被拒、框才出现、再提交」的二次人机验证。
-			"otp_required": h.otpRequired(c.Request.Context()),
-		},
+		"data": LoginConfigData(
+			provider,
+			values["captcha_fallback"],
+			values["turnstile_site_key"],
+			values["cap_endpoint"],
+			values["cap_site_key"],
+			h.otpRequired(c.Request.Context()),
+		),
 	})
+}
+
+// LoginConfigData 构造 /<prefix>-api/login-config 的 data 体。
+//
+// 真实响应（本文件 LoginConfig）与路由层反枚举用的假响应（cmd/server 的 NoRoute）
+// 都调这一个函数，保证两边字段结构天然一致。反枚举依赖「真假响应同形状」：只要
+// 有一边多一个键，攻击者拿字典刷就能用「响应里有没有这个键」定位真实后台前缀
+// （渗透测试报告 V2）。以后新增字段只改这里，不要再在两处各写一份 gin.H。
+func LoginConfigData(provider, fallback, turnstileSiteKey, capEndpoint, capSiteKey string, otpRequired bool) gin.H {
+	return gin.H{
+		"provider":           provider,
+		"fallback":           fallback,
+		"turnstile_site_key": turnstileSiteKey,
+		"cap_endpoint":       capEndpoint,
+		"cap_site_key":       capSiteKey,
+		// 兼容老前端：旧版登录页读的是这两个字段
+		"turnstile_enabled": provider == "turnstile",
+		// 站点是否启用了谷歌 2FA：让登录页首屏就把验证码框展示出来，
+		// 避免「先提交被拒、框才出现、再提交」的二次人机验证。
+		"otp_required": otpRequired,
+	}
 }
 
 // otpRequired 判断站点是否启用了谷歌 2FA（任一管理员开启即视为启用）。
