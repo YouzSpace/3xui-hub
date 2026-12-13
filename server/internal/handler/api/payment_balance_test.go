@@ -15,10 +15,13 @@ import (
 type fakePaymentStore struct {
 	PaymentStore // 未实现的方法被调用时 panic（嵌入 nil 接口）
 
-	plan     *PlanRow
-	user     *User
-	applied  []PlanFields
-	marked   []uint64 // MarkOrderPaid 的订单 id
+	plan    *PlanRow
+	user    *User
+	applied []PlanFields
+	marked  []uint64 // MarkOrderPaid 的订单 id
+	// markWins 依次作为 MarkOrderPaid 的返回值（空 = 每次都 true）。
+	// 用于模拟并发回调：第一条命中条件更新，第二条返回 0 行。
+	markWins []bool
 	enableds []bool
 	created  []NewOrderInput
 	payURLs  map[uint64]string // SetOrderPayURL 的记录
@@ -57,9 +60,14 @@ func (f *fakePaymentStore) SetUserEnabled(_ context.Context, _ uint64, enabled b
 	return nil
 }
 
-func (f *fakePaymentStore) MarkOrderPaid(_ context.Context, id uint64, _ sql.NullString, _ time.Time) error {
+func (f *fakePaymentStore) MarkOrderPaid(_ context.Context, id uint64, _ sql.NullString, _ time.Time) (bool, error) {
 	f.marked = append(f.marked, id)
-	return nil
+	if len(f.markWins) > 0 {
+		won := f.markWins[0]
+		f.markWins = f.markWins[1:]
+		return won, nil
+	}
+	return true, nil
 }
 
 func (f *fakePaymentStore) CreateOrder(_ context.Context, in NewOrderInput) (*Order, error) {
@@ -88,8 +96,8 @@ func testPlan() *PlanRow {
 		ResetPrice:     "5.00",
 		// 默认开着自助重置开关：周期套餐 5 元重置是本包多数用例的既有口径。
 		// 「开关关闭」的分叉由 payment_reset_switch_test.go 自己关掉再测。
-		ResetEnabled:  true,
-		IncludeLocal:  true,
+		ResetEnabled: true,
+		IncludeLocal: true,
 	}
 }
 
@@ -238,5 +246,36 @@ func TestCompleteOrderPlanStillWorks(t *testing.T) {
 	}
 	if len(payStore.applied) != 1 {
 		t.Fatalf("应 applyPlan 1 次，实际 %d", len(payStore.applied))
+	}
+}
+
+// TestCompleteOrderDuplicateCompletionSkipsSideEffects 钉死并发幂等闸门：
+// 两个回调同时读到 pending，只有 MarkOrderPaid 命中条件更新的那一个能跑 afterPaid；
+// 第二个返回 false，不能再 applyPlan（重置订单对应的是重复加流量）。
+func TestCompleteOrderDuplicateCompletionSkipsSideEffects(t *testing.T) {
+	payStore := &fakePaymentStore{
+		plan:     testPlan(),
+		user:     &User{ID: 7, Enabled: true},
+		markWins: []bool{true, false},
+	}
+	svc := newBalancePayService(payStore, newFakeBalanceStore())
+	base := Order{
+		ID: 23, UserID: 7, OrderNo: "20261103100000000023", OrderType: "plan",
+		PlanID: sql.NullInt64{Int64: 3, Valid: true}, Amount: "50.00", Status: "pending",
+	}
+	first := base
+	if err := svc.CompleteOrder(context.Background(), &first, sql.NullString{}); err != nil {
+		t.Fatalf("第一次完成订单失败: %v", err)
+	}
+	// 模拟另一个并发回调：它读到的仍是 pending，但条件更新会返回 0 行。
+	second := base
+	if err := svc.CompleteOrder(context.Background(), &second, sql.NullString{}); err != nil {
+		t.Fatalf("重复完成订单不应报错: %v", err)
+	}
+	if len(payStore.marked) != 2 {
+		t.Fatalf("应尝试两次 MarkOrderPaid，实际 %d", len(payStore.marked))
+	}
+	if len(payStore.applied) != 1 {
+		t.Fatalf("重复回调不应重复 applyPlan，实际 %d 次", len(payStore.applied))
 	}
 }

@@ -216,6 +216,8 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 
 	// ── 节点端 /api/node-api/* + 资产 ──
 	nodeRepo := nodeapi.NewRepo(db)
+	// cert_issue 的回执里有节点证书私钥：落库前用 APP_KEY 加密，避免只读库的人直接拿到私钥。
+	nodeRepo.ResultKey = cfg.AppKey
 	nodeHandler := nodeapi.NewHandler(nodeRepo, cfg.AppKey)
 	nodeHandler.RegisterRoutes(r)
 
@@ -248,6 +250,10 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	// 管理端认证（login 在 AdminAuth 之外）
 	adminAuth := admin.NewAdminAuthRoutes(app, db)
 	adminAuth.SetAppKey(cfg.AppKey)
+	// 历史 TOTP 种子是明文：启动时就地加密（幂等；失败只记日志，不阻断启动）。
+	if err := adminAuth.MigrateTOTPSecrets(context.Background()); err != nil {
+		logger.Printf("迁移管理员 2FA 密钥加密失败: %v", err)
+	}
 	// 登录限流阈值的 DB 来源（安全改造 2026-12）：site_configs 有值覆盖 env，60 秒缓存。
 	if db != nil {
 		adminAuth.SetRateConfigLoader(func(ctx context.Context) (map[string]string, error) {
@@ -334,6 +340,12 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 
 	// 节点域（P8b）
 	nodeStore := admin.NewNodeSQLStore(db, cfg.AppKey)
+	// 旧版全局 DNS Token 明文迁移到各 DNS-01 证书（加密）并删除全局行。
+	if n, err := admin.MigrateLegacyDNSCFToken(context.Background(), db, cfg.AppKey); err != nil {
+		logger.Printf("迁移旧版 DNS Token 失败（全局明文仍保留，请手工处理）: %v", err)
+	} else if n > 0 {
+		logger.Printf("已把旧版全局 DNS Token 迁移到 %d 张 DNS-01 证书", n)
+	}
 	// 地区域要先于节点域构造：入站列表要回显归属地区名（#入站级分组），
 	// NodeDomain.Regions 直接复用同一个无状态 Store。
 	regionStore := admin.NewRegionSQLStore(db)

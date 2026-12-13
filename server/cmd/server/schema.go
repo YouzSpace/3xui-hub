@@ -104,6 +104,7 @@ func ensureSchema(db *sql.DB) error {
 			domain varchar(190) DEFAULT NULL,
 			cert_pem mediumtext,
 			key_enc mediumtext,
+			dns_token_enc mediumtext,
 			not_after datetime DEFAULT NULL,
 			created_at timestamp NULL DEFAULT NULL,
 			updated_at timestamp NULL DEFAULT NULL,
@@ -405,6 +406,10 @@ func ensureSchema(db *sql.DB) error {
 		// DNS-01，否则域名挂 CF 小黄云时续期会被 HTTP-01 的重定向打死）。
 		// 老数据补 http-01 与历史行为一致。
 		{"xray_certificates", "method", "varchar(16) NOT NULL DEFAULT 'http-01' COMMENT 'ACME 验证方式（http-01/dns-01），续签沿用'"},
+		// DNS-01 的 Cloudflare API Token 按证书单独保存（APP_KEY 加密）。
+		// 旧版存在 site_configs.dns_cf_token 里一份全局明文 token，任何节点签发都能拿到
+		// 全站 DNS 权限；现在改为每张证书一份，续签只解密自己那张。
+		{"xray_certificates", "dns_token_enc", "mediumtext COMMENT 'DNS-01 的 Cloudflare Token（APP_KEY 加密），仅本证书使用'"},
 		// socks 出站 UDP 能力三态（未探测/支持/不支持）：探测结果按目标指纹失效。
 		// NULL = 从未探测或指纹已失配，渲染层按不支持兜底（保持升级前行为）。
 		{"xray_outbounds", "udp_support", "tinyint DEFAULT NULL COMMENT 'socks 出站 UDP 能力：NULL=未探测/失效，1=支持，0=不支持'"},

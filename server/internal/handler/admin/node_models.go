@@ -190,13 +190,13 @@ type XrayInboundRecord struct {
 	// ClientTargets 是下发客户端（issue #152）：["xray","clash","singbox"] 的子集；
 	// 空 = 公共组 = 三个客户端都发（老数据行为完全不变）。
 	ClientTargets []string
-	Tag      string
-	Remark   *string
-	Protocol string
-	Port     int64
-	Listen   string
+	Tag           string
+	Remark        *string
+	Protocol      string
+	Port          int64
+	Listen        string
 	// ClientHost 是订阅链接里给客户端用的地址（CDN 域名等）；空 = 用节点地址。
-	ClientHost        *string
+	ClientHost *string
 	// ClientPort 是订阅链接里给客户端用的端口（入口网关 / CDN 前置端口）。
 	// nil = 沿用入站自己的 Port（老数据与升级前行为完全一致）。
 	ClientPort        *int64
@@ -222,10 +222,13 @@ type XrayCertificate struct {
 	Domain *string
 	// Method 当初签发用的 ACME 验证方式（http-01 / dns-01），续签时按它走：
 	// 走 DNS-01 签的证书如果续签时回落 http-01，域名挂 CF 小黄云就会续期失败。
-	Method   string
-	CertPEM  string
-	KeyEnc   string
-	NotAfter *time.Time
+	Method  string
+	CertPEM string
+	KeyEnc  string
+	// DNSTokenEnc 是 DNS-01 用的 Cloudflare Token 密文（APP_KEY 加密）。
+	// 为空 = 这张证书没有保存 token（HTTP-01 证书或老数据）。
+	DNSTokenEnc string
+	NotAfter    *time.Time
 }
 
 // XrayCertificateInput 是证书入库字段（私钥明文，由 store 加密后落 key_enc）。
@@ -262,13 +265,13 @@ type XrayInboundInput struct {
 	// ClientTargetsSet=false 表示本次请求没带该字段（编辑时保持原值）。
 	ClientTargets    []string
 	ClientTargetsSet bool
-	Tag         string
-	Remark      *string
-	Protocol    string
-	Port        int64
-	Listen      string
+	Tag              string
+	Remark           *string
+	Protocol         string
+	Port             int64
+	Listen           string
 	// ClientHost 是订阅链接里给客户端用的地址（CDN 域名等）；空 = 用节点地址。
-	ClientHost        *string
+	ClientHost *string
 	// ClientPort 是订阅链接里给客户端用的端口（入口网关 / CDN 前置端口）；
 	// nil = 沿用入站 Port。ClientPortSet=false 表示本次请求没带该字段（编辑时保持原值）。
 	ClientPort        *int64
@@ -290,24 +293,24 @@ type XrayInboundInput struct {
 
 // XrayOutboundRecord 是 xray_outbounds 一行；SecretKey 为明文（wireguard 私钥）。
 type XrayOutboundRecord struct {
-	ID                  uint64
-	NodeID              uint64
-	Tag                 string
-	Protocol            string
-	Settings            []byte
-	StreamSettings      []byte
-	SecretKey           *string
-	Enabled             bool
-	Sort                int64
-	Remark              *string
-	RelayTargetNodeID   *uint64
+	ID                   uint64
+	NodeID               uint64
+	Tag                  string
+	Protocol             string
+	Settings             []byte
+	StreamSettings       []byte
+	SecretKey            *string
+	Enabled              bool
+	Sort                 int64
+	Remark               *string
+	RelayTargetNodeID    *uint64
 	RelayTargetInboundID *uint64
 	// UDP 探测结果（仅 socks 出站有意义）：nil 表示未探测或探测指纹已失配。
 	UDPSupport     *bool
 	UDPProbeTarget *string
 	UDPProbeAt     *time.Time
-	CreatedAt           *time.Time
-	UpdatedAt           *time.Time
+	CreatedAt      *time.Time
+	UpdatedAt      *time.Time
 }
 
 // XrayOutboundInput 是出站落库字段。
@@ -376,21 +379,21 @@ type RoutingRuleInput struct {
 
 // RelayClientRecord 是 xray_relay_clients 一行。
 type RelayClientRecord struct {
-	ID          uint64
-	NodeID      uint64
-	InboundID   uint64
-	Email       string
-	ClientID    string
+	ID           uint64
+	NodeID       uint64
+	InboundID    uint64
+	Email        string
+	ClientID     string
 	SourceNodeID *uint64
 }
 
 // RelayClientInput 是插入中转凭据的字段。
 type RelayClientInput struct {
-	NodeID         uint64
-	InboundID      uint64
-	Email          string
-	ClientID       string
-	SourceNodeID   uint64
+	NodeID          uint64
+	InboundID       uint64
+	Email           string
+	ClientID        string
+	SourceNodeID    uint64
 	SourceInboundID uint64
 }
 
@@ -563,6 +566,11 @@ type NodeStore interface {
 	// 只给「从证书库填充 PEM」用：这是私钥明文唯一的出口，不要拿它拼列表。
 	XrayCertificatePEM(ctx context.Context, id uint64) (*XrayCertificatePEM, error)
 	CreateXrayCertificate(ctx context.Context, in XrayCertificateInput) (*XrayCertificate, error)
+	// SetXrayCertificateDNSToken 保存/清除某张证书的 DNS-01 Cloudflare Token（nil = 清除）。
+	// token 必须按证书隔离：全局一份会让任意节点在签发时拿到全站 DNS 权限。
+	SetXrayCertificateDNSToken(ctx context.Context, id uint64, token *string) error
+	// XrayCertificateDNSToken 读某张证书的 DNS-01 Token 明文（续签用）。
+	XrayCertificateDNSToken(ctx context.Context, id uint64) (string, error)
 	// UpdateXrayCertificate 覆盖一行的 PEM / not_after（本机目录同步刷新续签后的证书用）。
 	// 就地更新而不是删了重建：入站的 tlsCertId 指着这一行的 id，重建会让引用悬空。
 	UpdateXrayCertificate(ctx context.Context, id uint64, in XrayCertificateInput) error
@@ -780,4 +788,3 @@ func nodeConfigDefaults(c NodeConfig) NodeConfig {
 	}
 	return c
 }
-

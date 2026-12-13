@@ -14,6 +14,7 @@ func TestAllowBeforePasswordChange(t *testing.T) {
 		{"GET", "/admin-api/admin-path", true},
 		{"POST", "/admin-api/change-password", true},
 		{"POST", "/admin-api/logout", true},
+		{"POST", "/admin-api/logout-all", true},
 		{"GET", "/admin-api/users", false},
 		{"POST", "/admin-api/users", false},
 		{"PUT", "/admin-api/users/1", false},

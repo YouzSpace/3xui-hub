@@ -31,9 +31,6 @@ const (
 	certIssueMethodDefault = "http-01"
 	// certNameMaxLen 与 xray_certificates.name varchar(190) 对齐。
 	certNameMaxLen = 190
-	// dnsCFTokenKey site_configs 里存 Cloudflare API Token 的键。
-	// 首次签发弹窗填写后落库，之后留空自动复用（面板不下发到前端）。
-	dnsCFTokenKey = "dns_cf_token"
 	// certIssueWaitDNS01 是 DNS-01 的最短等待上限（秒）。
 	//
 	// 比 HTTP-01 的 120 秒长得多：DNS-01 要等 Cloudflare 的 TXT 记录传播到公共 DNS，
@@ -108,30 +105,6 @@ func (d *NodeDomain) certIssue(c *gin.Context) {
 		return
 	}
 
-	// DNS-01 需要 Cloudflare API Token：优先用本次传入的（前端填的），没有就回落到
-	// site_configs 里存过的（填一次自动记住）。token 只用于加/删 TXT 记录，
-	// 建议在 CF 后台只给 Zone:DNS:Edit 权限，不勾账号级管理。
-	var dnsToken string
-	if method == "dns-01" {
-		dnsToken = strings.TrimSpace(nodeStringField(input, "dns_token"))
-		if dnsToken == "" {
-			if values, err := d.store.SiteConfigMany(ctxOf(c), []string{dnsCFTokenKey}); err == nil {
-				dnsToken = strings.TrimSpace(values[dnsCFTokenKey])
-			}
-		}
-		if dnsToken == "" {
-			d.abort422(c, "DNS-01 需要 Cloudflare API Token：请在签发弹窗填写（填一次会自动记住）")
-			return
-		}
-		// 本次填了新的就覆盖保存，下次签发留空即可自动带出。
-		if strings.TrimSpace(nodeStringField(input, "dns_token")) != "" {
-			if err := d.store.SiteConfigSet(ctxOf(c), dnsCFTokenKey, &dnsToken); err != nil {
-				d.failServer(c, "保存 DNS Token", err)
-				return
-			}
-		}
-	}
-
 	// 证书库里的名字默认用域名：同一个域名重复签发就覆盖同一行，
 	// 入站的 tlsCertId 不会因为重建行而悬空。
 	name := strings.TrimSpace(nodeStringField(input, "name"))
@@ -141,6 +114,36 @@ func (d *NodeDomain) certIssue(c *gin.Context) {
 	if len([]rune(name)) > certNameMaxLen {
 		d.abort422(c, "证书名称过长（上限 190 字）")
 		return
+	}
+
+	// DNS-01 需要 Cloudflare API Token。token **按证书**加密保存（xray_certificates.
+	// dns_token_enc），不再是 site_configs 里一份全局明文：一份全局 token 会让任意
+	// 节点在签发自己那张证书时顺便拿到全站 DNS 权限。
+	// 首次为某个证书名签发必须填写；之后同名的续签留空即可复用这张证书自己的 token。
+	var (
+		dnsToken         string
+		dnsTokenProvided bool
+	)
+	if method == "dns-01" {
+		dnsToken = strings.TrimSpace(nodeStringField(input, "dns_token"))
+		dnsTokenProvided = dnsToken != ""
+		if !dnsTokenProvided {
+			if existing, err := d.store.XrayCertificates(ctxOf(c)); err == nil {
+				for i := range existing {
+					if existing[i].Name != name {
+						continue
+					}
+					if tok, err := d.store.XrayCertificateDNSToken(ctxOf(c), existing[i].ID); err == nil {
+						dnsToken = strings.TrimSpace(tok)
+					}
+					break
+				}
+			}
+		}
+		if dnsToken == "" {
+			d.abort422(c, "DNS-01 需要 Cloudflare API Token：首次为该证书签发时必须填写（之后按证书加密保存，续签自动复用）")
+			return
+		}
 	}
 
 	payload := jo("domain", domain, "method", method)
@@ -223,6 +226,21 @@ func (d *NodeDomain) certIssue(c *gin.Context) {
 	if err != nil {
 		d.failServer(c, "保存证书", err)
 		return
+	}
+
+	// Token 只跟着这张证书走：本次填了就加密存到这一行；换成 HTTP-01 签发时清掉，
+	// 避免一张不再走 DNS-01 的证书记着用不到的 CF 凭据。
+	switch {
+	case method == "dns-01" && dnsTokenProvided:
+		if err := d.store.SetXrayCertificateDNSToken(ctxOf(c), saved.ID, &dnsToken); err != nil {
+			d.failServer(c, "保存 DNS Token", err)
+			return
+		}
+	case method != "dns-01":
+		if err := d.store.SetXrayCertificateDNSToken(ctxOf(c), saved.ID, nil); err != nil {
+			d.failServer(c, "清除 DNS Token", err)
+			return
+		}
 	}
 
 	// certificate 是给前端直接用的（id → 填进入站的 tls_cert_id；not_after → 提示文案）。

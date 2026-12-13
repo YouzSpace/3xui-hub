@@ -664,8 +664,13 @@ func (s *PaymentService) CompleteOrder(ctx context.Context, order *Order, tradeN
 	}
 
 	now := s.now().UTC().Truncate(time.Second)
-	if err := s.store.MarkOrderPaid(ctx, order.ID, tradeNo, now); err != nil {
+	won, err := s.store.MarkOrderPaid(ctx, order.ID, tradeNo, now)
+	if err != nil {
 		return err
+	}
+	if !won {
+		// 并发回调/查单已经完成这笔单：本次不再跑 afterPaid（避免重复加流量/发奖励）。
+		return nil
 	}
 	order.Status = "paid"
 	order.TradeNo = tradeNo
@@ -900,8 +905,12 @@ func (s *PaymentService) completeResetOrder(ctx context.Context, order *Order, t
 	}
 
 	now := s.now().UTC().Truncate(time.Second)
-	if err := s.store.MarkOrderPaid(ctx, order.ID, tradeNo, now); err != nil {
+	won, err := s.store.MarkOrderPaid(ctx, order.ID, tradeNo, now)
+	if err != nil {
 		return err
+	}
+	if !won {
+		return nil
 	}
 	order.Status = "paid"
 

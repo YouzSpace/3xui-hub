@@ -69,8 +69,8 @@ type PlanRow struct {
 	ResetPrice     string
 	// ResetEnabled 是「允许用户自助重置流量」开关（plans.reset_enabled）。
 	// 关闭时 CreateResetOrder 直接拒绝（用户端也不显示按钮）。
-	ResetEnabled   bool
-	IncludeLocal   bool
+	ResetEnabled bool
+	IncludeLocal bool
 }
 
 // IsPeriod 对齐 Plan::isPeriod()。
@@ -187,8 +187,11 @@ type PaymentStore interface {
 	UpdateOrderStatus(ctx context.Context, id uint64, status string) error
 	// SetOrderPayURL 把下单拿到的支付链接缓存进 orders.pay_url（续付直接复用，不再打网关）。
 	SetOrderPayURL(ctx context.Context, id uint64, payURL string) error
-	// MarkOrderPaid 置 paid + trade_no + paid_at。
-	MarkOrderPaid(ctx context.Context, id uint64, tradeNo sql.NullString, paidAt time.Time) error
+	// MarkOrderPaid 原子置 paid + trade_no + paid_at。
+	//
+	// 条件更新（WHERE status <> 'paid'）：返回 false 表示这笔单已被另一个并发
+	// 回调/查单完成，本次不得再跑 afterPaid（否则重置流量、优惠码、邀请奖励会重复发放）。
+	MarkOrderPaid(ctx context.Context, id uint64, tradeNo sql.NullString, paidAt time.Time) (bool, error)
 	// AddResetTraffic 加总流量 + 清零月用量（completeResetOrder 的用户侧变更）。
 	AddResetTraffic(ctx context.Context, userID uint64, addTraffic int64) error
 

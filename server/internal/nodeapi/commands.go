@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+
+	"controlhub-server/internal/crypto"
 )
 
 // 指令队列：逐条对齐 app/Models/NodeApiCommand.php + app/Services/NodeApiCommandService.php。
@@ -21,6 +23,9 @@ const (
 	StatusSuccess      = "success"
 	StatusFailed       = "failed"
 )
+
+// EncryptedResultPrefix 标记 result 是 APP_KEY 加密后的密文（读取侧据此解密）。
+const EncryptedResultPrefix = "enc:v1:"
 
 // 指令动作常量（与 NodeApiCommand 一致）。
 const (
@@ -140,9 +145,12 @@ const (
 	// 所以落库截断取同一个 40000：比它更短会把「能过校验的合法回执」截成非法 JSON，
 	// 再长也不会出现（校验先拦下）。
 	outputLimitClientList = 40000
-	// outputLimitCertIssue 是 cert_issue 回执的截断长度：PEM 证书链 + 私钥交给证书库，
+	// outputLimitCertIssue 是 cert_issue 回执的落库截断长度：PEM 证书链 + 私钥交给证书库，
 	// 三段证书链加私钥通常 4–8 KB，默认 2000 会把 PEM 拦腰截断（前端拿到的证书直接不可用）。
-	outputLimitCertIssue = 65536
+	//
+	// 上限取 30000 而不是 65536：result 列是 MySQL TEXT（最多 65535 字节），
+	// 加密后按 base64 膨胀约 4/3，65536 字节的明文会超过列上限。证书+私钥实际远小于 30KB。
+	outputLimitCertIssue = 30000
 )
 
 // Command 是下发给 agent 的一条指令。
@@ -283,7 +291,11 @@ func (r *Repo) applyAck(ctx context.Context, nodeID int64, row AckResult) (bool,
 	// PHP：isset($row['output']) ? mb_substr(...) : null；空串会写成 ""（不是 null）。
 	var result any
 	if row.Output != "" || row.OutputSet {
-		result = runeTruncate(row.Output, limit)
+		text, err := r.sealResult(action, runeTruncate(row.Output, limit))
+		if err != nil {
+			return false, fmt.Errorf("加密指令 #%d 回执失败: %w", row.ID, err)
+		}
+		result = text
 	}
 
 	status := StatusFailed
@@ -296,7 +308,28 @@ func (r *Repo) applyAck(ctx context.Context, nodeID int64, row AckResult) (bool,
 	if err != nil {
 		return false, fmt.Errorf("写入指令 #%d 回执失败: %w", row.ID, err)
 	}
+	// cert_issue 的 payload 里有 Cloudflare Token（DNS-01 必需，节点认领时要读），
+	// 但一旦进了终态就不再需要保留：清掉 payload，缩短凭据在库里的停留时间。
+	if action == ActionCertIssue {
+		_, _ = r.DB.ExecContext(ctx,
+			"UPDATE node_api_commands SET payload = NULL WHERE id = ? AND node_id = ?", row.ID, nodeID)
+	}
 	return true, nil
+}
+
+// sealResult 加密需要保护的指令回执。
+//
+// 目前只有 cert_issue：回执里的 key_pem 是节点证书私钥。明文存 30 天，任何能只读
+// node_api_commands 的人都拿到了节点私钥。未注入 ResultKey 时保持明文（测试/旧调用）。
+func (r *Repo) sealResult(action, text string) (string, error) {
+	if action != ActionCertIssue || len(r.ResultKey) == 0 {
+		return text, nil
+	}
+	enc, err := crypto.EncryptString(text, r.ResultKey)
+	if err != nil {
+		return "", err
+	}
+	return EncryptedResultPrefix + enc, nil
 }
 
 // outputLimitFor 返回某 action 回执的落库截断长度。

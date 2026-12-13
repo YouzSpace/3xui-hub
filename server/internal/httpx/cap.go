@@ -34,7 +34,8 @@ type capVerifyResponse struct {
 // VerifyCap 调 Cap 服务的 /siteverify 校验 token。
 //
 // endpoint 形如 http://127.0.0.1:3000/cap（和 widget 的 data-cap-api-endpoint 同一个值）。
-// 失败策略和 Turnstile 一致：token 空 → 拒；服务不可达 → 放行 + 打日志。
+// 失败策略和 Turnstile 一致：token 空 → 拒；服务不可达/5xx → 默认拒绝（fail-closed），
+// 只有显式设置 CAPTCHA_FAIL_OPEN=1 才放行（见 captchaFailOpen）。
 func VerifyCap(endpoint, token string) (verified bool, reason string) {
 	endpoint = strings.TrimSpace(endpoint)
 	if endpoint == "" {
@@ -53,18 +54,18 @@ func VerifyCap(endpoint, token string) (verified bool, reason string) {
 
 	resp, err := capClient.Post(url, "application/json", bytes.NewReader(body))
 	if err != nil {
-		// 服务挂了：和 Turnstile 一样放行，别把登录注册整条链路拖死
-		return true, "cap-unreachable: " + err.Error()
+		// 服务不可达默认拒绝：否则打挂验证码服务就等于绕过人机验证。
+		return captchaFailOpen(), "cap-unreachable: " + err.Error()
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 500 {
-		return true, "cap-5xx"
+		return captchaFailOpen(), "cap-5xx"
 	}
 
 	var out capVerifyResponse
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return true, "cap-bad-json"
+		return captchaFailOpen(), "cap-bad-json"
 	}
 	if out.Success {
 		return true, ""

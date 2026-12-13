@@ -10,6 +10,9 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"controlhub-server/internal/crypto"
+	"controlhub-server/internal/nodeapi"
 )
 
 // ---- 节点指令 ----
@@ -64,8 +67,24 @@ func (s *nodeSQLStore) CommandByID(ctx context.Context, id uint64) (*CommandReco
 		Scan(&c.ID, &c.NodeID, &c.Action, &c.Status, &result); err != nil {
 		return nil, err
 	}
-	c.Result = nullStrPtr(result)
+	c.Result = s.commandResult(result)
 	return &c, nil
+}
+
+// commandResult 解开 cert_issue 回执的 APP_KEY 加密（新写入的带 enc:v1: 前缀）。
+// 解密失败时按原文返回：老数据/测试数据是明文，调用方看到解析失败会报可读错误，
+// 好过把加密串静默当成证书内容。
+func (s *nodeSQLStore) commandResult(raw sql.NullString) *string {
+	if !raw.Valid {
+		return nil
+	}
+	text := raw.String
+	if strings.HasPrefix(text, nodeapi.EncryptedResultPrefix) && len(s.appKey) > 0 {
+		if plain, err := crypto.DecryptString(strings.TrimPrefix(text, nodeapi.EncryptedResultPrefix), s.appKey); err == nil {
+			text = plain
+		}
+	}
+	return &text
 }
 
 func (s *nodeSQLStore) HasInFlightUpgrade(ctx context.Context, nodeID uint64) (bool, error) {

@@ -150,6 +150,7 @@ var region31DDL = []string{
 		domain varchar(190) DEFAULT NULL,
 		cert_pem mediumtext,
 		key_enc mediumtext,
+		dns_token_enc mediumtext,
 		not_after datetime DEFAULT NULL,
 		created_at timestamp NULL DEFAULT NULL,
 		updated_at timestamp NULL DEFAULT NULL,

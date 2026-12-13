@@ -5,17 +5,19 @@ package httpx
 // 流程：前端挂 widget 拿到 token → 随请求发到后端 → 后端拿 secret + token
 // 去 CF 的 siteverify 接口换结果。token 一次性，5 分钟过期。
 //
-// 失败策略：
+// 失败策略（默认 fail-closed）：
 //   - token 为空 → 直接拒绝（没验证就是没验证）
-//   - CF 接口超时 / 5xx / 网络错误 → 放行并打日志
-//     登录注册是核心链路，CF 自己挂掉不能把整站用户挡在门外；
-//     真正的攻击面靠 IP 限流 + 邮箱验证兜底。
+//   - CF 接口超时 / 5xx / 网络错误 / 响应无法解析 → 拒绝
+//     否则攻击者只要把验证码服务打挂，就能让所有人绕过人机验证。
 //   - CF 明确返回 success=false → 拒绝（token 伪造/过期/复用）
+//
+// 如果部署方宁可「CF 挂了也要能登录」，显式设置 CAPTCHA_FAIL_OPEN=1 恢复旧的放行行为。
 
 import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 )
@@ -55,18 +57,18 @@ func VerifyTurnstile(secret, token, remoteIP string) (verified bool, reason stri
 
 	resp, err := turnstileClient.PostForm(TurnstileVerifyURL, form)
 	if err != nil {
-		// CF 不可达：放行。理由见文件头。
-		return true, "siteverify-unreachable: " + err.Error()
+		// CF 不可达默认拒绝，理由见文件头。
+		return captchaFailOpen(), "siteverify-unreachable: " + err.Error()
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 500 {
-		return true, "siteverify-5xx"
+		return captchaFailOpen(), "siteverify-5xx"
 	}
 
 	var out turnstileResponse
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return true, "siteverify-bad-json"
+		return captchaFailOpen(), "siteverify-bad-json"
 	}
 
 	if out.Success {
@@ -82,6 +84,20 @@ func VerifyTurnstile(secret, token, remoteIP string) (verified bool, reason stri
 // 后台表单可能存成 '1' / 'true' / 'on' / 'yes'，历史数据三种都有。
 func ConfigBool(v string) bool {
 	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "on", "yes":
+		return true
+	}
+	return false
+}
+
+// captchaFailOpen 决定验证码服务自身故障（不可达 / 5xx / 响应解析失败）时是否放行。
+//
+// 默认 false（fail-closed）：验证码配置了就必须验证成功才放行，不能靠打挂验证码服务绕过。
+// 外部服务偶发不可用是事实，但把「可用性」建立在一段可以被任何人压垮的网络调用上，
+// 等于给人机验证留了一个开关。极端部署（内网 Cap 服务不稳定）可显式设置
+// CAPTCHA_FAIL_OPEN=1 恢复旧行为，风险与取舍由运维承担。
+func captchaFailOpen() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("CAPTCHA_FAIL_OPEN"))) {
 	case "1", "true", "on", "yes":
 		return true
 	}

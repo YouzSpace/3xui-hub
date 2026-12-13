@@ -332,15 +332,16 @@ func (d *NodeDomain) renewCertificateOnNode(ctx context.Context, node *NodeRecor
 	}
 	payload := jo("domain", domain, "method", method)
 	if method == "dns-01" {
-		// 与签发时同一份凭据：从 site_configs 取 Cloudflare token 随命令下发。
-		token := ""
-		if values, err := d.store.SiteConfigMany(ctx, []string{dnsCFTokenKey}); err == nil {
-			token = strings.TrimSpace(values[dnsCFTokenKey])
+		// 只解密这张证书自己保存的 token（按证书加密存 xray_certificates.dns_token_enc）。
+		// 旧版这里读的是 site_configs 里一份全局明文 token —— 任意节点都能拿到全站 DNS 权限。
+		token, err := d.store.XrayCertificateDNSToken(ctx, cert.ID)
+		if err != nil {
+			return "", "", fmt.Errorf("读取证书 #%d 的 Cloudflare Token 失败: %w", cert.ID, err)
 		}
-		if token == "" {
-			return "", "", fmt.Errorf("证书 %s 用 DNS-01 签发，但面板里没有 Cloudflare Token：请在入站表单重新签发一次（会要求填写 token）", domain)
+		if strings.TrimSpace(token) == "" {
+			return "", "", fmt.Errorf("证书 %s 用 DNS-01 签发，但这张证书没有保存 Cloudflare Token：请在入站表单用同一证书名重新签发一次（会要求填写 token）", domain)
 		}
-		payload.put("dns_token", token)
+		payload.put("dns_token", strings.TrimSpace(token))
 	}
 	if force {
 		payload.put("force", true)

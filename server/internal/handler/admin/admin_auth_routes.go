@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	cryptox "controlhub-server/internal/crypto"
 	"controlhub-server/internal/httpx"
 
 	"github.com/gin-gonic/gin"
@@ -109,6 +110,8 @@ func (h *AdminAuthRoutes) RegisterLogin(r gin.IRouter) {
 // RegisterAuthed 挂需要 session 的认证路由（在 admin-api 分组内）。
 func (h *AdminAuthRoutes) RegisterAuthed(r gin.IRouter) {
 	r.POST("/logout", h.Logout)
+	// 批量吊销：让该管理员在所有设备上的会话立即失效（当前会话也包含在内）。
+	r.POST("/logout-all", h.LogoutAll)
 	r.GET("/settings", h.Settings)
 	r.POST("/change-password", h.ChangePassword)
 	r.POST("/update-username", h.UpdateUsername)
@@ -174,7 +177,7 @@ func (h *AdminAuthRoutes) Login(c *gin.Context) {
 			h.loginFailure(c, ip, body.Username, "请输入验证码")
 			return
 		}
-		if !verifyTOTP(creds.Google2FASecret.String, body.OTP, h.now()) {
+		if !verifyTOTP(h.decryptTOTPSecret(creds.Google2FASecret.String), body.OTP, h.now()) {
 			h.loginFailure(c, ip, body.Username, "验证码错误")
 			return
 		}
@@ -287,6 +290,34 @@ func (h *AdminAuthRoutes) Logout(c *gin.Context) {
 	writeJSON(c, phpEncode(jo("code", 0, "msg", "已退出", "data", nil)))
 }
 
+// LogoutAll 吊销该管理员的所有会话（含当前设备），用于「退出所有设备」。
+func (h *AdminAuthRoutes) LogoutAll(c *gin.Context) {
+	admin := httpx.AdminFromContext(c)
+	if admin == nil {
+		h.fail(c, "未登录", 401)
+		return
+	}
+	revoked := 0
+	if h.app != nil {
+		revoked = h.app.RevokeAdminSessions(admin.ID, "")
+		h.app.ClearAdminSession(c)
+	}
+	writeJSON(c, phpEncode(jo("code", 0, "msg", "已退出所有设备", "data",
+		jo("revoked", revoked))))
+}
+
+// revokeOtherSessions 在改密/改用户名/开关 2FA 后吊销该管理员的其它设备会话。
+// 当前设备保留，避免操作完自己也被踢下线。
+func (h *AdminAuthRoutes) revokeOtherSessions(c *gin.Context, adminID uint64) {
+	if h.app == nil {
+		return
+	}
+	keep, _ := c.Cookie(httpx.AdminSessionCookie)
+	if n := h.app.RevokeAdminSessions(adminID, keep); n > 0 {
+		log.Printf("管理员敏感操作后吊销其它会话: admin=%d count=%d", adminID, n)
+	}
+}
+
 // Settings 对齐 AuthController::settings。
 func (h *AdminAuthRoutes) Settings(c *gin.Context) {
 	admin := httpx.AdminFromContext(c)
@@ -353,6 +384,7 @@ func (h *AdminAuthRoutes) ChangePassword(c *gin.Context) {
 	// 清「首次登录必须改密」标记。老库/测试库没有该列时忽略错误（真实部署有）。
 	_, _ = h.db.ExecContext(c.Request.Context(),
 		"UPDATE admins SET must_change_password = 0 WHERE id = ?", admin.ID)
+	h.revokeOtherSessions(c, admin.ID)
 
 	writeJSON(c, phpEncode(jo("code", 0, "msg", "密码已修改", "data", nil)))
 }
@@ -397,6 +429,7 @@ func (h *AdminAuthRoutes) UpdateUsername(c *gin.Context) {
 		h.fail(c, "用户名已被使用", 500)
 		return
 	}
+	h.revokeOtherSessions(c, admin.ID)
 
 	writeJSON(c, phpEncode(jo("code", 0, "msg", "用户名已修改", "data", nil)))
 }
@@ -523,13 +556,19 @@ func (h *AdminAuthRoutes) Google2faEnable(c *gin.Context) {
 		return
 	}
 
-	_, err := h.db.ExecContext(c.Request.Context(),
-		"UPDATE admins SET google2fa_enabled = 1, google2fa_secret = ? WHERE id = ?",
-		body.Secret, admin.ID)
+	storedSecret, err := h.encryptTOTPSecret(body.Secret)
 	if err != nil {
 		h.fail(c, "服务器错误", 500)
 		return
 	}
+	_, err = h.db.ExecContext(c.Request.Context(),
+		"UPDATE admins SET google2fa_enabled = 1, google2fa_secret = ? WHERE id = ?",
+		storedSecret, admin.ID)
+	if err != nil {
+		h.fail(c, "服务器错误", 500)
+		return
+	}
+	h.revokeOtherSessions(c, admin.ID)
 
 	writeJSON(c, phpEncode(jo("code", 0, "msg", "两步验证已启用", "data", nil)))
 }
@@ -569,6 +608,7 @@ func (h *AdminAuthRoutes) Google2faDisable(c *gin.Context) {
 		h.fail(c, "服务器错误", 500)
 		return
 	}
+	h.revokeOtherSessions(c, admin.ID)
 
 	writeJSON(c, phpEncode(jo("code", 0, "msg", "两步验证已关闭", "data", nil)))
 }
@@ -614,6 +654,84 @@ func totpCode(key []byte, counter int64) string {
 		(int(sum[offset+2])&0xFF)<<8 |
 		(int(sum[offset+3]) & 0xFF)
 	return fmt.Sprintf("%06d", code%1000000)
+}
+
+// encryptTOTPSecret 用 APP_KEY 加密 TOTP 种子后落库。
+//
+// 没有 APP_KEY（单测/极端配置）时退回明文；生产启动强制要求 APP_KEY。
+func (h *AdminAuthRoutes) encryptTOTPSecret(plain string) (string, error) {
+	if len(h.appKey) == 0 {
+		return plain, nil
+	}
+	return cryptox.EncryptString(plain, h.appKey)
+}
+
+// decryptTOTPSecret 解密 TOTP 种子；解不开按历史明文处理（老库兼容）。
+func (h *AdminAuthRoutes) decryptTOTPSecret(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if len(h.appKey) == 0 {
+		return raw
+	}
+	if plain, err := cryptox.DecryptString(raw, h.appKey); err == nil && plain != "" {
+		return plain
+	}
+	return raw
+}
+
+// MigrateTOTPSecrets 把历史明文 TOTP 种子就地加密（启动时幂等执行）。
+//
+// 只处理能成功 base32 解码的合法明文；已经能解密的行跳过，脏数据不反复加密。
+func (h *AdminAuthRoutes) MigrateTOTPSecrets(ctx context.Context) error {
+	if h.db == nil || len(h.appKey) == 0 {
+		return nil
+	}
+	rows, err := h.db.QueryContext(ctx,
+		"SELECT id, google2fa_secret FROM admins "+
+			"WHERE google2fa_enabled = 1 AND google2fa_secret IS NOT NULL AND google2fa_secret <> ''")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	type pending struct {
+		id  uint64
+		enc string
+	}
+	var updates []pending
+	for rows.Next() {
+		var (
+			id  uint64
+			raw string
+		)
+		if err := rows.Scan(&id, &raw); err != nil {
+			return err
+		}
+		if _, derr := cryptox.DecryptString(raw, h.appKey); derr == nil {
+			continue // 已是密文
+		}
+		plain := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(raw), " ", ""))
+		if _, berr := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(plain); berr != nil {
+			continue // 不是历史 base32 明文，不动
+		}
+		enc, eerr := cryptox.EncryptString(plain, h.appKey)
+		if eerr != nil {
+			return eerr
+		}
+		updates = append(updates, pending{id: id, enc: enc})
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, u := range updates {
+		if _, err := h.db.ExecContext(ctx,
+			"UPDATE admins SET google2fa_secret = ? WHERE id = ?", u.enc, u.id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // generateBase32Secret 生成 20 字节的 base32 密钥。

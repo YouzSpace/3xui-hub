@@ -74,22 +74,37 @@ func TestVerifyTurnstile_DuplicateToken(t *testing.T) {
 	}
 }
 
-func TestVerifyTurnstile_ServerErrorFailsOpen(t *testing.T) {
-	// CF 5xx：登录是核心链路，不能因为对方挂了把所有人挡在外面
+func TestVerifyTurnstile_ServerErrorFailsClosed(t *testing.T) {
+	// 默认 fail-closed：CF 5xx 时拒绝，否则打挂 CF 就能绕过人机验证
 	withVerifyServer(t, 502, `bad gateway`)
-	if ok, reason := VerifyTurnstile("secret", "token", "1.2.3.4"); !ok {
-		t.Fatalf("CF 5xx 时应放行，reason=%q", reason)
+	if ok, reason := VerifyTurnstile("secret", "token", "1.2.3.4"); ok {
+		t.Fatalf("CF 5xx 默认应拒绝，reason=%q", reason)
 	}
 }
 
-func TestVerifyTurnstile_UnreachableFailsOpen(t *testing.T) {
+func TestVerifyTurnstile_UnreachableFailsClosed(t *testing.T) {
 	old := TurnstileVerifyURL
 	// 指向一个必然连不上的地址
 	TurnstileVerifyURL = "http://127.0.0.1:1/turnstile"
 	t.Cleanup(func() { TurnstileVerifyURL = old })
 
+	if ok, reason := VerifyTurnstile("secret", "token", "1.2.3.4"); ok {
+		t.Fatalf("CF 不可达默认应拒绝，reason=%q", reason)
+	}
+}
+
+func TestVerifyTurnstile_FailOpenOptIn(t *testing.T) {
+	// 显式开启 CAPTCHA_FAIL_OPEN=1 才恢复放行
+	t.Setenv("CAPTCHA_FAIL_OPEN", "1")
+	withVerifyServer(t, 502, `bad gateway`)
 	if ok, reason := VerifyTurnstile("secret", "token", "1.2.3.4"); !ok {
-		t.Fatalf("CF 不可达时应放行，reason=%q", reason)
+		t.Fatalf("CAPTCHA_FAIL_OPEN=1 时 CF 5xx 应放行，reason=%q", reason)
+	}
+	old := TurnstileVerifyURL
+	TurnstileVerifyURL = "http://127.0.0.1:1/turnstile"
+	t.Cleanup(func() { TurnstileVerifyURL = old })
+	if ok, reason := VerifyTurnstile("secret", "token", "1.2.3.4"); !ok {
+		t.Fatalf("CAPTCHA_FAIL_OPEN=1 时 CF 不可达应放行，reason=%q", reason)
 	}
 }
 

@@ -551,7 +551,7 @@ func inboundFamiliesOf(protocol, network string) []string {
 // XrayCertificates 读 TLS 证书库全表（证书库是人工维护的小表）。
 func (s *nodeSQLStore) XrayCertificates(ctx context.Context) ([]XrayCertificate, error) {
 	rows, err := s.db.QueryContext(ctx,
-		"SELECT id, name, domain, method, cert_pem, key_enc, not_after FROM xray_certificates ORDER BY id")
+		"SELECT id, name, domain, method, cert_pem, key_enc, dns_token_enc, not_after FROM xray_certificates ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
@@ -564,14 +564,16 @@ func (s *nodeSQLStore) XrayCertificates(ctx context.Context) ([]XrayCertificate,
 			domain   sql.NullString
 			certPEM  sql.NullString
 			keyEnc   sql.NullString
+			dnsEnc   sql.NullString
 			notAfter sql.NullTime
 		)
-		if err := rows.Scan(&c.ID, &c.Name, &domain, &c.Method, &certPEM, &keyEnc, &notAfter); err != nil {
+		if err := rows.Scan(&c.ID, &c.Name, &domain, &c.Method, &certPEM, &keyEnc, &dnsEnc, &notAfter); err != nil {
 			return nil, err
 		}
 		c.Domain = nullStrPtr(domain)
 		c.CertPEM = certPEM.String
 		c.KeyEnc = keyEnc.String
+		c.DNSTokenEnc = dnsEnc.String
 		if notAfter.Valid {
 			t := notAfter.Time
 			c.NotAfter = &t
@@ -613,6 +615,43 @@ func (s *nodeSQLStore) XrayCertificatePEM(ctx context.Context, id uint64) (*Xray
 		out.NotAfter = &t
 	}
 	return &out, nil
+}
+
+// SetXrayCertificateDNSToken 保存/清除 DNS-01 Token（空值写 NULL）。
+func (s *nodeSQLStore) SetXrayCertificateDNSToken(ctx context.Context, id uint64, token *string) error {
+	var enc any
+	if token != nil {
+		t := strings.TrimSpace(*token)
+		if t != "" {
+			e, err := s.encryptString(t)
+			if err != nil {
+				return err
+			}
+			enc = e
+		}
+	}
+	_, err := s.db.ExecContext(ctx,
+		"UPDATE xray_certificates SET dns_token_enc = ?, updated_at = ? WHERE id = ?",
+		enc, s.now().UTC().Truncate(time.Second), id)
+	return err
+}
+
+// XrayCertificateDNSToken 读某张证书的 DNS-01 Token 明文。
+//
+// 解密失败时按原文返回（兼容早期手工写库的明文行），与 key_enc 的处理口径一致。
+func (s *nodeSQLStore) XrayCertificateDNSToken(ctx context.Context, id uint64) (string, error) {
+	var enc sql.NullString
+	if err := s.db.QueryRowContext(ctx,
+		"SELECT dns_token_enc FROM xray_certificates WHERE id = ?", id).Scan(&enc); err != nil {
+		return "", err
+	}
+	if !enc.Valid || enc.String == "" {
+		return "", nil
+	}
+	if plain, err := crypto.DecryptString(enc.String, s.appKey); err == nil {
+		return plain, nil
+	}
+	return enc.String, nil
 }
 
 // certMethod 归一化证书的 ACME 验证方式：空值补 http-01（老调用方语义不变）。

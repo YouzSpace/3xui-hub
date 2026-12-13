@@ -28,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	cryptox "controlhub-server/internal/crypto"
 	"controlhub-server/internal/httpx"
 
 	"github.com/gin-gonic/gin"
@@ -71,14 +72,12 @@ func postJSON(t *testing.T, r *gin.Engine, path string, body any) map[string]any
 	return out
 }
 
-
 func codeOf(out map[string]any) int {
 	if f, ok := out["code"].(float64); ok {
 		return int(f)
 	}
 	return -1
 }
-
 
 // ---- 用例 ----
 
@@ -246,6 +245,50 @@ func TestGoogle2faEnable_AcceptsGeneratedSecretAndOTP(t *testing.T) {
 	}
 }
 
+// TestGoogle2faEnable_EncryptsSecretWithAppKey 钉死：配置了 APP_KEY 时，
+// TOTP 种子必须以密文落库（不能像旧版那样明文存 admins.google2fa_secret）。
+func TestGoogle2faEnable_EncryptsSecretWithAppKey(t *testing.T) {
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	appKey := []byte("0123456789abcdef0123456789abcdef")
+	h := &AdminAuthRoutes{now: func() time.Time { return now }, appKey: appKey}
+
+	gen := newTestRouter("/gen", withAdmin(&httpx.AdminIdentity{ID: 1, Username: "zoe"},
+		func(c *gin.Context) { h.Google2faGenerate(c) }))
+	out := postJSON(t, gen, "/gen", nil)
+	secret, _ := dataOf(t, out)["secret"].(string)
+	if secret == "" {
+		t.Fatal("generate 未返回 secret")
+	}
+	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(secret)
+	if err != nil {
+		t.Fatalf("secret 解码失败: %v", err)
+	}
+	code := totpCode(key, now.Unix()/30)
+
+	rec := &execRecorder{}
+	h.db = openFakeDB(t, rec)
+	en := newTestRouter("/en", withAdmin(&httpx.AdminIdentity{ID: 1, Username: "zoe"},
+		func(c *gin.Context) { h.Google2faEnable(c) }))
+	out = postJSON(t, en, "/en", map[string]any{"secret": secret, "otp": code})
+	if codeOf(out) != 0 {
+		t.Fatalf("带正确 secret+otp 应启用成功，实际 code=%v msg=%v", out["code"], out["msg"])
+	}
+	if len(rec.calls) != 1 || len(rec.calls[0].args) == 0 {
+		t.Fatalf("应恰好一次写库，实际 %+v", rec.calls)
+	}
+	stored := fmt.Sprint(rec.calls[0].args[0])
+	if stored == secret {
+		t.Fatal("TOTP 种子不应明文落库")
+	}
+	plain, err := cryptox.DecryptString(stored, appKey)
+	if err != nil {
+		t.Fatalf("落库值不是可用 APP_KEY 解开的密文: %v", err)
+	}
+	if plain != secret {
+		t.Fatalf("解密后与 secret 不一致: %q != %q", plain, secret)
+	}
+}
+
 // ---- 假驱动：只用于精确断言「谁写了什么」 ----
 
 type execCall struct {
@@ -299,9 +342,11 @@ func (fake2faDriver) Open(dsn string) (driver.Conn, error) {
 
 type fake2faConn struct{ rec *execRecorder }
 
-func (c *fake2faConn) Prepare(string) (driver.Stmt, error) { return nil, fmt.Errorf("不支持 Prepare") }
-func (c *fake2faConn) Close() error                       { return nil }
-func (c *fake2faConn) Begin() (driver.Tx, error)          { return nil, fmt.Errorf("不支持事务") }
+func (c *fake2faConn) Prepare(string) (driver.Stmt, error) {
+	return nil, fmt.Errorf("不支持 Prepare")
+}
+func (c *fake2faConn) Close() error              { return nil }
+func (c *fake2faConn) Begin() (driver.Tx, error) { return nil, fmt.Errorf("不支持事务") }
 
 func (c *fake2faConn) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
 	vals := make([]any, 0, len(args))

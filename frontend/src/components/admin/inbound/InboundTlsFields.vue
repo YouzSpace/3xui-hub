@@ -210,7 +210,7 @@ const advOpenModel = ref(false)
     </label>
     <p class="an-hint">
       DNS-01 在 Cloudflare 加 TXT 记录验证：不开 80 端口、域名挂小黄云也能签发和续期。
-      Token 只需 Zone → DNS → Edit 权限；填一次后保存在面板里，以后留空自动复用。
+      Token 只需本域名所在 Zone 的 DNS → Edit 权限（不要用账号级全局 Token）；按证书加密保存，同名证书续签时留空自动复用。
     </p>
   </template>
   <p v-else class="an-hint">

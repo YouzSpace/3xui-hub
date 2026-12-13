@@ -242,7 +242,7 @@ export function useInboundCerts({ nodeId, form, isHy }) {
   })
   const issuingCert = ref(false)
   // 签发方式与 DNS token：组件生命周期内的临时状态，不写进 form（签发是一次性动作，
-  // 不是入站字段）。token 留空时后端会复用 site_configs 里存过的那份（填一次即记住）。
+  // 不是入站字段）。token 按证书加密保存；同名证书再次签发/续签时留空即可复用这一张的 token。
   const certIssueMethod = ref('http-01')
   const certIssueDNSToken = ref('')
 
@@ -263,7 +263,7 @@ export function useInboundCerts({ nodeId, form, isHy }) {
         node_id: Number(nodeId.value),
         domain,
         method: certIssueMethod.value,
-        // DNS-01 时把 token 带上（空串 = 后端复用 site_configs 里存过的）。
+        // DNS-01 时把 token 带上（空串 = 复用同名证书已保存的那份）。
         ...(certIssueMethod.value === 'dns-01'
           ? { dns_token: certIssueDNSToken.value.trim() }
           : {}),

@@ -26,6 +26,10 @@ type Repo struct {
 	DB *sql.DB
 	// Now 可注入（测试固定时间用）；为 nil 时用 time.Now().UTC()。
 	Now func() time.Time
+	// ResultKey 非空时，cert_issue 的回执在落库前用 APP_KEY 加密。
+	// 回执里有节点证书私钥，明文存 30 天等于把私钥交给所有只读库的人。
+	// 为空（测试 / 未注入）时保持明文，读取侧兼容两种形态。
+	ResultKey []byte
 }
 
 // NewRepo 构造 Repo。

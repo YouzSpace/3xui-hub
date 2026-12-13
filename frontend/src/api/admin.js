@@ -14,6 +14,8 @@ export const adminApi = {
   // 登录页未鉴权时读：要不要渲染人机验证、site_key 是多少
   loginConfig: () => client.get('/admin-api/login-config'),
   logout: () => client.post('/admin-api/logout'),
+  // 批量吊销当前管理员的所有会话（含当前设备），需要重新登录。
+  logoutAll: () => client.post('/admin-api/logout-all'),
 
   // 用户
   // 列表接口（纯展示层分页，每页 50 条）：params 传 { page } 翻页；config 可带 { signal } 取消上一请求。

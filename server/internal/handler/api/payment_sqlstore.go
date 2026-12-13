@@ -396,12 +396,23 @@ func (s *PaymentSQLStore) SetOrderPayURL(ctx context.Context, id uint64, payURL 
 	return err
 }
 
-func (s *PaymentSQLStore) MarkOrderPaid(ctx context.Context, id uint64, tradeNo sql.NullString, paidAt time.Time) error {
+func (s *PaymentSQLStore) MarkOrderPaid(ctx context.Context, id uint64, tradeNo sql.NullString, paidAt time.Time) (bool, error) {
 	// 支付成功即清空缓存的支付链接（已 paid 的订单不再需要对用户暴露旧链接）。
-	_, err := s.db.ExecContext(ctx,
-		`UPDATE orders SET status = 'paid', trade_no = ?, paid_at = ?, pay_url = NULL, updated_at = ? WHERE id = ?`,
+	//
+	// 条件更新是幂等闸门：并发回调/查单同时完成同一笔单时，只有第一条 UPDATE
+	// 能命中 status <> 'paid'，其余返回 0 行，调用方据此跳过 afterPaid 的副作用。
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE orders SET status = 'paid', trade_no = ?, paid_at = ?, pay_url = NULL, updated_at = ?
+		 WHERE id = ? AND status <> 'paid'`,
 		tradeNo, paidAt.UTC(), paidAt.UTC(), id)
-	return err
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 func (s *PaymentSQLStore) AddResetTraffic(ctx context.Context, userID uint64, addTraffic int64) error {

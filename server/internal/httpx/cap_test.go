@@ -44,21 +44,31 @@ func TestCapVerifyRejected(t *testing.T) {
 }
 
 func TestCapFailurePolicies(t *testing.T) {
-	// 服务 5xx / 网络不通 → 放行（不能把登录注册整条链路拖死）
+	// 默认 fail-closed：5xx / 网络不通 / 响应坏掉都拒绝，
+	// 否则打挂验证码服务就等于绕过人机验证。
 	srv5xx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer srv5xx.Close()
-	if ok, reason := VerifyCap(srv5xx.URL, "t"); !ok {
-		t.Fatalf("5xx 应放行，实际被拒: %s", reason)
+	if ok, reason := VerifyCap(srv5xx.URL, "t"); ok {
+		t.Fatalf("5xx 默认应拒绝，实际放行: %s", reason)
 	}
 
-	// 服务直接关掉 → 放行
+	// 服务直接关掉 → 拒绝
 	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	deadURL := dead.URL
 	dead.Close()
-	if ok, reason := VerifyCap(deadURL, "t"); !ok {
-		t.Fatalf("服务不可达应放行，实际被拒: %s", reason)
+	if ok, reason := VerifyCap(deadURL, "t"); ok {
+		t.Fatalf("服务不可达默认应拒绝，实际放行: %s", reason)
+	}
+
+	// 200 但响应不是 JSON → 拒绝
+	srvBad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("not json"))
+	}))
+	defer srvBad.Close()
+	if ok, reason := VerifyCap(srvBad.URL, "t"); ok {
+		t.Fatalf("响应无法解析默认应拒绝，实际放行: %s", reason)
 	}
 
 	// token 空 → 拒
@@ -69,5 +79,17 @@ func TestCapFailurePolicies(t *testing.T) {
 	// 没配 endpoint → 放行（功能未启用）
 	if ok, _ := VerifyCap("", "t"); !ok {
 		t.Fatal("没配 endpoint 时应放行")
+	}
+}
+
+// TestCapFailurePoliciesOptInFailOpen 显式设置 CAPTCHA_FAIL_OPEN=1 后恢复旧的放行行为。
+func TestCapFailurePoliciesOptInFailOpen(t *testing.T) {
+	t.Setenv("CAPTCHA_FAIL_OPEN", "1")
+	srv5xx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv5xx.Close()
+	if ok, reason := VerifyCap(srv5xx.URL, "t"); !ok {
+		t.Fatalf("CAPTCHA_FAIL_OPEN=1 时 5xx 应放行，实际被拒: %s", reason)
 	}
 }

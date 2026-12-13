@@ -12,10 +12,13 @@ import Icon from '@/components/ui/Icon.vue'
 import { adminApi } from '@/api/admin'
 import { useToast } from '@/components/ui/Toast.vue'
 import { useAdminStore } from '@/stores/admin'
+import { useRouter } from 'vue-router'
 
 const toast = useToast()
+const router = useRouter()
 const adminStore = useAdminStore()
 const admin = ref(null)
+const loggingOutAll = ref(false)
 const saving = ref(false)
 const savedUsername = ref(false)
 const savedPassword = ref(false)
@@ -125,6 +128,22 @@ const savePassword = async () => {
 }
 
 // 2FA
+// 吊销该管理员的所有会话（含当前设备），然后回登录页。
+const logoutAll = async () => {
+  if (!window.confirm('确定要让所有设备退出登录吗？当前设备也需要重新登录。')) return
+  loggingOutAll.value = true
+  try {
+    await adminApi.logoutAll()
+    adminStore.logout()
+    toast.success('已退出所有设备')
+    router.push({ name: 'admin-login' })
+  } catch (e) {
+    toast.error(e.message || '操作失败')
+  } finally {
+    loggingOutAll.value = false
+  }
+}
+
 const generate2fa = async () => {
   try {
     const res = await adminApi.google2faGenerate()
@@ -246,6 +265,17 @@ onActivated(load)
             修改密码
           </Button>
         </div>
+      </div>
+    </Card>
+
+    <!-- 登录设备 -->
+    <Card style="margin-top: var(--space-4);">
+      <h2 class="st-section-title">登录设备</h2>
+      <p class="st-info">修改密码、用户名或 2FA 会自动让其它设备下线；需要立即全部退出时使用下面的按钮。</p>
+      <div class="st-actions">
+        <Button variant="danger" size="sm" :loading="loggingOutAll" @click="logoutAll">
+          退出所有设备
+        </Button>
       </div>
     </Card>
 

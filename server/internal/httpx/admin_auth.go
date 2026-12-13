@@ -226,7 +226,8 @@ func allowBeforePasswordChange(method, path string) bool {
 	switch {
 	case method == http.MethodGet && (path == "/admin-api/settings" || path == "/admin-api/admin-path"):
 		return true
-	case method == http.MethodPost && (path == "/admin-api/change-password" || path == "/admin-api/logout"):
+	case method == http.MethodPost && (path == "/admin-api/change-password" ||
+		path == "/admin-api/logout" || path == "/admin-api/logout-all"):
 		return true
 	}
 	return false

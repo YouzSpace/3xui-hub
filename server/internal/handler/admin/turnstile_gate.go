@@ -5,7 +5,8 @@ package admin
 // 设计取舍：
 //   - provider 为空或必填项不全 → 直接放行（老部署不受影响，功能是加法）
 //   - payload 为空 → 拒绝（只要开了就必须过）
-//   - 第三方服务不可达 → 放行 + 打日志（登录是核心链路，不能把管理员关在门外）
+//   - 第三方服务不可达/5xx → 拒绝（fail-closed，见 httpx.VerifyTurnstile/VerifyCap）；
+//     否则打挂验证码服务就能绕开人机验证。确需放行的部署设 CAPTCHA_FAIL_OPEN=1。
 
 import (
 	"context"

@@ -108,6 +108,30 @@ func (s *SessionStore) Del(id string) {
 	delete(s.m, id)
 }
 
+// DeleteByAdmin 删除某个管理员的会话，exceptID 非空时保留该条（当前会话）。
+// 返回实际删除的条数，用于「退出所有设备」回执。
+func (s *SessionStore) DeleteByAdmin(adminID uint64, exceptID string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for id, e := range s.m {
+		if e.AdminID != adminID || id == exceptID {
+			continue
+		}
+		delete(s.m, id)
+		n++
+	}
+	return n
+}
+
+// RevokeAdminSessions 删除某个管理员的会话（exceptID 为空 = 全部踢下线）。
+func (a *App) RevokeAdminSessions(adminID uint64, exceptID string) int {
+	if a == nil || a.session == nil {
+		return 0
+	}
+	return a.session.DeleteByAdmin(adminID, exceptID)
+}
+
 // Len 返回当前会话数（诊断/活跃会话展示用）。
 func (s *SessionStore) Len() int {
 	s.mu.Lock()
