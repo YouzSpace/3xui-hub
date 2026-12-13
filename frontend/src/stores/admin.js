@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { adminApi } from '@/api/admin'
 
 /**
@@ -8,6 +8,8 @@ import { adminApi } from '@/api/admin'
 export const useAdminStore = defineStore('admin', () => {
   const loggedIn = ref(false)
   const admin = ref(null)
+  // 首次登录必须改密：后端只放行设置/改密/退出，路由守卫据此把人带到改密页。
+  const mustChangePassword = computed(() => !!admin.value?.must_change_password)
 
   const login = async (username, password, otp, turnstileToken) => {
     const data = await adminApi.login(username, password, otp, turnstileToken)
@@ -26,6 +28,11 @@ export const useAdminStore = defineStore('admin', () => {
     admin.value = null
   }
 
+  // 改密成功后清标记：路由守卫不再把管理员拉回设置页。
+  const clearMustChangePassword = () => {
+    if (admin.value) admin.value = { ...admin.value, must_change_password: false }
+  }
+
   /**
    * 探测登录态。
    *
@@ -40,7 +47,12 @@ export const useAdminStore = defineStore('admin', () => {
   const probe = async () => {
     try {
       const data = await adminApi.getSettings()
-      admin.value = { id: data?.id, username: data?.username }
+      admin.value = {
+        id: data?.id,
+        username: data?.username,
+        google2fa_enabled: data?.google2fa_enabled,
+        must_change_password: data?.must_change_password,
+      }
       loggedIn.value = true
       return true
     } catch (e) {
@@ -56,5 +68,5 @@ export const useAdminStore = defineStore('admin', () => {
     }
   }
 
-  return { loggedIn, admin, login, logout, probe }
+  return { loggedIn, admin, mustChangePassword, login, logout, probe, clearMustChangePassword }
 })

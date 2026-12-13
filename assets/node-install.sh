@@ -42,6 +42,27 @@ fi
 HUB="${HUB%/}"   # 只去掉结尾斜杠，不动协议里的 //
 HUB_V6="${HUB_V6%/}"
 
+# 节点密钥是长期凭据，安装/注册/配置下发全程必须走 HTTPS。
+# 内网/离线调试可显式 ALLOW_INSECURE_HUB=1；本机回环地址放行（单测/本地联调）。
+require_https() {
+  local url="$1"
+  case "$url" in
+    https://*) return 0 ;;
+    http://127.0.0.1|http://127.0.0.1:*|http://localhost|http://localhost:*|http://\[::1\]|http://\[::1\]:*) return 0 ;;
+  esac
+  [ "${ALLOW_INSECURE_HUB:-0}" = "1" ] && return 0
+  return 1
+}
+if ! require_https "$HUB"; then
+  echo "面板地址必须是 https://（当前: ${HUB}）。节点密钥/配置会走明文，已拒绝安装。"
+  echo "内网调试可显式设置 ALLOW_INSECURE_HUB=1 后重跑。"
+  exit 1
+fi
+if [ -n "$HUB_V6" ] && ! require_https "$HUB_V6"; then
+  echo "IPv6 面板地址必须是 https://（当前: ${HUB_V6}）。内网调试可设 ALLOW_INSECURE_HUB=1。"
+  exit 1
+fi
+
 # ── 提权：root 直跑 → sudo → su，每一档都有下一步可走 ──────
 # 不在面板命令里写死 sudo：Debian 基础镜像常是「root 直登 + 根本没装 sudo」
 # （sudo 是 optional 包，连 /etc/sudoers 都不存在），写死 sudo 会死在

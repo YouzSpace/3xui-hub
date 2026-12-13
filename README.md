@@ -36,7 +36,21 @@
 curl -fsSL https://raw.githubusercontent.com/YouzSpace/3xui-hub/main/install.sh | bash
 ```
 
-装完访问 `http://服务器IP/`，默认管理员 `admin` / `admin123`，登录后立即改密码。
+装完访问 `http://服务器IP/`。安装器会生成随机管理员口令并在安装结果里**只显示一次**（账号 `admin`）；首次登录必须修改密码后才能使用其它功能。
+
+生产环境建议直接启用 HTTPS：设置 `PANEL_DOMAIN` 并提供已有证书 `PANEL_TLS_CERT` / `PANEL_TLS_KEY`，或安装后在面板「域名管理」签发证书，并把 `.env` 的 `APP_URL` 改成 `https://域名`。没有 TLS 就中止安装可设 `REQUIRE_HTTPS=1`：
+
+```bash
+export PANEL_DOMAIN=panel.example.com
+export PANEL_TLS_CERT=/root/fullchain.pem
+export PANEL_TLS_KEY=/root/privkey.pem
+export REQUIRE_HTTPS=1
+curl -fsSL https://raw.githubusercontent.com/YouzSpace/3xui-hub/main/install.sh | bash
+```
+
+> 生产环境不要直接 pipe `main`：请固定 Release tag（例如 `raw.githubusercontent.com/YouzSpace/3xui-hub/v3.10.0/install.sh`），并核对 Release 的 `checksums.txt`。Release 产物带 GitHub keyless 构建证明，可用 `gh attestation verify <文件> -R YouzSpace/3xui-hub` 校验。
+>
+> 节点通道（`/api/node-api/*`、`/node-ws`）默认要求 HTTPS/WSS：面板没上 TLS 时节点会拒绝注册；内网调试可显式设 `ALLOW_INSECURE_NODE_CHANNEL=1`。
 
 **已安装的机器升级**
 

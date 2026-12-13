@@ -52,6 +52,16 @@ After installation, at minimum:
 7. 订阅链接等同于账号凭据：泄漏后让用户在用户端「重置订阅」（换 token + uuid），不要只改密码。
    Subscription URLs are credentials — after a leak, use the user-side "reset subscription" action.
 
+## 验证发布产物 / Verifying Releases
+
+- Release 资产旁有 `checksums.txt`；安装器默认 fail-closed，取不到校验文件会中止。
+- Release 同时由 GitHub Actions 生成 keyless 构建证明（attest-build-provenance）：
+  ```bash
+  gh attestation verify controlhub-server-linux-amd64 -R YouzSpace/3xui-hub
+  ```
+- 不建议直接执行 `main` 分支的 `install.sh`；生产请固定 Release tag 并核对校验/证明。
+- 节点通道默认要求 HTTPS/WSS；内网调试才设 `ALLOW_INSECURE_NODE_CHANNEL=1`。
+
 ## 测试边界 / Scope
 
 在范围内 / in scope：认证与会话、越权访问、注入、订阅 token 泄漏与猜测、支付回调签名绕过、节点 agent 通信鉴权、任意文件读写、升级链路被劫持。

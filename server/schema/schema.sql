@@ -25,6 +25,7 @@ CREATE TABLE `admins` (
   `password` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
   `google2fa_secret` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `google2fa_enabled` tinyint(1) NOT NULL DEFAULT '0',
+  `must_change_password` tinyint(1) NOT NULL DEFAULT '0' COMMENT '首次登录必须修改密码',
   `created_at` timestamp NULL DEFAULT NULL,
   `updated_at` timestamp NULL DEFAULT NULL,
   PRIMARY KEY (`id`),
@@ -320,7 +321,7 @@ CREATE TABLE `nodes` (
   `driver_type` varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '3x-ui',
   `driver_version` varchar(16) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `driver_config` json DEFAULT NULL,
-  `verify_ssl` tinyint(1) NOT NULL DEFAULT '0',
+  `verify_ssl` tinyint(1) NOT NULL DEFAULT '1' COMMENT '1=校验证书（默认）；0=跳过（自签/内网）',
   `status` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'offline',
   `traffic_multiplier` decimal(6,2) DEFAULT NULL,
   `latency` int NOT NULL DEFAULT '0',
@@ -606,6 +607,7 @@ CREATE TABLE `users` (
   `client_config` json DEFAULT NULL,
   `protocol` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'vless',
   `plan_id` bigint unsigned DEFAULT NULL,
+  `api_client_id` bigint unsigned NOT NULL DEFAULT '0' COMMENT 'API 对接方 id（由该对接方创建）；0=面板/管理员创建',
   `traffic_limit` bigint NOT NULL DEFAULT '0',
   `traffic_used` bigint NOT NULL DEFAULT '0',
   `monthly_traffic_used` bigint NOT NULL DEFAULT '0',
@@ -627,6 +629,7 @@ CREATE TABLE `users` (
   UNIQUE KEY `users_token_unique` (`token`),
   UNIQUE KEY `users_uuid_unique` (`uuid`),
   KEY `users_plan_id_foreign` (`plan_id`),
+  KEY `users_api_client_id_index` (`api_client_id`),
   KEY `users_updated_at_index` (`updated_at`),
   CONSTRAINT `users_plan_id_foreign` FOREIGN KEY (`plan_id`) REFERENCES `plans` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

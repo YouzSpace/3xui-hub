@@ -14,6 +14,15 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// nodeVerifySSLDefault 新建/探测节点时的证书校验默认值：默认开启。
+// 显式传 verify_ssl=false 才跳过（自签证书、内网面板等确实无法校验证书的场景）。
+func nodeVerifySSLDefault(input map[string]any) bool {
+	if v, ok := input["verify_ssl"]; ok && v != nil {
+		return inputBool(v)
+	}
+	return true
+}
+
 // siteConfig 键（与 PHP 侧同名字符串）。
 const (
 	siteKeyDefaultMultiplier = "default_node_multiplier"
@@ -73,6 +82,28 @@ func (d *NodeDomain) nodeShow(c *gin.Context) {
 	d.success(c, presented)
 }
 
+// nodeRotateSecret 轮换 xray 节点密钥（POST /nodes/:node/rotate-secret）。
+//
+// 旧密钥立即从库里替换，下一次鉴权就失效；返回新密钥与重新安装命令。
+// 已建立的 WS 长连接不会因轮换自动断开 —— 运维应在节点上重跑安装命令
+// （或先禁用节点）让 agent 用新密钥重连。
+func (d *NodeDomain) nodeRotateSecret(c *gin.Context) {
+	node, ok := d.loadXrayNode(c)
+	if !ok {
+		return
+	}
+	secret := randomAlnum(32)
+	if err := d.store.SetNodeSecret(ctxOf(c), node.ID, secret); err != nil {
+		d.failServer(c, "轮换节点密钥", err)
+		return
+	}
+	node.NodeSecret = &secret
+	d.success(c, jo(
+		"node_secret", secret,
+		"install_command", d.installCommand(node),
+	))
+}
+
 // nodeStore 对齐 store()。
 func (d *NodeDomain) nodeStore(c *gin.Context) {
 	input := jsonInput(c)
@@ -99,9 +130,10 @@ func (d *NodeDomain) nodeStore(c *gin.Context) {
 		Scheme:      "https",
 		WebBasePath: "",
 		Username:    "",
-		VerifySSL:   inputBool(input["verify_ssl"]),
-		DriverType:  driverType,
-		Inbounds:    inbounds,
+		// 新建节点默认校验证书；只有显式传 verify_ssl=false 才跳过（自签/内网面板）。
+		VerifySSL:  nodeVerifySSLDefault(input),
+		DriverType: driverType,
+		Inbounds:   inbounds,
 	}
 	// 新建服务器时地区 / 容量必须和节点本体同一条 INSERT 落库。
 	// 旧流程是「先建裸机（全量可见）→ 再 PUT /nodes/:id/region」，NodeSetRegion
@@ -588,7 +620,7 @@ func (d *NodeDomain) probeInbounds(c *gin.Context) {
 		APIKey:      ptrStringOrNil(input["api_key"]),
 		Username:    nodeStringField(input, "username"),
 		Password:    nodeStringField(input, "password"),
-		VerifySSL:   inputBool(input["verify_ssl"]),
+		VerifySSL:   nodeVerifySSLDefault(input),
 	}
 	if s, ok := inputString(input["scheme"]); ok && s != "" {
 		conn.Scheme = s

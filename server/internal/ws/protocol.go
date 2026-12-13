@@ -42,6 +42,12 @@ const (
 	MAX_COMMANDS_PER_PUSH = 5
 	// MAX_STATS_PER_REPORT 单次上报的流量用户数上限（与 HTTP /push 的 max 校验一致）。
 	MAX_STATS_PER_REPORT = 2000
+	// MAX_OUTBOUNDS_PER_REPORT 单次上报的出站 tag 数上限。出站统计是「尽力而为」，
+	// 超限只丢多余部分，不影响用户流量落账；没有上限时一条消息可以塞爆内存。
+	MAX_OUTBOUNDS_PER_REPORT = 2000
+	// MAX_INBOUND_BYTES 单条上行消息（解压后）上限。agent 的真实上报远小于此值；
+	// 没有上限 + permessage-deflate 时，一个压缩帧可以在面板进程里膨胀到 GB 级。
+	MAX_INBOUND_BYTES = 16 << 20
 	// OVERFLOW_LOG_INTERVAL 超限告警的节流间隔（秒）：agent 每 5s 推一轮，不节流会把日志刷爆。
 	OVERFLOW_LOG_INTERVAL = 60
 	// LOG_ROTATE_BYTES node-ws.log 轮转阈值（字节）：Workerman 只追加写、无内建轮转，超限即改名归档。

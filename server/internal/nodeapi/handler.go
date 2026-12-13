@@ -468,6 +468,8 @@ func (h *Handler) Push(c *gin.Context) {
 	success(c, Object{
 		{Key: "synced", Value: result.Acquired},
 		{Key: "delta_users", Value: len(result.DeltaMap)},
+		// 被丢弃的「不属于本节点」的条数：agent 忽略该字段，面板排障/审计可看。
+		{Key: "dropped_unbound", Value: result.DroppedUnbound},
 	})
 }
 

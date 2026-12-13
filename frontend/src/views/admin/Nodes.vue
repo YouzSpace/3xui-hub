@@ -273,7 +273,7 @@ const xrayInfo = ref(null)
 const form = ref({
   name: '', driver_type: '3x-ui', host: '', host_v6: '', port: 443, scheme: 'https', web_base_path: '',
   username: 'admin', password: '', api_key: '',
-  enabled: true, verify_ssl: false, inbounds: emptyInbounds(),
+  enabled: true, verify_ssl: true, inbounds: emptyInbounds(),
   // 地区 / 容量走各自的端点（PUT /nodes/:id/region|capacity），不混进 updateNode 的 payload
   region_id: '', capacity: '',
 })
@@ -541,7 +541,7 @@ const openCreate = () => {
   form.value = {
     name: '', driver_type: '3x-ui', host: '', host_v6: '', port: 443, scheme: 'https', web_base_path: '',
     username: 'admin', password: '', api_key: '',
-    enabled: true, verify_ssl: false, inbounds: emptyInbounds(),
+    enabled: true, verify_ssl: true, inbounds: emptyInbounds(),
     region_id: '', capacity: '',
   }
   regionBaseline.value = null

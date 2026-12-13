@@ -143,6 +143,26 @@ func TestMaskKey(t *testing.T) {
 	}
 }
 
+// 跨租户续费修复的归属判定：只有「用户归该对接方」才允许按邮箱续费。
+// 0 是面板/管理员创建的用户，永远不对接给任何 API 对接方。
+func TestUserOwnedByClient(t *testing.T) {
+	cases := []struct {
+		owner, client uint64
+		want          bool
+	}{
+		{7, 7, true},
+		{7, 8, false},
+		{0, 7, false}, // 面板/管理员/用户自注册
+		{7, 0, false},
+		{0, 0, false},
+	}
+	for _, tc := range cases {
+		if got := userOwnedByClient(tc.owner, tc.client); got != tc.want {
+			t.Fatalf("userOwnedByClient(%d, %d) = %v, want %v", tc.owner, tc.client, got, tc.want)
+		}
+	}
+}
+
 func TestClientCanSellAndPrice(t *testing.T) {
 	all := &Client{}
 	if !all.CanSell(99) {

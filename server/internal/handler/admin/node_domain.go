@@ -16,10 +16,11 @@ package admin
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"log"
-	"math/rand"
+	"math/big"
 	"net/url"
 	"strconv"
 	"strings"
@@ -137,6 +138,8 @@ func (d *NodeDomain) Register(r gin.IRouter) {
 	r.DELETE("/nodes/:node", d.nodeDestroy)
 	r.POST("/nodes/:node/test", d.nodeTest)
 	r.POST("/nodes/:node/upgrade-agent", d.upgradeAgent)
+	// 轮换节点密钥：旧密钥立即失效；返回新密钥 + 重新安装命令（agent 需重装/重启）。
+	r.POST("/nodes/:node/rotate-secret", d.nodeRotateSecret)
 
 	// ── 端口跳跃（HY2 udpHop 的节点侧防火墙，issue #94）──
 	// 只把白名单载荷转发成指令，不自己动防火墙；agent < 1.0.7 直接 4xx。
@@ -347,17 +350,30 @@ func phpRawURLEncode(s string) string {
 }
 
 // randomAlnum 复刻 Laravel Str::random($len)（字母数字随机串）。
+//
+// 用 crypto/rand：这个函数同时用于节点密钥、中转 client UUID/trojan 密码，
+// 都是网络凭据，不能用 math/rand（全局状态可被观测/预测）。
 func randomAlnum(n int) string {
 	const alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	b := make([]byte, n)
 	for i := range b {
-		b[i] = alphabet[rand.Intn(len(alphabet))]
+		b[i] = alphabet[randIntn(len(alphabet))]
 	}
 	return string(b)
 }
 
-// randIntn 是 math/rand 的薄包装（中转 UUID 用）。
-func randIntn(n int) int { return rand.Intn(n) }
+// randIntn 返回 [0,n) 的密码学随机数（中转 UUID/密钥用）。
+// 熵源失败直接 panic：继续签发可预测的凭据比停服更危险。
+func randIntn(n int) int {
+	if n <= 0 {
+		return 0
+	}
+	v, err := rand.Int(rand.Reader, big.NewInt(int64(n)))
+	if err != nil {
+		panic("admin: 生成随机数失败: " + err.Error())
+	}
+	return int(v.Int64())
+}
 
 // nodeFloatPtr 把 decimal 字符串按 PHP (float) 输出（nil → null）。
 func nodeFloatPtr(v *string) any {

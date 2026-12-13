@@ -470,9 +470,9 @@ func (h *AssetHandler) RegisterRoutes(r gin.IRouter) {
 	})
 }
 
-// RegisterNodeAPIRoutes 把六端点挂到 r 上（node.auth 鉴权）。
+// RegisterNodeAPIRoutes 把六端点挂到 r 上（传输安全 + node.auth 鉴权）。
 func (h *Handler) RegisterRoutes(r gin.IRouter) {
-	group := r.Group("/api/node-api", h.NodeAuth())
+	group := r.Group("/api/node-api", RequireSecureTransport(), h.NodeAuth())
 	group.POST("/register", h.Register)
 	group.GET("/config", h.Config)
 	group.POST("/push", h.Push)

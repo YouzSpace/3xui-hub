@@ -258,6 +258,8 @@ func (p *dujiaoPlatform) writeOrderError(c *gin.Context, err error) {
 	case errors.Is(err, ErrOrderNotFound):
 		// 查别人的订单也走这里：对下游来说就是「你这边没有这个单」，不能暴露单号是否存在
 		code, msg, status = "order_not_found", "订单不存在", 404
+	case errors.Is(err, ErrUserNotOwned):
+		code, msg, status = "user_not_owned", "该买家邮箱不属于当前对接方，不能代为续费", 409
 	case errors.Is(err, ErrInvalidEmail):
 		code, msg, status = "invalid_form_data", "缺少或非法的买家邮箱", 400
 	case errors.Is(err, ErrUnsupportedQuantity):

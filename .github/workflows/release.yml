@@ -28,9 +28,12 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write # GoReleaser 创建 Release 并上传产物
+      id-token: write # Sigstore keyless 证明（attest-build-provenance）
+      attestations: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        # 固定到 commit SHA：可变 tag 被改写时不会悄悄换代码（下同）
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ inputs.ref || github.ref }}
           fetch-depth: 0 # GoReleaser 要完整历史与 tag 来算版本号
@@ -46,21 +49,47 @@ jobs:
           esac
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: '1.26.11'
           cache-dependency-path: |
             server/go.sum
             agent/go.sum
 
-      # 前端由 .goreleaser.yaml 的 before.hooks 编译（npm ci && npm run build），
-      # 这里只装 Node 并启用 npm 依赖缓存
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
+
+      # 前端构建放在 GoReleaser 之外：npm ci 会执行依赖的生命周期脚本，
+      # 不能让它继承 GoReleaser 步骤里 contents:write 的 GITHUB_TOKEN。
+      - name: Build frontend (no release token in env)
+        run: |
+          npm --prefix frontend ci --no-audit --no-fund
+          npm --prefix frontend run build
+
+      # 发布门禁：已知漏洞必须为 0 才允许出包（来源库会随时间更新）。
+      - name: govulncheck (server)
+        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1
+        with:
+          repo-checkout: false
+          go-version-input: '1.26.11'
+          work-dir: server
+          go-package: ./...
+          output-format: text
+          output-file: govulncheck-server.txt
+
+      - name: govulncheck (agent)
+        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1
+        with:
+          repo-checkout: false
+          go-version-input: '1.26.11'
+          work-dir: agent
+          go-package: ./...
+          output-format: text
+          output-file: govulncheck-agent.txt
 
       # agent 版本号从 manifest 读。hooks 是子进程，导出变量回传不到 goreleaser 进程，
       # 所以在 step 里读出来写进 GITHUB_ENV，由 .goreleaser.yaml 的 {{ .Env.AGENT_VERSION }} 用。
@@ -71,13 +100,25 @@ jobs:
           echo "AGENT_VERSION=$AGENT_VER" >> "$GITHUB_ENV"
 
       - name: GoReleaser
-        uses: goreleaser/goreleaser-action@v6
+        uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
         with:
           distribution: goreleaser
-          version: '~> v2'
+          # 固定版本：'~> v2' 会在每次运行时解析最新 2.x，发布工具本身也应是可复现的。
+          version: 'v2.20.6'
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # keyless 证明：把 release 产物绑定到本次 GitHub Actions 的 OIDC 身份。
+      # 用户可用 `gh attestation verify <文件> -R YouzSpace/3xui-hub` 校验。
+      - name: Attest release artifacts
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: |
+            dist/controlhub-server-linux-*
+            dist/controlhub-agent-linux-64
+            dist/controlhub-*-linux-*.tar.gz
+            dist/checksums.txt
 
   manifest:
     name: 回写 agent manifest
@@ -88,7 +129,7 @@ jobs:
     steps:
       # tag 是游离头，回写必须 checkout 分支（沿用旧流程：写 main）
       - name: Checkout main
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: main
 

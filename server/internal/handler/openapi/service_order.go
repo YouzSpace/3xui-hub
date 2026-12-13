@@ -94,8 +94,8 @@ func (s *Service) CreateOrder(ctx context.Context, client *Client, req CreateOrd
 		return nil, fmt.Errorf("套餐 %d 成本价为 0，请先在后台给该对接方配置价格", product.ID)
 	}
 
-	// ⑥ 找/建用户
-	userID, isNewUser, plainPassword, err := s.findOrCreateUser(ctx, email, req.Password)
+	// ⑥ 找/建用户（只允许续费本对接方自己的用户，见 findOrCreateUser）
+	userID, isNewUser, plainPassword, err := s.findOrCreateUser(ctx, client, email, req.Password)
 	if err != nil {
 		return nil, err
 	}
@@ -228,11 +228,22 @@ func (s *Service) failOrder(ctx context.Context, client *Client, orderID uint64,
 
 // findOrCreateUser 按邮箱找用户，没有就建号。
 // 返回 (用户 id, 是否新建, 明文密码)。续费时明文密码为空。
-func (s *Service) findOrCreateUser(ctx context.Context, email, wantPassword string) (uint64, bool, string, error) {
-	var id uint64
+//
+// 关键安全约束：邮箱命中已有用户时，该用户必须归当前对接方所有（users.api_client_id）。
+// 否则任何持有有效 API 凭证的下游都能拿别人的邮箱下单，并通过交付信息拿到对方的
+// 订阅 token（= 登录凭据）。新号在插入时直接写入归属。
+func (s *Service) findOrCreateUser(ctx context.Context, client *Client, email, wantPassword string) (uint64, bool, string, error) {
+	var (
+		id    uint64
+		owner uint64
+	)
 	err := s.db.QueryRowContext(ctx,
-		"SELECT id FROM users WHERE email = ? ORDER BY id LIMIT 1", email).Scan(&id)
+		"SELECT id, api_client_id FROM users WHERE email = ? ORDER BY id LIMIT 1", email).Scan(&id, &owner)
 	if err == nil {
+		if !userOwnedByClient(owner, client.ID) {
+			s.logger.Printf("openapi: 拒绝跨对接方续费 client=%d 目标邮箱=%s", client.ID, email)
+			return 0, false, "", ErrUserNotOwned
+		}
 		return id, false, "", nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -251,14 +262,22 @@ func (s *Service) findOrCreateUser(ctx context.Context, email, wantPassword stri
 
 	now := time.Now().UTC().Truncate(time.Second)
 	res, err := s.db.ExecContext(ctx,
-		"INSERT INTO users (email, password, token, uuid, protocol, enabled, created_at, updated_at) "+
-			"VALUES (?, ?, ?, ?, 'vless', 1, ?, ?)",
-		email, string(hash), "sub_"+randomHex(16), newUUIDv4(), now, now)
+		"INSERT INTO users (email, password, token, uuid, protocol, enabled, api_client_id, created_at, updated_at) "+
+			"VALUES (?, ?, ?, ?, 'vless', 1, ?, ?, ?)",
+		email, string(hash), "sub_"+randomHex(16), newUUIDv4(), client.ID, now, now)
 	if err != nil {
-		// 并发下可能有人抢先建了同一个邮箱，再查一次
-		var raceID uint64
+		// 并发下可能有人抢先建了同一个邮箱，再查一次；同样要校验归属，
+		// 否则两个对接方同时用同一邮箱下单时会有一方拿到对方的号。
+		var (
+			raceID    uint64
+			raceOwner uint64
+		)
 		if qerr := s.db.QueryRowContext(ctx,
-			"SELECT id FROM users WHERE email = ? LIMIT 1", email).Scan(&raceID); qerr == nil {
+			"SELECT id, api_client_id FROM users WHERE email = ? LIMIT 1", email).Scan(&raceID, &raceOwner); qerr == nil {
+			if !userOwnedByClient(raceOwner, client.ID) {
+				s.logger.Printf("openapi: 并发建号撞到其它对接方的邮箱 client=%d 目标邮箱=%s", client.ID, email)
+				return 0, false, "", ErrUserNotOwned
+			}
 			return raceID, false, "", nil
 		}
 		return 0, false, "", err

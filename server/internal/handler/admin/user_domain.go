@@ -343,7 +343,8 @@ func randomToken(n int) string {
 	const alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	buf := make([]byte, n)
 	if _, err := randRead(buf); err != nil {
-		// 熵源失败时退回 math/rand，避免建号接口 500（令牌仍满足格式）。
+		// 熵源失败时交给 randomAlnum 重试 crypto/rand；仍失败会 panic，
+		// 绝不再退回 math/rand 签发可预测的订阅令牌。
 		return randomAlnum(n)
 	}
 	out := make([]byte, n)

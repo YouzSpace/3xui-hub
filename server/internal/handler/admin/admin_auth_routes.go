@@ -185,7 +185,24 @@ func (h *AdminAuthRoutes) Login(c *gin.Context) {
 	// 审计：登录这一刻 session 还没被中间件读到，直接给出用户名
 	c.Set("oplog.actor_name", creds.Username)
 	writeJSON(c, phpEncode(jo("code", 0, "msg", "登录成功", "data",
-		jo("admin", jo("id", creds.ID, "username", creds.Username)))))
+		jo("admin", jo("id", creds.ID, "username", creds.Username,
+			"must_change_password", h.mustChangePassword(c.Request.Context(), creds.ID))))))
+}
+
+// mustChangePassword 读「首次登录必须改密」标记。
+//
+// 老库/最小测试库可能还没有该列（真实部署由 ensureSchema 补列），读失败按 false
+// 处理：不能因为一个附加标记把管理端整体锁死。
+func (h *AdminAuthRoutes) mustChangePassword(ctx context.Context, adminID uint64) bool {
+	if h.db == nil {
+		return false
+	}
+	var must bool
+	if err := h.db.QueryRowContext(ctx,
+		"SELECT must_change_password FROM admins WHERE id = ?", adminID).Scan(&must); err != nil {
+		return false
+	}
+	return must
 }
 
 // loginFailure 记一次失败（两个维度各一次）并按原口径回 401。
@@ -283,7 +300,8 @@ func (h *AdminAuthRoutes) Settings(c *gin.Context) {
 		"SELECT google2fa_enabled FROM admins WHERE id = ?", admin.ID).Scan(&google2faEnabled)
 
 	writeJSON(c, phpEncode(jo("code", 0, "msg", "ok", "data",
-		jo("id", admin.ID, "username", admin.Username, "google2fa_enabled", google2faEnabled))))
+		jo("id", admin.ID, "username", admin.Username, "google2fa_enabled", google2faEnabled,
+			"must_change_password", h.mustChangePassword(c.Request.Context(), admin.ID)))))
 }
 
 // ChangePassword 对齐 AuthController::changePassword。
@@ -332,6 +350,9 @@ func (h *AdminAuthRoutes) ChangePassword(c *gin.Context) {
 		h.fail(c, "服务器错误", 500)
 		return
 	}
+	// 清「首次登录必须改密」标记。老库/测试库没有该列时忽略错误（真实部署有）。
+	_, _ = h.db.ExecContext(c.Request.Context(),
+		"UPDATE admins SET must_change_password = 0 WHERE id = ?", admin.ID)
 
 	writeJSON(c, phpEncode(jo("code", 0, "msg", "密码已修改", "data", nil)))
 }

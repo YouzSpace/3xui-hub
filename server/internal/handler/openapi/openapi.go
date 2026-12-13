@@ -160,6 +160,8 @@ func (p *openPlatform) abortService(c *gin.Context, err error) {
 		abortJSON(c, 403, "plan_not_allowed", "该套餐未授权给此对接方")
 	case errors.Is(err, ErrPlanNotFound):
 		abortJSON(c, 404, "plan_not_found", "套餐不存在或已下架")
+	case errors.Is(err, ErrUserNotOwned):
+		abortJSON(c, 409, "user_not_owned", "该邮箱已存在且不属于当前对接方，不能代为续费")
 	case errors.Is(err, ErrOrderNotFound):
 		abortJSON(c, 404, "order_not_found", "订单不存在")
 	case errors.Is(err, ErrInvalidEmail):

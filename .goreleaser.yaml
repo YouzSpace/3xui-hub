@@ -17,12 +17,10 @@ version: 2
 
 project_name: controlhub
 
-before:
-  hooks:
-    # server 的 -tags=embed 要 embed server/internal/web/dist，前端必须先构建。
-    # npm --prefix 而不是 cd，Windows 本机（cmd）与 Linux CI 都能跑。
-    - npm --prefix frontend ci
-    - npm --prefix frontend run build
+# 前端由发布工作流（.github/workflows/release.yml）在 GoReleaser 之前单独构建。
+# 这里刻意不放 npm hooks：npm ci 会执行依赖的生命周期脚本，而 GoReleaser 进程
+# 持有 contents:write 的 GITHUB_TOKEN；放在 hooks 里等于把发布 token 交给 npm 依赖。
+# 本地手动跑 goreleaser 前，请先执行 `npm --prefix frontend ci && npm --prefix frontend run build`。
 
 builds:
   # 面板后端：版本号 = tag 去 v 前缀（workflow 里由 GoReleaser 从 git tag 取）

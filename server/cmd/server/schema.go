@@ -384,6 +384,13 @@ func ensureSchema(db *sql.DB) error {
 		// 对外 API 的订单来源：0 = 面板自营（老数据全是 0，行为不变），
 		// 非 0 = 该单由某个 API 对接方下的，用来对账和按渠道统计。
 		{"orders", "api_client_id", "bigint unsigned NOT NULL DEFAULT 0 COMMENT 'API 对接方 id，0=面板自营'"},
+		// 用户的归属对接方：对外 API 的「同邮箱续费」只能命中本对接方创建的用户。
+		// 0 = 面板/管理员/用户自己注册的账号，任何对接方都不能代为续费。
+		// 老库的历史订单由 backfillUserAPIClient 在结构版本首次落库时回填。
+		{"users", "api_client_id", "bigint unsigned NOT NULL DEFAULT 0 COMMENT 'API 对接方 id（由该对接方创建）；0=面板/管理员创建'"},
+		// 首次登录必须修改密码：安装脚本/seed 生成的初始管理员置 1，
+		// 登录后除「改密/设置/退出」外的管理接口一律拒绝，直到改密成功。
+		{"admins", "must_change_password", "tinyint(1) NOT NULL DEFAULT 0 COMMENT '首次登录必须修改密码'"},
 		// 下游自己的订单号，幂等键：同一个号重复提交直接返回原订单，不重复扣款。
 		{"orders", "api_order_no", "varchar(64) DEFAULT NULL COMMENT '下游订单号（幂等键）'"},
 		// 交付信息快照（APP_KEY 加密的 JSON）：下游靠轮询 getOrder 拿交付内容，
@@ -493,6 +500,15 @@ func ensureSchema(db *sql.DB) error {
 		if err := cleanupNodeGroupLegacy(db); err != nil {
 			return err
 		}
+		// 跨租户修复（H1）：把历史 API 订单里「只有唯一对接方」的用户回填归属；
+		// 同一邮箱被多个对接方下过单的（旧漏洞痕迹）保持 0，双方都不放行。
+		if err := backfillUserAPIClient(db); err != nil {
+			return err
+		}
+		// 默认口令修复（H2）：仍在使用安装器默认 admin/admin123 的库强制首次登录改密。
+		if err := forceDefaultAdminPasswordChange(db); err != nil {
+			return err
+		}
 	}
 	if _, err := db.Exec("INSERT IGNORE INTO schema_version (version) VALUES (?)", schemaVersion); err != nil {
 		return fmt.Errorf("写结构版本失败: %w", err)
@@ -504,7 +520,64 @@ func ensureSchema(db *sql.DB) error {
 //
 // 只在「结构又变了」时改：由负责该次变更的人把它调成当天的 yyyymmdd，
 // 老版本的行保留在 schema_version 里作为升级历史。
-const schemaVersion = "20261213"
+const schemaVersion = "20261214"
+
+// defaultAdminPasswordHash 是 server/schema/seed.sql 里 admin/admin123 的 bcrypt 哈希。
+// 只用于识别「还停在安装器默认口令」的管理员并强制改密；改了密码就不再匹配。
+const defaultAdminPasswordHash = "$2y$12$SpzsSTwyRz4OdI6afZLnS.yfrlG55y4PFJyQG5WbYbizjXQKJTnqO"
+
+// backfillUserAPIClient 把历史 API 订单的用户归属回填到 users.api_client_id。
+//
+// 只回填「该用户的历史 API 订单只来自一个对接方」的行：如果同一邮箱被多个对接方
+// 下过单，那正是旧版本跨租户漏洞的痕迹，保持 0（双方都不能再代为续费），
+// 由管理员在后台人工确认归属。
+func backfillUserAPIClient(db *sql.DB) error {
+	usersOK, err := tableExists(db, "users")
+	if err != nil {
+		return err
+	}
+	ordersOK, err := tableExists(db, "orders")
+	if err != nil {
+		return err
+	}
+	if !usersOK || !ordersOK {
+		return nil
+	}
+	if _, err := db.Exec(`
+		UPDATE users u
+		JOIN (
+			SELECT o.user_id, MIN(o.api_client_id) AS client_id
+			FROM orders o
+			WHERE o.api_client_id > 0 AND o.user_id > 0
+			GROUP BY o.user_id
+			HAVING COUNT(DISTINCT o.api_client_id) = 1
+		) x ON x.user_id = u.id
+		SET u.api_client_id = x.client_id
+		WHERE u.api_client_id = 0`); err != nil {
+		return fmt.Errorf("回填 users.api_client_id 失败: %w", err)
+	}
+	return nil
+}
+
+// forceDefaultAdminPasswordChange 把仍在使用默认口令的管理员标记为「必须改密」。
+//
+// 安装器现在会生成随机初始密码；这里覆盖的是从旧版本升级上来、还没来得及改密
+// 的存量实例。只改仍匹配默认哈希的行，不会影响已经改过密码的管理员。
+func forceDefaultAdminPasswordChange(db *sql.DB) error {
+	adminsOK, err := tableExists(db, "admins")
+	if err != nil {
+		return err
+	}
+	if !adminsOK {
+		return nil
+	}
+	if _, err := db.Exec(
+		"UPDATE admins SET must_change_password = 1, updated_at = NOW() "+
+			"WHERE password = ? AND must_change_password = 0", defaultAdminPasswordHash); err != nil {
+		return fmt.Errorf("标记默认管理员必须改密失败: %w", err)
+	}
+	return nil
+}
 
 // ensureIndex 幂等加索引。
 //

@@ -254,7 +254,7 @@ func jsToNative(v any) any {
 	return v
 }
 
-// randByte 由 math/rand 提供（与 randomAlnum 同源，测试不要求可复现）。
+// randByte 由 crypto/rand 提供（与 randomAlnum 同源）。
 func randByte() int { return randIntn(256) }
 
 // sanitizeRelayCustomTag 对齐 validateCustomTag()：长度 + 非空 + 非保留字。

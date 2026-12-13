@@ -73,6 +73,17 @@ else
     echo "[5/5] 初始化数据库表结构..."
     mysql -u root controlhub < /var/www/html/server/schema/schema.sql
     mysql -u root controlhub < /var/www/html/server/schema/seed.sql
+
+    # 初始管理员随机口令：不再固定 admin/admin123（公网扫描器一撞就中）。
+    # 用后端二进制的 hash-password 子命令生成 bcrypt，不额外依赖 htpasswd。
+    ADMIN_PASS="$(openssl rand -hex 8 2>/dev/null || true)"
+    ADMIN_HASH="$(printf '%s' "$ADMIN_PASS" | /var/www/html/server/controlhub-server hash-password 2>/dev/null || true)"
+    if [ -n "$ADMIN_HASH" ] && mysql -u root controlhub -e \
+        "UPDATE admins SET password='${ADMIN_HASH}', must_change_password=1 WHERE username='admin'"; then
+        echo "  初始管理员: admin / ${ADMIN_PASS}（首次登录必须修改）"
+    else
+        echo "  初始管理员: admin / admin123（首次登录必须修改）"
+    fi
 fi
 
 echo "=========================================="

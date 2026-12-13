@@ -29,6 +29,8 @@ type SyncResult struct {
 	Acquired bool
 	// DeltaMap 是 userID → 方向增量与加权增量（只含非零项）。
 	DeltaMap map[int64]Delta
+	// DroppedUnbound 是因「不属于本节点」被丢弃的上报条数（见 syncNodeBatch）。
+	DroppedUnbound int
 }
 
 // Delta 是单个用户的增量。
@@ -93,6 +95,7 @@ func (r *Repo) commitNodeStats(ctx context.Context, node Node, clientStats map[s
 		return out, err
 	}
 	out.DeltaMap = batch.DeltaMap
+	out.DroppedUnbound = batch.DroppedUnbound
 
 	// 小时表过期清理：与 PHP 一样在事务**外**、每小时至多一次、失败不影响落账。
 	r.pruneExpiredHourly(ctx)
@@ -119,6 +122,65 @@ type batchResult struct {
 	Snapshots []snapshotRow
 	// PeriodUsers 是「周期套餐」用户集合（需要同时累加 monthly_traffic_used）。
 	PeriodUsers map[int64]bool
+	// DroppedUnbound 是被丢弃的「不属于本节点」的上报条数。
+	DroppedUnbound int
+}
+
+// nodeAllowsUser 判断某个用户是否允许由该节点上报流量。
+//
+// 有 user_nodes 绑定的用户只能由绑定节点上报；没有任何绑定的用户（老数据、
+// 管理员手工建号）沿用旧行为放行，避免升级后把存量节点的流量全部丢掉。
+func nodeAllowsUser(bindings map[int64]map[int64]bool, userID, nodeID int64) bool {
+	nodes := bindings[userID]
+	if len(nodes) == 0 {
+		return true
+	}
+	return nodes[nodeID]
+}
+
+// userNodeBindings 批量读取用户绑定的节点集合。
+//
+// 一条上报最多 MAX_STATS_PER_REPORT 个用户，一次 IN 查询即可；表不存在（老库）
+// 或查询失败时返回空集合（按“无绑定”处理），不能因为一张可选表把流量同步打挂。
+func (r *Repo) userNodeBindings(ctx context.Context, userIDs []int64) (map[int64]map[int64]bool, error) {
+	out := map[int64]map[int64]bool{}
+	if len(userIDs) == 0 {
+		return out, nil
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(userIDs)), ",")
+	args := make([]any, len(userIDs))
+	for i, id := range userIDs {
+		args[i] = id
+	}
+	rows, err := r.DB.QueryContext(ctx,
+		"SELECT user_id, node_id FROM user_nodes WHERE user_id IN ("+marks+")", args...)
+	if err != nil {
+		if isMissingTableErr(err) {
+			return out, nil
+		}
+		return nil, fmt.Errorf("查询用户节点绑定失败: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var userID, nodeID int64
+		if err := rows.Scan(&userID, &nodeID); err != nil {
+			return nil, err
+		}
+		if out[userID] == nil {
+			out[userID] = map[int64]bool{}
+		}
+		out[userID][nodeID] = true
+	}
+	return out, rows.Err()
+}
+
+func isMissingTableErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "1146") || strings.Contains(msg, "doesn't exist") ||
+		strings.Contains(msg, "does not exist")
 }
 
 type snapshotRow struct {
@@ -156,10 +218,19 @@ func (r *Repo) syncNodeBatch(ctx context.Context, node Node, clientStats map[str
 	if err != nil {
 		return out, err
 	}
+	// 绑定节点的用户只认自己的节点：防止被攻陷的节点伪造其它节点用户的流量。
+	bindings, err := r.userNodeBindings(ctx, userIDs)
+	if err != nil {
+		return out, err
+	}
 
 	multiplier := r.multiplierFor(ctx, node)
 
 	for email, userID := range emailToUserID {
+		if !nodeAllowsUser(bindings, userID, node.ID) {
+			out.DroppedUnbound++
+			continue
+		}
 		user, ok := users[userID]
 		if !ok {
 			continue // 无套餐用户跳过

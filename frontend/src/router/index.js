@@ -203,6 +203,11 @@ router.beforeEach(async (to) => {
       const ok = await admin.probe()
       if (!ok) return { name: 'admin-login' }
     }
+    // 首次登录必须改密：后端只放行设置/改密/退出，前端把所有其它管理路由
+    // 拉回「系统设置 → 管理员」这一节，避免整页都是 403 报错。
+    if (admin.mustChangePassword && !(to.name === 'admin-system' && to.query.section === 'admin')) {
+      return { name: 'admin-system', query: { section: 'admin' } }
+    }
   }
 
   if (to.meta.guest) {

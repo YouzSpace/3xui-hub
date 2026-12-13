@@ -1101,17 +1101,27 @@ fetch_backend_binary() {
             echo -e "${YELLOW}下载失败，尝试下一个镜像...${NC}"
             continue
         fi
-        # sha256 校验：checksums.txt 取不到时告警放行（老 release 可能没带），取到了必须一致。
+        # sha256 校验默认 fail-closed：checksums.txt 取不到 / 没有本条目 / 本地算不出哈希，
+        # 一律不安装。只有显式 CONTROLHUB_ALLOW_UNVERIFIED=1（离线调试）才放行。
         SUM_FILE="/tmp/.controlhub-checksums.$$"
+        EXPECT=""
+        ACTUAL=""
         if curl -fsSL --connect-timeout 10 --max-time 60 -o "$SUM_FILE" "$SUM_URL" 2>/dev/null; then
             EXPECT=$(grep -E "controlhub-server-linux-${ARCH}[[:space:]]*$" "$SUM_FILE" 2>/dev/null | awk '{print $1}' | head -1)
             ACTUAL=$(sha256sum "$TMP" 2>/dev/null | awk '{print $1}')
             rm -f "$SUM_FILE"
-            if [ -n "$EXPECT" ] && [ "$EXPECT" != "$ACTUAL" ]; then
-                echo -e "${YELLOW}二进制校验失败（期望 ${EXPECT}，实际 ${ACTUAL}），尝试下一个镜像...${NC}"
+        fi
+        if [ -z "$EXPECT" ] || [ -z "$ACTUAL" ]; then
+            if [ "${CONTROLHUB_ALLOW_UNVERIFIED:-0}" != "1" ]; then
+                echo -e "${RED}无法校验二进制（checksums.txt 缺失或没有本条目），已中止${NC}"
                 rm -f "$TMP"
-                continue
+                return 1
             fi
+            echo -e "${YELLOW}无法校验二进制（allow-unverified=1），继续${NC}"
+        elif [ "$EXPECT" != "$ACTUAL" ]; then
+            echo -e "${YELLOW}二进制校验失败（期望 ${EXPECT}，实际 ${ACTUAL}），尝试下一个镜像...${NC}"
+            rm -f "$TMP"
+            continue
         fi
         chmod +x "$TMP"
         systemctl stop "${HUB_SERVICE:-controlhub}" 2>/dev/null || true
@@ -1321,7 +1331,13 @@ download_deploy_bundle() {
         # 官方源却拿不到 checksums.txt = 无法证明包完整，不能装
         echo -e "${RED}未取到 checksums.txt，无法校验安装包，已中止${NC}" >&2; return 1
     else
-        echo -e "${YELLOW}本地包未提供校验文件，跳过 sha256 校验${NC}" >&2
+        # 自定义安装包（CONTROLHUB_BUNDLE_URL）默认也要求校验；只有显式
+        # CONTROLHUB_ALLOW_UNVERIFIED=1 才允许无校验安装，避免“自建镜像”变成绕过口子。
+        if [ "${CONTROLHUB_ALLOW_UNVERIFIED:-0}" != "1" ]; then
+            echo -e "${RED}自定义安装包未提供校验文件（CONTROLHUB_CHECKSUMS_URL），已中止${NC}" >&2
+            return 1
+        fi
+        echo -e "${YELLOW}自定义安装包未提供校验文件（allow-unverified=1），跳过 sha256 校验${NC}" >&2
     fi
 
     printf '%s %s %s\n' "$ver" "$arch" "$pkg"
@@ -2348,7 +2364,8 @@ cmd_admin_pass() {
         return 1
     fi
     HASH=$(htpasswd -bnBC 12 "" "$NEW_PASS" | cut -d: -f2)
-    mysql -u root controlhub -e "UPDATE admins SET password='${HASH}' WHERE id=(SELECT MIN(id) FROM admins);" 2>/dev/null
+    # 命令行改密视为已完成「首次登录必须改密」，否则管理员会再被强制改一次。
+    mysql -u root controlhub -e "UPDATE admins SET password='${HASH}', must_change_password=0 WHERE id=(SELECT MIN(id) FROM admins);" 2>/dev/null
     echo -e "${GREEN}管理员密码已修改${NC}"
 }
 

@@ -2,7 +2,8 @@
 /**
  * Admin 设置页：修改管理员用户名 + 密码 + 谷歌二步验证。
  */
-import { ref, computed, onMounted, onActivated } from 'vue'
+import { ref, computed, watch, onMounted, onActivated } from 'vue'
+import QRCode from 'qrcode'
 import Card from '@/components/ui/Card.vue'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
@@ -10,8 +11,10 @@ import Badge from '@/components/ui/Badge.vue'
 import Icon from '@/components/ui/Icon.vue'
 import { adminApi } from '@/api/admin'
 import { useToast } from '@/components/ui/Toast.vue'
+import { useAdminStore } from '@/stores/admin'
 
 const toast = useToast()
+const adminStore = useAdminStore()
 const admin = ref(null)
 const saving = ref(false)
 const savedUsername = ref(false)
@@ -37,6 +40,26 @@ const tfaQrDisplay = computed(() => {
   return `otpauth://totp/${encodeURIComponent('ControlHub:' + (admin.value?.username || 'admin'))}`
     + `?secret=${encodeURIComponent(tfaSecret.value)}&issuer=ControlHub`
 })
+
+// 二维码在本地用 qrcode 生成 data URL。
+//
+// otpauth:// URI 里带着 TOTP secret，绝不能拼进第三方二维码服务的 URL
+// （那等于把第二因子交给对方日志）。qrcode 已经是项目依赖，直接本地出图。
+const tfaQrDataUrl = ref('')
+let tfaQrSeq = 0
+watch(tfaQrDisplay, async (value) => {
+  const seq = ++tfaQrSeq
+  tfaQrDataUrl.value = ''
+  if (!value) return
+  try {
+    const url = await QRCode.toDataURL(value, { width: 200, margin: 1 })
+    // 生成期间 secret 可能又变了：只认最后一次
+    if (seq === tfaQrSeq) tfaQrDataUrl.value = url
+  } catch (e) {
+    // 失败时保留「手动输入密钥」的兜底文案
+    tfaQrDataUrl.value = ''
+  }
+}, { immediate: true })
 
 const load = async () => {
   try {
@@ -87,6 +110,9 @@ const savePassword = async () => {
       new_password: passwordForm.value.new_password,
     })
     toast.success('密码已修改')
+    // 首次登录强制改密已完成：本地与服务端标记都清掉，路由守卫放行其它页面。
+    if (admin.value) admin.value.must_change_password = false
+    adminStore.clearMustChangePassword()
     passwordForm.value = { old_password: '', new_password: '', confirm_password: '' }
     // 成功反馈：按钮短暂变对勾（Submit Morph 成功段）
     savedPassword.value = true
@@ -170,6 +196,14 @@ onActivated(load)
   <div class="st">
     <h1 class="st-title">安全</h1>
 
+    <p
+      v-if="admin?.must_change_password"
+      class="st-info"
+      style="color: var(--danger); font-weight: 600;"
+    >
+      首次登录必须先修改密码；修改完成前其它管理功能不可用。
+    </p>
+
     <!-- 用户名 -->
     <Card>
       <h2 class="st-section-title">管理员账户</h2>
@@ -236,8 +270,8 @@ onActivated(load)
           <p class="st-info">1. 用 Google Authenticator 扫描下方二维码：</p>
           <div class="st-tfa-qr">
             <img
-              v-if="tfaQrDisplay"
-              :src="`https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(tfaQrDisplay)}`"
+              v-if="tfaQrDataUrl"
+              :src="tfaQrDataUrl"
               alt="2FA QR"
             />
             <p v-else class="st-info">二维码生成失败，请用下方密钥手动添加。</p>

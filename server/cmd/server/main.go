@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -18,6 +19,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 
 	"controlhub-server/internal/cache"
 	"controlhub-server/internal/collector"
@@ -44,6 +47,13 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--version" {
 		fmt.Println(Version)
 		os.Exit(0)
+	}
+
+	// hash-password：从 stdin 读明文、输出 bcrypt 哈希后退出（不连数据库）。
+	// 安装器用它给初始管理员生成随机口令；密码走 stdin 不进 ps/argv。
+	if len(os.Args) > 1 && os.Args[1] == "hash-password" {
+		hashPasswordFromStdin()
+		return
 	}
 
 	app, db, err := bootstrap()
@@ -140,6 +150,38 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Printf("服务关闭异常: %v", err)
 	}
+}
+
+// hashPasswordFromStdin 是 `controlhub-server hash-password` 的实现。
+//
+// 只给安装/Docker 初始化用：stdin 读明文密码，stdout 输出 bcrypt 哈希。
+// 这样初始管理员口令不必在镜像/脚本里写死，也不需要额外的 htpasswd 依赖。
+func hashPasswordFromStdin() {
+	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 4096))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "读取密码失败:", err)
+		os.Exit(1)
+	}
+	plain := strings.TrimRight(string(raw), "\r\n")
+	if plain == "" {
+		fmt.Fprintln(os.Stderr, "密码不能为空")
+		os.Exit(1)
+	}
+	hash, err := hashPassword(plain)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "生成密码哈希失败:", err)
+		os.Exit(1)
+	}
+	fmt.Println(hash)
+}
+
+// hashPassword 生成 admin 登录可校验的 bcrypt 哈希（与改密接口同一口径）。
+func hashPassword(plain string) (string, error) {
+	hash, err := bcrypt.GenerateFromPassword([]byte(plain), bcrypt.DefaultCost)
+	if err != nil {
+		return "", err
+	}
+	return string(hash), nil
 }
 
 // bootstrap 加载配置并连接数据库。

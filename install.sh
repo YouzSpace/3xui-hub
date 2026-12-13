@@ -30,8 +30,12 @@ NC='\033[0m'
 #   CONTROLHUB_VERSION      指定版本，空 = 跟随 GitHub releases/latest
 #   CONTROLHUB_BUNDLE_URL   安装包直链（离线/自建镜像），空 = GitHub + 镜像站
 #   CONTROLHUB_CHECKSUMS_URL 校验文件直链，空 = 与安装包同一个 tag
+#   CONTROLHUB_ALLOW_UNVERIFIED 1 = 允许在校验文件缺失时继续（仅离线/自建镜像调试；生产禁止）
 #   CONTROLHUB_NGINX        1 = 写 nginx 站点，0 = 跳过；主实例默认 1，旁路实例默认 0
 #   PANEL_DOMAIN            覆盖 nginx server_name，空 = 自动探测公网 IP
+#   PANEL_TLS_CERT          已有证书的 fullchain.pem 路径；与 PANEL_TLS_KEY 同时给 = 直接启用 HTTPS
+#   PANEL_TLS_KEY           已有证书的私钥路径
+#   REQUIRE_HTTPS           1 = 没有 TLS 时直接中止安装（生产环境建议开启）
 #   HUB_BIN_DIR             3hub 安装目录，空 = 主实例 /usr/local/bin、旁路实例 <root>/bin
 ROOT_DIR="${CONTROLHUB_ROOT:-/opt/controlhub}"
 INSTANCE="${CONTROLHUB_INSTANCE:-}"
@@ -71,6 +75,12 @@ NGINX_ENV_TYPE=""
 NGINX_CONF_DIR=""
 # 面板监听端口（resolve_listen_port 填充）：.env / systemd unit / nginx upstream 三处都按它生成
 PANEL_PORT=""
+# 是否启用 HTTPS：PANEL_TLS_CERT/KEY 同时给出时置 true；否则走 HTTP 引导。
+# 旧版这个变量从未赋值，导致 443 模板是死代码、全新安装固定明文。
+SSL_ENABLED="${SSL_ENABLED:-false}"
+# 初始管理员随机口令（set_initial_admin_password 填充；只在本次安装输出一次）
+ADMIN_INITIAL_PASS=""
+ADMIN_PASSWORD_KEPT=""
 # ACME HTTP-01 挑战目录：全机统一标准 = /var/www/acme。
 # 与 3hub 的 ACME_WEBROOT、面板内 domainops 的 webroot 一致；签发（lego --webroot）
 # 与续期（面板启动的 lego 续期任务）必须同一目录，否则挑战文件落错地方 → 续期静默失败。
@@ -311,6 +321,14 @@ install_go() {
     esac
 
     local GO_TAR="go${GO_VERSION}.linux-${GO_ARCH}.tar.gz"
+    # 官方 sha256（go.dev/dl 的 .sha256 文件）。镜像站只做加速，校验锚必须来自官方。
+    # 升级 GO_VERSION 时必须同步更新这里，否则安装会 fail-closed。
+    local GO_SHA
+    case "$GO_ARCH" in
+        amd64) GO_SHA="9849f4e04ee35303714e34fbc3ac8ab44ea3e448a95aa182f91e3b9b79c710ec" ;;
+        arm64) GO_SHA="6c2f29b458b5add0835f18b776f69c8881a6d88428f1484a6da55755e620757e" ;;
+        *) error_exit "不支持的 Go 架构: $GO_ARCH" ;;
+    esac
     local GO_URLS=(
         "https://mirrors.aliyun.com/golang/${GO_TAR}"
         "https://golang.google.cn/dl/${GO_TAR}"
@@ -333,6 +351,14 @@ install_go() {
     if [ -z "$downloaded" ]; then
         error_exit "Go 下载失败（已尝试所有镜像）"
     fi
+
+    local GO_ACTUAL
+    GO_ACTUAL=$(sha256sum "$downloaded" 2>/dev/null | awk '{print $1}')
+    if [ "$GO_ACTUAL" != "$GO_SHA" ]; then
+        rm -f "$downloaded"
+        error_exit "Go 安装包 sha256 校验失败（期望 ${GO_SHA}，实际 ${GO_ACTUAL:-空}），已中止"
+    fi
+    info "Go 安装包 sha256 校验通过"
 
     rm -rf /usr/local/go
     tar -C /usr/local -xzf "$downloaded"
@@ -373,6 +399,14 @@ ensure_node() {
         *) error_exit "不支持的架构: $(uname -m)" ;;
     esac
     local PKG="node-v${NV}-${NARCH}.tar.xz"
+    # 官方 SHASUMS256.txt（nodejs.org/dist）里的 sha256。镜像站只做加速，校验锚来自官方。
+    # 升级 NV 时必须同步更新这里，否则安装会 fail-closed。
+    local NODE_SHA
+    case "$NARCH" in
+        linux-x64) NODE_SHA="b4e336584d62abefad31baecff7af167268be9bb7dd11f1297112e6eed3ca0d5" ;;
+        linux-arm64) NODE_SHA="dbe339e55eb393955a213e6b872066880bb9feceaa494f4d44c7aac205ec2ab9" ;;
+        *) error_exit "不支持的 Node 架构: $NARCH" ;;
+    esac
     local URLS=(
         "https://npmmirror.com/mirrors/node/v${NV}/${PKG}"
         "https://nodejs.org/dist/v${NV}/${PKG}"
@@ -387,6 +421,14 @@ ensure_node() {
         warn "下载失败，尝试下一个..."
     done
     [ -n "$got" ] || error_exit "Node.js 下载失败（源码编译必须构建前端；也可改用预编译二进制安装）"
+
+    local NODE_ACTUAL
+    NODE_ACTUAL=$(sha256sum "$TMPN" 2>/dev/null | awk '{print $1}')
+    if [ "$NODE_ACTUAL" != "$NODE_SHA" ]; then
+        rm -f "$TMPN"
+        error_exit "Node.js 安装包 sha256 校验失败（期望 ${NODE_SHA}，实际 ${NODE_ACTUAL:-空}），已中止"
+    fi
+    info "Node.js 安装包 sha256 校验通过"
 
     mkdir -p /usr/local/lib/nodejs
     tar -xJf "$TMPN" -C /usr/local/lib/nodejs || error_exit "Node.js 解压失败"
@@ -719,31 +761,47 @@ download_bundle() {
     [ -n "$downloaded" ] || error_exit "安装包下载失败（已尝试 ${#urls[@]} 个源）"
 
     # sha256 校验：优先用显式给的校验文件；否则与安装包同一个 Release 的 checksums.txt。
-    # 镜像站中转可能换包/截断，校验不过就不解压。
+    # 默认 fail-closed：拿不到校验文件、文件里没有本包、或本地算不出哈希，一律中止。
+    # 只有显式 CONTROLHUB_ALLOW_UNVERIFIED=1（离线/自建镜像调试）才允许放行。
     local sum_file="/tmp/.controlhub-checksums.$$" sum_url=""
     if [ -n "${CONTROLHUB_CHECKSUMS_URL:-}" ]; then
         sum_url="${CONTROLHUB_CHECKSUMS_URL}"
     elif [ -z "${CONTROLHUB_BUNDLE_URL:-}" ]; then
         sum_url="https://github.com/YouzSpace/3xui-hub/releases/download/v${ver}/checksums.txt"
     fi
-    if [ -n "$sum_url" ] && curl -fsSL --connect-timeout 10 --max-time 60 -o "$sum_file" "$sum_url" 2>/dev/null; then
+    local sum_ok=""
+    if [ -n "$sum_url" ]; then
+        if [ -f "$sum_url" ]; then
+            cp -f "$sum_url" "$sum_file" 2>/dev/null && sum_ok=1
+        elif curl -fsSL --connect-timeout 10 --max-time 60 -o "$sum_file" "$sum_url" 2>/dev/null; then
+            sum_ok=1
+        fi
+    fi
+    if [ -n "$sum_ok" ]; then
         local expect actual
         # 先去掉行尾 CR：GoReleaser 产出的是 LF，但手工镜像/Windows 中转经常变 CRLF，
         # 带着 \r 精确比较不上就会「静默跳过校验」——那是安全校验绝不能出现的降级。
         # 用 awk 精确比较第二列（不用 grep 行尾锚点）：文件名互相是前缀也不会误匹配。
         expect=$(tr -d '\r' < "$sum_file" 2>/dev/null | awk -v p="$pkg" '$2 == p {print $1}' | head -1)
         actual=$(sha256sum "$tmp_pkg" 2>/dev/null | awk '{print $1}')
-        if [ -n "$expect" ] && [ -n "$actual" ] && [ "$expect" != "$actual" ]; then
+        if [ -z "$expect" ] || [ -z "$actual" ]; then
+            if [ "${CONTROLHUB_ALLOW_UNVERIFIED:-0}" != "1" ]; then
+                rm -f "$sum_file" "$tmp_pkg"
+                error_exit "无法校验安装包（checksums.txt 缺少 ${pkg} 或本地 sha256 失败），已中止；离线调试可设 CONTROLHUB_ALLOW_UNVERIFIED=1"
+            fi
+            warn "无法校验安装包（allow-unverified=1），继续"
+        elif [ "$expect" != "$actual" ]; then
             rm -f "$sum_file" "$tmp_pkg"
             error_exit "安装包校验失败（期望 ${expect}，实际 ${actual}），已中止"
-        fi
-        if [ -n "$expect" ]; then
-            info "安装包 sha256 校验通过"
         else
-            warn "checksums.txt 里没有 ${pkg}，跳过校验"
+            info "安装包 sha256 校验通过"
         fi
     else
-        warn "未取到 checksums.txt，跳过校验"
+        if [ "${CONTROLHUB_ALLOW_UNVERIFIED:-0}" != "1" ]; then
+            rm -f "$tmp_pkg"
+            error_exit "未取到 checksums.txt，无法校验安装包，已中止；离线调试可设 CONTROLHUB_ALLOW_UNVERIFIED=1"
+        fi
+        warn "未取到 checksums.txt（allow-unverified=1），继续"
     fi
     rm -f "$sum_file"
 
@@ -992,6 +1050,7 @@ setup_nginx() {
             DOMAIN=$(grep -oP 'server_name \K[^;]+' "$NGINX_CONF" | head -1)
             if [ -n "$DOMAIN" ] && [ "$DOMAIN" != "_" ]; then
                 PROTO="https"
+                SSL_ENABLED=true
                 sed -i "s|APP_URL=.*|APP_URL=${PROTO}://${DOMAIN}|" "$ENV_FILE"
                 info "APP_URL 已更新为: ${PROTO}://${DOMAIN}"
             fi
@@ -1004,12 +1063,46 @@ setup_nginx() {
     # 默认使用 IP（PANEL_DOMAIN 可显式覆盖，旁路安装/内网环境用）
     DOMAIN="${PANEL_DOMAIN:-}"
     if [ -z "$DOMAIN" ]; then
-        DOMAIN=$(curl -s --connect-timeout 5 ifconfig.me 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}' || echo "localhost")
+        # 用 HTTPS 取公网 IP：明文 http 探测在安装期可被同链路篡改，结果会写进
+        # nginx server_name / APP_URL。
+        DOMAIN=$(curl -fsS --connect-timeout 5 --max-time 10 https://ifconfig.me 2>/dev/null \
+            || curl -fsS --connect-timeout 5 --max-time 10 https://api.ipify.org 2>/dev/null \
+            || hostname -I 2>/dev/null | awk '{print $1}' || echo "localhost")
     fi
-    info "使用 IP: $DOMAIN"
+    info "使用地址: $DOMAIN"
 
-    # 设置 APP_URL
-    sed -i "s|APP_URL=.*|APP_URL=http://${DOMAIN}|" "$ENV_FILE"
+    # 已有证书：PANEL_TLS_CERT/KEY 同时给出 → 直接启用 HTTPS。
+    if [ -n "${PANEL_TLS_CERT:-}" ] || [ -n "${PANEL_TLS_KEY:-}" ]; then
+        [ -n "${PANEL_TLS_CERT:-}" ] && [ -n "${PANEL_TLS_KEY:-}" ] \
+            || error_exit "PANEL_TLS_CERT 与 PANEL_TLS_KEY 必须同时提供"
+        [ -n "${PANEL_DOMAIN:-}" ] \
+            || error_exit "提供 PANEL_TLS_CERT/KEY 时必须同时设置 PANEL_DOMAIN（证书域名）"
+        mkdir -p /etc/nginx/ssl
+        install -m 600 "$PANEL_TLS_CERT" "/etc/nginx/ssl/${DOMAIN}.pem" \
+            || error_exit "复制证书失败: $PANEL_TLS_CERT"
+        install -m 600 "$PANEL_TLS_KEY" "/etc/nginx/ssl/${DOMAIN}.key" \
+            || error_exit "复制私钥失败: $PANEL_TLS_KEY"
+        SSL_ENABLED=true
+        info "已启用 HTTPS（证书: /etc/nginx/ssl/${DOMAIN}.pem）"
+    fi
+
+    if [ "$SSL_ENABLED" = true ]; then
+        if [ ! -f "/etc/nginx/ssl/${DOMAIN}.pem" ] || [ ! -f "/etc/nginx/ssl/${DOMAIN}.key" ]; then
+            error_exit "SSL_ENABLED=true 但缺少 /etc/nginx/ssl/${DOMAIN}.pem 或 .key；请提供 PANEL_TLS_CERT/PANEL_TLS_KEY"
+        fi
+        sed -i "s|APP_URL=.*|APP_URL=https://${DOMAIN}|" "$ENV_FILE"
+        info "APP_URL=https://${DOMAIN}"
+    else
+        sed -i "s|APP_URL=.*|APP_URL=http://${DOMAIN}|" "$ENV_FILE"
+        warn "面板将以 HTTP 明文暴露：登录凭据、节点密钥、订阅 token 可被同链路读取。"
+        warn "生产环境请设置 PANEL_DOMAIN + PANEL_TLS_CERT/KEY，或安装后在面板「域名管理」签发证书，"
+        warn "并把 APP_URL 改成 https://${DOMAIN}；要求强制 HTTPS 可设 REQUIRE_HTTPS=1。"
+        warn "节点通道默认要求 HTTPS/WSS：纯 HTTP 部署下节点会拒绝注册（内网调试可设 ALLOW_INSECURE_NODE_CHANNEL=1）。"
+    fi
+
+    if [ "${REQUIRE_HTTPS:-0}" = "1" ] && [ "$SSL_ENABLED" != true ]; then
+        error_exit "REQUIRE_HTTPS=1 但未配置 TLS：请提供 PANEL_DOMAIN + PANEL_TLS_CERT/PANEL_TLS_KEY"
+    fi
 
     # 生成 Nginx 配置
     NGINX_CONF="${NGINX_CONF_DIR}${NGINX_CONF_NAME}"
@@ -1484,6 +1577,46 @@ backfill_domains_from_nginx() {
 }
 
 
+# 给初始管理员生成随机口令（仅当库里还是 seed.sql 的默认哈希时）。
+#
+# 旧版固定 admin/admin123，公网扫描器一撞就中。现在新装生成一次 16 位 hex，
+# 只在安装结果里输出一次；同时标记 must_change_password=1，登录后必须先改密。
+# 升级/重跑安装时如果管理员已改过密码（哈希不匹配），一个字都不动。
+set_initial_admin_password() {
+    local bin="${CURRENT_LINK}/controlhub-server"
+    command -v mysql &>/dev/null || { warn "mysql 不可用，跳过初始管理员口令生成"; return 0; }
+    [ -x "$bin" ] || { warn "未找到 $bin，跳过初始管理员口令生成"; return 0; }
+    command -v openssl &>/dev/null || { warn "未找到 openssl，跳过初始管理员口令生成"; return 0; }
+
+    local default_hash
+    default_hash='$2y$12$SpzsSTwyRz4OdI6afZLnS.yfrlG55y4PFJyQG5WbYbizjXQKJTnqO'
+    local n
+    n=$(mysql -u root -N -e \
+        "SELECT COUNT(*) FROM \`${DB_NAME}\`.admins WHERE username='admin' AND password='${default_hash}'" \
+        2>/dev/null || echo 0)
+    if [ "$n" != "1" ]; then
+        # 已经改过密码（升级或重跑安装）：不覆盖，只在结果里说“沿用原密码”
+        ADMIN_PASSWORD_KEPT=1
+        return 0
+    fi
+
+    local pass hash
+    pass="$(openssl rand -hex 8)"
+    hash="$(printf '%s' "$pass" | "$bin" hash-password 2>/dev/null)" || hash=""
+    if [ -z "$hash" ]; then
+        warn "生成初始口令哈希失败，保留默认口令（首次登录仍会被强制改密）"
+        return 0
+    fi
+    if mysql -u root "$DB_NAME" -e \
+        "UPDATE admins SET password='${hash}', must_change_password=1 WHERE username='admin' AND password='${default_hash}'" \
+        2>>"$LOG_FILE"; then
+        ADMIN_INITIAL_PASS="$pass"
+        success "已生成随机管理员口令（仅本次安装输出）"
+    else
+        warn "写入随机管理员口令失败；默认口令仍会在首次登录时被强制修改"
+    fi
+}
+
 # 输出安装结果
 show_result() {
     PROTOCOL="http"
@@ -1504,12 +1637,23 @@ show_result() {
     fi
     echo ""
     echo -e "  管理员账号:  ${YELLOW}admin${NC}"
-    echo -e "  管理员密码:  ${YELLOW}admin123${NC}"
+    if [ -n "${ADMIN_INITIAL_PASS:-}" ]; then
+        echo -e "  管理员密码:  ${YELLOW}${ADMIN_INITIAL_PASS}${NC}（仅本次安装显示一次）"
+    elif [ -n "${ADMIN_PASSWORD_KEPT:-}" ]; then
+        echo -e "  管理员密码:  ${YELLOW}沿用原密码${NC}"
+    else
+        echo -e "  管理员密码:  ${YELLOW}admin123${NC}"
+    fi
     echo ""
-    echo -e "  ${RED}首次登录后请立即修改密码！${NC}"
+    echo -e "  ${RED}首次登录必须修改密码后才能使用其它功能。${NC}"
     echo ""
     if [ "$NGINX_ENABLED" = "1" ]; then
-        echo -e "  绑定域名/IP + SSL:  ${BLUE}3hub ssl${NC}"
+        if [ "$SSL_ENABLED" = true ]; then
+            echo -e "  HTTPS:  ${GREEN}已启用${NC}"
+        else
+            echo -e "  HTTPS:  ${RED}未启用（当前为明文 HTTP）${NC}"
+            echo -e "         请在面板「域名管理」签发证书，并把 ${YELLOW}APP_URL${NC} 改成 ${BLUE}https://${DOMAIN}${NC}"
+        fi
     fi
     echo -e "  管理命令:  ${BLUE}${HUB_BIN_DIR}/3hub${NC} 查看所有可用命令"
     echo ""
@@ -1585,6 +1729,9 @@ main() {
 
     # 获取 Go 后端（安装包自带；FROM_SOURCE=1 时用 <root>/src 源码编译）
     fetch_backend_binary
+
+    # 初始管理员随机口令（seed 的占位哈希仍在时才改；并标记首次登录必须改密）
+    set_initial_admin_password
 
     # 启动 Go 后端服务（systemd 单进程：HTTP + scheduler + WS 内置）
     setup_go_service

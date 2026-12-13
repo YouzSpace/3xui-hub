@@ -94,6 +94,13 @@ func (s *Server) Registry() *Registry { return s.registry }
 
 // ServeHTTP 是 WS 握手入口（http.Handler）。路径由调用方决定（routes.go 不在本切片范围）。
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// 传输安全：节点密钥与下发内容都在这条长连接上，默认只接受 HTTPS/WSS。
+	// 与 /api/node-api 同一口径；内网调试可设 ALLOW_INSECURE_NODE_CHANNEL=1。
+	if !nodeapi.AllowInsecureNodeChannel() && !nodeapi.RequestIsSecure(r) {
+		http.Error(w, "node channel requires HTTPS", http.StatusForbidden)
+		return
+	}
+
 	// 鉴权超时：AUTH_TIMEOUT 内没完成鉴权就断开防挂连接。
 	// PHP 的语义是 onConnect 起 10s 定时器、nodeId 仍为 0 即 close；
 	// 这里等价地包住「升级 + 鉴权 + 注册」：超时后强关底层连接。
@@ -173,6 +180,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) readLoop(ctx context.Context, c *Conn, nodeID int64) {
 	defer s.onClose(c, nodeID)
 
+	// 上限按解压后的消息大小算：压缩放大攻击在进入 JSON 解析前就被截断。
+	c.ws.SetReadLimit(MAX_INBOUND_BYTES)
+
 	for {
 		_, raw, err := c.ws.ReadMessage()
 		if err != nil {
@@ -234,6 +244,12 @@ func (s *Server) handleHello(ctx context.Context, c *Conn, nodeID int64, data ma
 		s.closeQuiet(c)
 		return fmt.Errorf("节点 #%d 不存在", nodeID)
 	}
+	// 禁用即吊销：HTTP 侧 XrayNodes 已过滤 enabled=1；已建立的 WS 连接在下一次
+	// 上报/握手时也要断开，否则禁用节点还能继续收指令/报流量。
+	if !node.Enabled {
+		s.closeQuiet(c)
+		return fmt.Errorf("节点 #%d 已禁用", nodeID)
+	}
 
 	var cfg nodeapi.Object
 	if v := strOf(data["xray_version"]); v != "" {
@@ -294,6 +310,12 @@ func (s *Server) handleReport(ctx context.Context, c *Conn, nodeID int64, data m
 		s.closeQuiet(c)
 		return fmt.Errorf("节点 #%d 不存在", nodeID)
 	}
+	// 禁用即吊销：HTTP 侧 XrayNodes 已过滤 enabled=1；已建立的 WS 连接在下一次
+	// 上报/握手时也要断开，否则禁用节点还能继续收指令/报流量。
+	if !node.Enabled {
+		s.closeQuiet(c)
+		return fmt.Errorf("节点 #%d 已禁用", nodeID)
+	}
 
 	// 1) 用户流量落账
 	if stats, ok := data["stats"].(map[string]any); ok && len(stats) > 0 {
@@ -308,8 +330,12 @@ func (s *Server) handleReport(ctx context.Context, c *Conn, nodeID int64, data m
 		} else {
 			clean := cleanStats(stats)
 			if len(clean) > 0 {
-				if _, err := s.backend.SyncNodeFromPush(ctx, node, clean); err != nil {
+				res, err := s.backend.SyncNodeFromPush(ctx, node, clean)
+				if err != nil {
 					return fmt.Errorf("流量落账失败: %w", err)
+				}
+				if res.DroppedUnbound > 0 && c.ShouldLogStatsOverflow(s.now(), s.overflowLog) {
+					s.logf("[node-ws] node#%d 丢弃 %d 条不属于本节点的用户流量", nodeID, res.DroppedUnbound)
 				}
 			}
 		}
@@ -337,6 +363,9 @@ func (s *Server) handleReport(ctx context.Context, c *Conn, nodeID int64, data m
 }
 
 // cleanStats 复刻 PHP 对 stats 的归一化：email → {up, down}（只取 int）。
+//
+// 负数直接丢弃：HTTP /push 有 min:0 校验，WS 通道不能成为绕过口子
+// （负 delta 可以把用户已用流量“减回去”）。
 func cleanStats(stats map[string]any) []nodeapi.PushStats {
 	out := make([]nodeapi.PushStats, 0, len(stats))
 	for email, pair := range stats {
@@ -344,28 +373,32 @@ func cleanStats(stats map[string]any) []nodeapi.PushStats {
 		if !ok {
 			continue
 		}
-		out = append(out, nodeapi.PushStats{
-			Email: email,
-			Up:    intOf(m["up"]),
-			Down:  intOf(m["down"]),
-		})
+		up, down := intOf(m["up"]), intOf(m["down"])
+		if up < 0 || down < 0 {
+			continue
+		}
+		out = append(out, nodeapi.PushStats{Email: email, Up: up, Down: down})
 	}
 	return out
 }
 
 // cleanOutbounds 复刻 storeOutboundTraffic 的入参清洗：tag → {up, down}。
+// 负数丢弃；条数封顶，避免一条消息塞入海量 tag 把内存打爆。
 func cleanOutbounds(outbounds map[string]any) []OutboundRow {
 	out := make([]OutboundRow, 0, len(outbounds))
 	for tag, pair := range outbounds {
+		if len(out) >= MAX_OUTBOUNDS_PER_REPORT {
+			break
+		}
 		m, ok := pair.(map[string]any)
 		if !ok {
 			continue
 		}
-		out = append(out, OutboundRow{
-			Tag:      tag,
-			Upload:   intOf(m["up"]),
-			Download: intOf(m["down"]),
-		})
+		up, down := intOf(m["up"]), intOf(m["down"])
+		if up < 0 || down < 0 {
+			continue
+		}
+		out = append(out, OutboundRow{Tag: tag, Upload: up, Download: down})
 	}
 	return out
 }

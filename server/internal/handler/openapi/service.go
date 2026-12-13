@@ -31,7 +31,21 @@ var (
 	ErrInvalidEmail = errors.New("invalid email")
 	// ErrUserExists 老用户走「必须已有账号」策略时会用到（当前不启用）
 	ErrUserExists = errors.New("user already exists")
+	// ErrUserNotOwned 邮箱命中的用户不属于当前对接方。
+	//
+	// 对外 API 允许「同邮箱续费」，但用户必须是由该对接方创建的：否则任何持有
+	// 有效 API 凭证的下游都能拿别人的邮箱下单，并借交付信息拿到对方的订阅 token
+	// （订阅 token 同时是登录凭据）。归属记在 users.api_client_id。
+	ErrUserNotOwned = errors.New("user not owned by this client")
 )
+
+// userOwnedByClient 判断用户是否归该对接方所有。
+//
+// clientID=0 是面板自营/管理员创建的用户，永远不对接给任何 API 对接方；
+// 因此这里要求两边都非 0 且相等。
+func userOwnedByClient(ownerID, clientID uint64) bool {
+	return ownerID != 0 && clientID != 0 && ownerID == clientID
+}
 
 // Deps 是 Service 的依赖。
 type Deps struct {
@@ -264,7 +278,8 @@ type Delivery struct {
 func (s *Service) GetOrder(ctx context.Context, client *Client, orderID uint64) (*OrderResult, error) {
 	row := s.db.QueryRowContext(ctx,
 		"SELECT o.id, o.order_no, COALESCE(o.api_order_no,''), o.status, o.amount, "+
-			"COALESCE(o.plan_id,0), COALESCE(p.name,''), COALESCE(u.email,''), o.created_at, o.paid_at "+
+			"COALESCE(o.plan_id,0), COALESCE(p.name,''), COALESCE(u.email,''), "+
+			"COALESCE(u.api_client_id,0), o.created_at, o.paid_at "+
 			"FROM orders o "+
 			"LEFT JOIN plans p ON p.id = o.plan_id "+
 			"LEFT JOIN users u ON u.id = o.user_id "+
@@ -274,11 +289,12 @@ func (s *Service) GetOrder(ctx context.Context, client *Client, orderID uint64) 
 		r       OrderResult
 		amount  string
 		planID  int64
+		ownerID uint64
 		created sql.NullTime
 		paid    sql.NullTime
 	)
 	if err := row.Scan(&r.ID, &r.OrderNo, &r.ApiOrderNo, &r.Status, &amount, &planID,
-		&r.PlanName, &r.Email, &created, &paid); err != nil {
+		&r.PlanName, &r.Email, &ownerID, &created, &paid); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrOrderNotFound
 		}
@@ -296,14 +312,20 @@ func (s *Service) GetOrder(ctx context.Context, client *Client, orderID uint64) 
 
 	// 交付信息：查单时下游要能看到账号、订阅链接和到期时间。
 	// 优先读下单时存下的快照（含密码、is_new_user），没有快照才按当前用户重算。
-	if d := s.loadDelivery(ctx, orderID); d != nil {
-		r.Delivery = d
-	} else if r.Email != "" {
-		var userID uint64
-		if err := s.db.QueryRowContext(ctx,
-			"SELECT COALESCE(user_id,0) FROM orders WHERE id = ?", orderID).Scan(&userID); err == nil && userID > 0 {
-			if d := s.buildDelivery(ctx, userID, r.Email, "", false); d != nil {
-				r.Delivery = d
+	//
+	// 只有用户归该对接方所有时才返回交付信息：历史订单可能是在旧版本漏洞下
+	// 用别人的邮箱建的，快照里存着对方的订阅 token；这里再按归属拦一次，
+	// 防止旧订单继续通过轮询泄漏凭据。
+	if userOwnedByClient(ownerID, client.ID) {
+		if d := s.loadDelivery(ctx, orderID); d != nil {
+			r.Delivery = d
+		} else if r.Email != "" {
+			var userID uint64
+			if err := s.db.QueryRowContext(ctx,
+				"SELECT COALESCE(user_id,0) FROM orders WHERE id = ?", orderID).Scan(&userID); err == nil && userID > 0 {
+				if d := s.buildDelivery(ctx, userID, r.Email, "", false); d != nil {
+					r.Delivery = d
+				}
 			}
 		}
 	}

@@ -62,9 +62,15 @@ const onSubmit = async () => {
   }
   loading.value = true
   try {
-    await admin.login(username.value.trim(), password.value, otp.value.trim(), captchaToken.value)
-    toast.success('登录成功')
-    router.push(adminUrl(''))
+    const data = await admin.login(username.value.trim(), password.value, otp.value.trim(), captchaToken.value)
+    if (data?.admin?.must_change_password) {
+      // 默认口令/首次登录：后端只放行设置与改密，先带管理员去改密。
+      toast.info('首次登录请先修改管理员密码')
+      router.push({ name: 'admin-system', query: { section: 'admin' } })
+    } else {
+      toast.success('登录成功')
+      router.push(adminUrl(''))
+    }
   } catch (e) {
     if (e.message && e.message.includes('验证码')) {
       needOtp.value = true

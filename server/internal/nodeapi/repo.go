@@ -95,14 +95,13 @@ func (n Node) RoutingOptions() RoutingOptions {
 	return opts
 }
 
-// XrayNodes 返回全部 driver_type='xray' 的节点（NodeAuth 逐个比对密钥）。
+// XrayNodes 返回全部启用的 driver_type='xray' 节点（NodeAuth 逐个比对密钥）。
 //
-// 对齐 Node::where('driver_type','xray')->get()：不按 enabled 过滤——
-// PHP 侧同样不过滤，禁用节点仍能用旧密钥调接口（会在心跳里被写成 online，
-// 这是现状，不在本次迁移中改变）。
+// 禁用即吊销：禁用的节点不再参与鉴权，避免把节点标记为 disabled 后旧密钥仍可
+// 拉配置/上报流量。重新启用后原密钥恢复可用。
 func (r *Repo) XrayNodes(ctx context.Context) ([]Node, error) {
 	rows, err := r.DB.QueryContext(ctx,
-		"SELECT id, name, host, driver_type, status, driver_config, enabled, region_id, dispatch_mode FROM nodes WHERE driver_type = 'xray'")
+		"SELECT id, name, host, driver_type, status, driver_config, enabled, region_id, dispatch_mode FROM nodes WHERE driver_type = 'xray' AND enabled = 1")
 	if err != nil {
 		return nil, fmt.Errorf("查询 xray 节点失败: %w", err)
 	}

@@ -197,9 +197,39 @@ func (a *App) AdminAuth(logf func(string, ...any)) gin.HandlerFunc {
 			return
 		}
 
+		// 默认口令/首次登录强制改密：只放行「读设置、改密、退出」这几条，
+		// 其余管理接口一律拒绝。老库/最小测试库没有该列时按「不强制」处理；
+		// 真实部署由 ensureSchema 补列，并在结构版本首次落库时标记默认口令。
+		var mustChange bool
+		if a.DB != nil {
+			if err := a.DB.QueryRowContext(c.Request.Context(),
+				"SELECT must_change_password FROM admins WHERE id = ?", adminID).Scan(&mustChange); err != nil {
+				mustChange = false
+			}
+		}
+		if mustChange && !allowBeforePasswordChange(c.Request.Method, c.Request.URL.Path) {
+			adminFail(c, "首次登录请先修改管理员密码", 403)
+			c.Abort()
+			return
+		}
+
 		c.Set(ctxAdminKey, &AdminIdentity{ID: got, Username: username})
 		c.Next()
 	}
+}
+
+// allowBeforePasswordChange 判断「必须先改密」的管理员还能访问哪些接口。
+//
+// 只允许前端完成改密流程所需的三类请求：读设置（拿 must_change_password）、
+// 改密、退出；后台路径前缀已经在路由层重写成 /admin-api/*，这里按内部路径判断。
+func allowBeforePasswordChange(method, path string) bool {
+	switch {
+	case method == http.MethodGet && (path == "/admin-api/settings" || path == "/admin-api/admin-path"):
+		return true
+	case method == http.MethodPost && (path == "/admin-api/change-password" || path == "/admin-api/logout"):
+		return true
+	}
+	return false
 }
 
 // AdminFromContext 取中间件注入的管理员（鉴权组内必然非 nil）。
