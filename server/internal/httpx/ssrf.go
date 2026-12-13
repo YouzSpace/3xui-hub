@@ -83,7 +83,15 @@ func SafeDialControl(network, address string, _ syscall.RawConn) error {
 // Proxy 必须置 nil：否则 HTTP_PROXY 会把请求交给代理，代理侧解析域名，
 // 本进程的 Control 就看不到真实目标 IP。
 func NewSafeTransport() *http.Transport {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	// 默认 Transport 正常是 *http.Transport；被测试/探针替换时退回一个干净实例，
+	// 不因类型断言 panic（安全防护本身不能成为可用性风险）。
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok || base == nil {
+		base = &http.Transport{}
+	} else {
+		base = base.Clone()
+	}
+	transport := base
 	transport.Proxy = nil
 	transport.DialContext = (&net.Dialer{
 		Timeout:   10 * time.Second,
