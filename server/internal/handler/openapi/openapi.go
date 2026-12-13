@@ -168,6 +168,8 @@ func (p *openPlatform) abortService(c *gin.Context, err error) {
 		abortJSON(c, 400, "bad_quantity", "quantity 目前只支持 1")
 	case errors.Is(err, ErrActivateFailed):
 		abortJSON(c, 500, "activate_failed", "开通失败，款项已退回余额")
+	case errors.Is(err, ErrEmailNotOwnedByClient):
+		abortJSON(c, 403, "email_not_owned", "该邮箱账号已存在且不属于本对接方，不能代为续费")
 	default:
 		if svc := ServiceFrom(c); svc != nil {
 			svc.logger.Printf("openapi/open: 请求失败 path=%s err=%v", c.FullPath(), err)

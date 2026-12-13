@@ -264,6 +264,8 @@ func (p *dujiaoPlatform) writeOrderError(c *gin.Context, err error) {
 		code, msg, status = "invalid_quantity", "quantity 只支持 1", 400
 	case errors.Is(err, ErrActivateFailed):
 		code, msg, status = "fulfillment_failed", "开通失败，款项已退回", 500
+	case errors.Is(err, ErrEmailNotOwnedByClient):
+		code, msg, status = "email_not_owned", "该邮箱账号已存在且不属于本对接方，不能代为续费", 403
 	}
 	if code == "internal_error" {
 		p.logf(c, err)

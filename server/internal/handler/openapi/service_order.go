@@ -30,6 +30,10 @@ var (
 	ErrUnsupportedQuantity = errors.New("quantity must be 1")
 	// ErrActivateFailed 开通失败（钱已退）
 	ErrActivateFailed = errors.New("plan activation failed")
+	// ErrEmailNotOwnedByClient 该邮箱账号不属于本对接方，不允许代为续费。
+	// 缺这道闸门时，任何持有 api_key 的人填别人的邮箱就能：①拿到对方的 users.token
+	// （同时是 /api/login 登录凭据）→ 账号接管；②覆盖对方已付费套餐 → 毁单。
+	ErrEmailNotOwnedByClient = errors.New("email belongs to another client's customer")
 )
 
 // CreateOrderRequest 下单入参（两个协议层各自翻译成这个结构）。
@@ -98,6 +102,22 @@ func (s *Service) CreateOrder(ctx context.Context, client *Client, req CreateOrd
 	userID, isNewUser, plainPassword, err := s.findOrCreateUser(ctx, email, req.Password)
 	if err != nil {
 		return nil, err
+	}
+	// 续费（邮箱已存在）必须确认这个账号是本对接方的客户。
+	// 放了这道闸门，任何持有 api_key 的人都能用别人的邮箱下单：findOrCreateUser 命中
+	// 已有用户即返回其 user_id，buildDelivery 再把这个用户的 users.token 拼成
+	// subscription_url 回吐 —— 而 users.token 同时是 /api/login 的登录凭据，等于送账号。
+	if !isNewUser {
+		var owned int
+		oerr := s.db.QueryRowContext(ctx,
+			"SELECT 1 FROM orders WHERE user_id = ? AND api_client_id = ? LIMIT 1",
+			userID, client.ID).Scan(&owned)
+		if oerr != nil {
+			if errors.Is(oerr, sql.ErrNoRows) {
+				return nil, ErrEmailNotOwnedByClient
+			}
+			return nil, fmt.Errorf("校验邮箱归属失败: %w", oerr)
+		}
 	}
 
 	orderNo := s.genOrderNo()

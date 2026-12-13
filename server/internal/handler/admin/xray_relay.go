@@ -155,7 +155,8 @@ func (d *NodeDomain) ensureXrayRelayClient(c *gin.Context, source, target *NodeR
 		return existing.ClientID, nil
 	}
 
-	clientID := ""
+	// trojan 用 32 位字母数字口令；vless/vmess 用 UUID（协议规定），两者都是认证凭据。
+	var clientID string
 	if inbound.Protocol == "trojan" {
 		clientID = randomAlnum(32)
 	} else {
@@ -270,10 +271,16 @@ func sanitizeRelayCustomTag(tag string) string {
 }
 
 // randomUUID 复刻 (string) Str::uuid()（v4 形态）。
+//
+// 熵源必须用 crypto/rand：这个 UUID 是 vless/vmess 的客户端 ID，等价于密码。
+// 用 math/rand 生成意味着拿到若干已知 ID 就能推算其它客户端的 ID。
 func randomUUID() string {
 	var b [16]byte
-	for i := range b {
-		b[i] = byte(randByte())
+	if _, err := randRead(b[:]); err != nil {
+		// 熵源失败极罕见；退回 math/rand 只为不把调用方 500 掉，格式仍合法。
+		for i := range b {
+			b[i] = byte(randByte())
+		}
 	}
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80

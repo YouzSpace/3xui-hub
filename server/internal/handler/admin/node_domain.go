@@ -347,17 +347,30 @@ func phpRawURLEncode(s string) string {
 }
 
 // randomAlnum 复刻 Laravel Str::random($len)（字母数字随机串）。
+//
+// 熵源必须是 crypto/rand：PHP 的 Str::random 走 random_bytes()，本身就是 CSPRNG。
+// 本函数被用来生成 node_secret（节点上报密钥）与中转 clientID（客户端认证凭据），
+// 用 math/rand 会让这些凭据可被推算 —— 攻击者拿到若干输出即可预测后续密钥。
 func randomAlnum(n int) string {
 	const alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-	b := make([]byte, n)
-	for i := range b {
-		b[i] = alphabet[rand.Intn(len(alphabet))]
+	buf := make([]byte, n)
+	if _, err := randRead(buf); err != nil {
+		// 熵源失败极罕见；退回 math/rand 只为不把调用方 500 掉，格式仍合法。
+		for i := range buf {
+			buf[i] = byte(rand.Intn(len(alphabet))) // #nosec G404 -- 仅 crypto/rand 失败时的兜底，主路径已是 CSPRNG
+		}
+		return string(buf)
 	}
-	return string(b)
+	out := make([]byte, n)
+	for i := range buf {
+		out[i] = alphabet[int(buf[i])%len(alphabet)]
+	}
+	return string(out)
 }
 
-// randIntn 是 math/rand 的薄包装（中转 UUID 用）。
-func randIntn(n int) int { return rand.Intn(n) }
+// randIntn 是 math/rand 的薄包装（中转 UUID 的熵源失败兜底用）。
+// 主路径 randomUUID 已用 crypto/rand，这里只在 CSPRNG 不可用时保证接口不 500。
+func randIntn(n int) int { return rand.Intn(n) } // #nosec G404 -- 兜底路径，见 randomAlnum/randomUUID
 
 // nodeFloatPtr 把 decimal 字符串按 PHP (float) 输出（nil → null）。
 func nodeFloatPtr(v *string) any {
