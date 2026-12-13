@@ -620,9 +620,18 @@ const save = async () => {
           enabled: form.value.enabled,
         }
       : { ...form.value }
-    // 地区/容量不在 updateNode 的 payload 里（各自端点单独提交，见 saveRegionCapacity）
-    delete payload.region_id
-    delete payload.capacity
+    // 新建：地区/容量必须跟节点本体一起提交，后端 INSERT 一次落库；
+    // 不能再走「先建裸机 → 再 PUT region」——那样新节点会把裸机全量可见的老用户快照成存量。
+    // 编辑：仍走各自的 PUT 端点（见 saveRegionCapacity），不把这两个字段塞进 updateNode。
+    if (!editing.value) {
+      payload.region_id = form.value.region_id === '' || form.value.region_id == null
+        ? null
+        : Number(form.value.region_id)
+      payload.capacity = normCapacity(form.value.capacity)
+    } else {
+      delete payload.region_id
+      delete payload.capacity
+    }
     // 编辑时空密码/api_key 不提交（保留原值）
     if (editing.value && !xray) {
       if (!payload.password) delete payload.password
@@ -633,9 +642,9 @@ const save = async () => {
       ? await adminApi.updateNode(editing.value.id, payload)
       : await adminApi.createNode(payload)
     toast.success(res?.message || (editing.value ? '已更新' : '已创建'))
-    // 地区/容量各自端点：只在实际改过时才发请求；失败单独提示，不影响上面已经成功的节点保存
+    // 地区/容量：新建已随创建请求落库；编辑仍按原逻辑单独提交（只提交真正改过的项）
     const nodeId = editing.value?.id ?? res?.id
-    if (nodeId) {
+    if (nodeId && editing.value) {
       try {
         await saveRegionCapacity(nodeId)
       } catch (e) {

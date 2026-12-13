@@ -90,6 +90,7 @@ var testSchemaDDL = []string{
 		uuid char(36) COLLATE utf8mb4_unicode_ci NOT NULL,
 		enabled tinyint(1) NOT NULL DEFAULT '1',
 		plan_id bigint unsigned DEFAULT NULL,
+		dispatch_all tinyint(1) NOT NULL DEFAULT 0,
 		created_at timestamp NULL DEFAULT NULL,
 		updated_at timestamp NULL DEFAULT NULL,
 		PRIMARY KEY (id),
@@ -109,6 +110,13 @@ var testSchemaDDL = []string{
 		node_id bigint unsigned NOT NULL,
 		PRIMARY KEY (user_id, node_id),
 		KEY idx_node (node_id)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+	`CREATE TABLE node_group_legacy (
+		node_id bigint unsigned NOT NULL,
+		user_id bigint unsigned NOT NULL,
+		created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		PRIMARY KEY (node_id, user_id),
+		KEY idx_user (user_id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	`CREATE TABLE user_node_migrations (
 		id bigint unsigned NOT NULL AUTO_INCREMENT,

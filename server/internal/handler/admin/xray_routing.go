@@ -3,8 +3,7 @@ package admin
 // xray 节点路由管理（/admin-api/nodes/{node}/xray-routing）。
 // 逐条对齐 backend/app/Http/Controllers/Admin/XrayRoutingController.php。
 //
-// - 规则 CRUD（域名/IP/端口/网络/协议/入站 → 目标出站 / balancer）
-// - 负载均衡器（balancer）CRUD：selector 前缀 → 多个出站间分摊
+// - 规则 CRUD（域名/IP/端口/网络/协议/入站 → 目标出站）
 // - 基础设置（routing.domainStrategy / domainMatcher）存取（driver_config.xray_routing）
 // - 路由测试器：输入域名或 IP，按渲染口径逐条模拟匹配
 
@@ -28,9 +27,6 @@ var domainStrategies = []string{"AsIs", "IPIfNonMatch", "IPOnDemand"}
 // routing.domainMatcher 合法值（空 = 内核默认）。
 var domainMatchers = []string{"", "mph", "hybrid"}
 
-// balancer 策略（与 XrayBalancer::STRATEGIES 同序）。
-var balancerStrategies = []string{"random", "roundRobin", "leastPing", "leastLoad"}
-
 // routingIndex 对齐 index()。
 func (d *NodeDomain) routingIndex(c *gin.Context) {
 	node, ok := d.loadXrayNode(c)
@@ -42,26 +38,13 @@ func (d *NodeDomain) routingIndex(c *gin.Context) {
 		d.failServer(c, "查询路由规则", err)
 		return
 	}
-	balancers, err := d.store.BalancersByNode(ctxOf(c), node.ID, false)
-	if err != nil {
-		d.failServer(c, "查询负载均衡器", err)
-		return
-	}
 
 	rulesArr := make(jsArr, 0, len(rules))
 	for i := range rules {
 		rulesArr = append(rulesArr, presentRoutingRule(&rules[i]))
 	}
-	balancersArr := make(jsArr, 0, len(balancers))
-	for i := range balancers {
-		balancersArr = append(balancersArr, presentBalancer(&balancers[i]))
-	}
 
-	candidates, err := d.targetTags(c, node)
-	if err != nil {
-		return
-	}
-	onlyTags, err := d.outboundTags(c, node)
+	candidates, err := d.outboundTags(c, node)
 	if err != nil {
 		return
 	}
@@ -76,12 +59,9 @@ func (d *NodeDomain) routingIndex(c *gin.Context) {
 
 	d.success(c, jo(
 		"rules", rulesArr,
-		"balancers", balancersArr,
 		"outbound_tags", candidates,
-		"outbound_only_tags", onlyTags,
 		"inbounds", inbounds,
 		"settings", routingSettings(node),
-		"strategies", stringsToJSArr(balancerStrategies),
 		"domain_strategies", stringsToJSArr(domainStrategies),
 		"domain_matchers", stringsToJSArr(domainMatchers),
 		"config_version", node.ConfigVersion,
@@ -180,88 +160,6 @@ func (d *NodeDomain) routingDestroy(c *gin.Context) {
 		return
 	}
 
-	version, err := d.store.BumpConfigVersion(ctxOf(c), node.ID)
-	if err != nil {
-		d.failServer(c, "递增配置版本", err)
-		return
-	}
-	d.success(c, jo("config_version", version))
-}
-
-// ---- 负载均衡器 ----
-
-// balancerStore 对齐 storeBalancer()。
-func (d *NodeDomain) balancerStore(c *gin.Context) {
-	node, ok := d.loadXrayNode(c)
-	if !ok {
-		return
-	}
-	input := jsonInput(c)
-	in, ok := d.validateBalancerPayload(c, node, input, nil)
-	if !ok {
-		return
-	}
-	created, err := d.store.CreateBalancer(ctxOf(c), in)
-	if err != nil {
-		d.failServer(c, "创建负载均衡器", err)
-		return
-	}
-	version, err := d.store.BumpConfigVersion(ctxOf(c), node.ID)
-	if err != nil {
-		d.failServer(c, "递增配置版本", err)
-		return
-	}
-	d.success(c, jo(
-		"balancer", presentBalancer(created),
-		"config_version", version,
-	))
-}
-
-// balancerUpdate 对齐 updateBalancer()。
-func (d *NodeDomain) balancerUpdate(c *gin.Context) {
-	node, ok := d.loadXrayNode(c)
-	if !ok {
-		return
-	}
-	existing, ok := d.loadOwnedBalancer(c, node)
-	if !ok {
-		return
-	}
-	input := jsonInput(c)
-	in, ok := d.validateBalancerPayload(c, node, input, existing)
-	if !ok {
-		return
-	}
-	updated, err := d.store.UpdateBalancer(ctxOf(c), existing.ID, in)
-	if err != nil {
-		d.failServer(c, "保存负载均衡器", err)
-		return
-	}
-	version, err := d.store.BumpConfigVersion(ctxOf(c), node.ID)
-	if err != nil {
-		d.failServer(c, "递增配置版本", err)
-		return
-	}
-	d.success(c, jo(
-		"balancer", presentBalancer(updated),
-		"config_version", version,
-	))
-}
-
-// balancerDestroy 对齐 destroyBalancer()。
-func (d *NodeDomain) balancerDestroy(c *gin.Context) {
-	node, ok := d.loadXrayNode(c)
-	if !ok {
-		return
-	}
-	existing, ok := d.loadOwnedBalancer(c, node)
-	if !ok {
-		return
-	}
-	if err := d.store.DeleteBalancer(ctxOf(c), existing.ID); err != nil {
-		d.failServer(c, "删除负载均衡器", err)
-		return
-	}
 	version, err := d.store.BumpConfigVersion(ctxOf(c), node.ID)
 	if err != nil {
 		d.failServer(c, "递增配置版本", err)
@@ -384,16 +282,10 @@ func (d *NodeDomain) routingTest(c *gin.Context) {
 		}
 
 		if hit {
-			balancerTag, hasBalancer := jsonGetOK(rule, "balancerTag")
-			outbound := jsonGet(rule, "outboundTag")
-			if hasBalancer {
-				outbound = balancerTag
-			}
 			matched = jo(
 				"index", int64(idx),
 				"rule", rule,
-				"outbound", outbound,
-				"is_balancer", hasBalancer,
+				"outbound", jsonGet(rule, "outboundTag"),
 				"notes", notes,
 			)
 			break
@@ -559,15 +451,14 @@ type outboundTestCandidate struct {
 	Tag    string
 	Server string
 	Port   int64
-	// Skip 非空表示不测：UDP 出站 / 负载均衡 / 没有目标地址（前端显示「—」+ 原因）。
+	// Skip 非空表示不测：UDP 出站 / 没有目标地址（前端显示「—」+ 原因）。
 	Skip string
 }
 
 // outboundTestCandidates 列出本节点全部「路由目标」的测试口径。
 //
-// 内置 direct/blocked 不出现（不测也不提示）；UDP 出站（wireguard/WARP）与
-// 负载均衡 tag 以 Skip 形式出现——它们的握手语义不是 TCP 握手，硬测只会给出
-// 误导性的绿点。
+// 内置 direct/blocked 不出现（不测也不提示）；UDP 出站（wireguard/WARP）
+// 以 Skip 形式出现——它们的握手语义不是 TCP 握手，硬测只会给出误导性的绿点。
 func (d *NodeDomain) outboundTestCandidates(c *gin.Context, node *NodeRecord) ([]outboundTestCandidate, error) {
 	outbounds, err := d.store.XrayOutboundsByNode(ctxOf(c), node.ID, true)
 	if err != nil {
@@ -640,16 +531,6 @@ func (d *NodeDomain) outboundTestCandidates(c *gin.Context, node *NodeRecord) ([
 			}
 			add(tag, server, port, "")
 		}
-	}
-
-	// 负载均衡不是真实出站：成员出站本身就是候选，测 balancer tag 没有意义。
-	balancers, err := d.store.BalancersByNode(ctxOf(c), node.ID, true)
-	if err != nil {
-		d.failServer(c, "查询负载均衡器", err)
-		return nil, err
-	}
-	for _, b := range balancers {
-		add(b.Tag, "", 0, "负载均衡不是真实出站，请分别测试其成员出站")
 	}
 
 	return out, nil
@@ -771,7 +652,7 @@ func unresponsiveResults(targets jsArr, skipped jsArr) jsArr {
 // skippedToResults 把「不测」项转成结果行。
 //
 // skipped=true 是给前端的关键信号：这类行既不是「绿」也不是「超时」，要显示「—」
-// （UDP 出站 / 负载均衡 / 没有目标地址）。ok 仍为 false，保持结果字段形状一致。
+// （UDP 出站 / 没有目标地址）。ok 仍为 false，保持结果字段形状一致。
 func skippedToResults(skipped jsArr) jsArr {
 	out := make(jsArr, 0, len(skipped))
 	for _, item := range skipped {
@@ -831,24 +712,6 @@ func (d *NodeDomain) loadOwnedRule(c *gin.Context, node *NodeRecord) (*RoutingRu
 	return rule, true
 }
 
-// loadOwnedBalancer 取 URL 里的 balancer 并校验归属。
-func (d *NodeDomain) loadOwnedBalancer(c *gin.Context, node *NodeRecord) (*BalancerRecord, bool) {
-	id, ok := parseUint(c.Param("balancer"))
-	if !ok {
-		d.notFound(c)
-		return nil, false
-	}
-	b, err := d.store.BalancerByID(ctxOf(c), node.ID, id)
-	if err != nil {
-		if d.noRowsToNotFound(c, err) {
-			return nil, false
-		}
-		d.failServer(c, "查询负载均衡器", err)
-		return nil, false
-	}
-	return b, true
-}
-
 // validateRoutingPayload 对齐 validatePayload()。
 func (d *NodeDomain) validateRoutingPayload(c *gin.Context, node *NodeRecord, input map[string]any) bool {
 	v := newNodeValidator(ctxOf(c), input)
@@ -894,9 +757,9 @@ func (d *NodeDomain) validateRoutingPayload(c *gin.Context, node *NodeRecord, in
 		return false
 	}
 
-	// 目标 tag 必须存在（内置出站 / 自定义出站（含中转出站）/ 已启用 balancer）。
+	// 目标 tag 必须存在（内置出站 / 自定义出站（含中转出站）/ 订阅出站）。
 	target := nodeStringField(input, "outbound_tag")
-	candidates, err := d.targetTags(c, node)
+	candidates, err := d.outboundTags(c, node)
 	if err != nil {
 		return false
 	}
@@ -908,106 +771,6 @@ func (d *NodeDomain) validateRoutingPayload(c *gin.Context, node *NodeRecord, in
 	}
 	d.fail(c, "目标出站不存在", 500)
 	return false
-}
-
-// validateBalancerPayload 对齐 validateBalancer()。
-func (d *NodeDomain) validateBalancerPayload(c *gin.Context, node *NodeRecord, input map[string]any, self *BalancerRecord) (BalancerInput, bool) {
-	v := newNodeValidator(ctxOf(c), input)
-	v.field("tag", "required", "string", "max:64", "regex:/^[A-Za-z0-9._-]+$/")
-	v.field("selectors", "required", "array", "min:1", "max:50")
-	v.field("selectors.*", "string", "max:64")
-	v.field("strategy", "required", "string", "in:"+strings.Join(balancerStrategies, ","))
-	v.field("fallback_tag", "nullable", "string", "max:64")
-	v.field("remark", "nullable", "string", "max:128")
-	v.field("enabled", "nullable", "boolean")
-	v.field("sort", "nullable", "integer", "min:0", "max:65535")
-	if !v.passes() {
-		d.failNodeValidation(c, v)
-		return BalancerInput{}, false
-	}
-
-	tag := strings.TrimSpace(nodeStringField(input, "tag"))
-	var excludeID *uint64
-	if self != nil {
-		excludeID = ptrUintOf(self.ID)
-	}
-	dup, err := d.store.BalancerTagTaken(ctxOf(c), node.ID, tag, excludeID)
-	if err != nil {
-		d.failServer(c, "检查负载均衡 tag", err)
-		return BalancerInput{}, false
-	}
-	if dup {
-		d.fail(c, "该负载均衡 tag 已存在", 500)
-		return BalancerInput{}, false
-	}
-
-	outboundTags, err := d.outboundTagStrings(c, node)
-	if err != nil {
-		return BalancerInput{}, false
-	}
-	for _, existing := range outboundTags {
-		if existing == tag {
-			d.fail(c, "该 tag 与已有出站 tag 冲突", 500)
-			return BalancerInput{}, false
-		}
-	}
-
-	selectors := []string{}
-	for _, item := range phpArrayCast(input["selectors"]) {
-		s := strings.TrimSpace(nodeScalarString(item))
-		if s != "" {
-			selectors = append(selectors, s)
-		}
-	}
-	if len(selectors) == 0 {
-		d.fail(c, "至少需要一个 selector", 500)
-		return BalancerInput{}, false
-	}
-	for _, selector := range selectors {
-		matched := false
-		for _, t := range outboundTags {
-			if strings.HasPrefix(t, selector) {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			d.fail(c, "selector「"+selector+"」没有匹配到任何出站", 500)
-			return BalancerInput{}, false
-		}
-	}
-
-	fallback := strings.TrimSpace(nodeStringField(input, "fallback_tag"))
-	if fallback != "" && !phpInArray(fallback, outboundTags) {
-		d.fail(c, "回退出站不存在", 500)
-		return BalancerInput{}, false
-	}
-
-	selectorsArr := jsArr{}
-	for _, s := range selectors {
-		selectorsArr = append(selectorsArr, s)
-	}
-	in := BalancerInput{
-		NodeID:    node.ID,
-		Tag:       tag,
-		Selectors: phpEncode(selectorsArr),
-		Strategy:  nodeStringField(input, "strategy"),
-	}
-	if fallback != "" {
-		in.FallbackTag = &fallback
-	}
-	if remark := nodeStringField(input, "remark"); remark != "" {
-		in.Remark = &remark
-	}
-	if val, present := input["enabled"]; present {
-		b := inputBool(val)
-		in.Enabled = &b
-	}
-	if val, present := input["sort"]; present && val != nil {
-		n := inputInt(val)
-		in.Sort = &n
-	}
-	return in, true
 }
 
 // routingRuleInputOf 对齐 fillFromPayload()。
@@ -1079,19 +842,6 @@ func presentRoutingRule(r *RoutingRuleRecord) *jsObj {
 		"remark", nullableStr(r.Remark),
 		"enabled", r.Enabled,
 		"sort", r.Sort,
-	)
-}
-
-func presentBalancer(b *BalancerRecord) *jsObj {
-	return jo(
-		"id", b.ID,
-		"tag", b.Tag,
-		"selectors", arrayValues(parseJSONOrEmpty(b.Selectors)),
-		"strategy", b.Strategy,
-		"fallback_tag", nullableStr(b.FallbackTag),
-		"remark", nullableStr(b.Remark),
-		"enabled", b.Enabled,
-		"sort", b.Sort,
 	)
 }
 
@@ -1202,50 +952,6 @@ func activeSubscriptionTags(sub *OutboundSubRecord) []string {
 	return out
 }
 
-// outboundTagStrings 对齐 outboundTagStrings()。
-func (d *NodeDomain) outboundTagStrings(c *gin.Context, node *NodeRecord) ([]string, error) {
-	tags, err := d.outboundTags(c, node)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]string, 0, len(tags))
-	for _, item := range tags {
-		obj, _ := item.(*jsObj)
-		out = append(out, jsonGetString(obj, "tag"))
-	}
-	return out, nil
-}
-
-// targetTags 对齐 targetTags()：出站 + 已启用 balancer。
-func (d *NodeDomain) targetTags(c *gin.Context, node *NodeRecord) (jsArr, error) {
-	tags, err := d.outboundTags(c, node)
-	if err != nil {
-		return nil, err
-	}
-	balancers, err := d.store.BalancersByNode(ctxOf(c), node.ID, true)
-	if err != nil {
-		d.failServer(c, "查询负载均衡器", err)
-		return nil, err
-	}
-	seen := map[string]bool{}
-	for _, item := range tags {
-		obj, _ := item.(*jsObj)
-		seen[jsonGetString(obj, "tag")] = true
-	}
-	for _, b := range balancers {
-		if seen[b.Tag] {
-			continue
-		}
-		seen[b.Tag] = true
-		label := b.Strategy
-		if b.Remark != nil && *b.Remark != "" {
-			label = *b.Remark
-		}
-		tags = append(tags, jo("tag", b.Tag, "label", "负载均衡："+label))
-	}
-	return tags, nil
-}
-
 // inboundCandidates 对齐 inboundCandidates()：本节点启用入站的 {value,tag,port,protocol,label}。
 //
 // label = 「端口-tag」，入站有备注时再追加「-备注」（前端下拉直接展示该字段，
@@ -1282,7 +988,7 @@ func (d *NodeDomain) inboundCandidates(c *gin.Context, node *NodeRecord) (jsArr,
 
 // renderRoutingRules 复刻 XrayConfigService::renderRouting() 的 rules 段（含内置规则与 UDP 护栏）。
 //
-// 为什么不自己重写一遍匹配逻辑：UDP 护栏、balancerTag 判定、空规则跳过等细节
+// 为什么不自己重写一遍匹配逻辑：UDP 护栏、空规则跳过等细节
 // 在 P5 的 xray 包里已经有逐字节对拍过的实现，重写必然漂移。这里只负责把数据装配成
 // 驱动层要的 Data，再取渲染结果的 routing.rules。
 func (d *NodeDomain) renderRoutingRules(c *gin.Context, node *NodeRecord) (jsArr, error) {

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"controlhub-server/internal/groupdispatch"
 	"controlhub-server/internal/metrics"
 )
 
@@ -213,7 +214,7 @@ func (s *regionSQLStore) RegionInboundCount(ctx context.Context, id uint64) (int
 // 按端口勾选（plan_grants.inbounds）就靠这份数据。
 func (s *regionSQLStore) RegionPorts(ctx context.Context, id uint64) ([]RegionPort, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT xi.id, xi.node_id, n.name, xi.tag, xi.protocol, xi.port, xi.enabled
+		SELECT xi.id, xi.node_id, n.name, xi.tag, xi.remark, xi.protocol, xi.port, xi.enabled
 		FROM xray_inbounds xi
 		INNER JOIN nodes n ON n.id = xi.node_id
 		WHERE xi.region_id = ?
@@ -225,10 +226,14 @@ func (s *regionSQLStore) RegionPorts(ctx context.Context, id uint64) ([]RegionPo
 
 	out := []RegionPort{}
 	for rows.Next() {
-		var p RegionPort
-		if err := rows.Scan(&p.ID, &p.NodeID, &p.NodeName, &p.Tag, &p.Protocol, &p.Port, &p.Enabled); err != nil {
+		var (
+			p      RegionPort
+			remark sql.NullString
+		)
+		if err := rows.Scan(&p.ID, &p.NodeID, &p.NodeName, &p.Tag, &remark, &p.Protocol, &p.Port, &p.Enabled); err != nil {
 			return nil, err
 		}
+		p.Remark = remark.String
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -405,7 +410,32 @@ func (s *regionSQLStore) NodeBinding(ctx context.Context, nodeID uint64) (region
 // 现在只由「组是否严格 + 套餐勾选」决定，节点归到哪个组不再改变它的下发口径。
 // 绑定（user_nodes）仍保留：重新归组做均衡时接着用。
 func (s *regionSQLStore) NodeSetRegion(ctx context.Context, nodeID uint64, regionID *uint64) error {
+	if err := s.snapshotIfEnteringDefault(ctx, s.db, nodeID, regionID); err != nil {
+		return err
+	}
 	return s.execNodeUpdate(ctx, "UPDATE nodes SET region_id = ? WHERE id = ?", nodeValue(regionID), nodeID)
+}
+
+// snapshotIfEnteringDefault：节点归进默认组（strict=0）前，把它当前的可见用户
+// 写入存量名单，保证老用户订阅不变。新建节点没有存量行，默认 0 人可见。
+func (s *regionSQLStore) snapshotIfEnteringDefault(ctx context.Context, q groupdispatch.DBTX, nodeID uint64, regionID *uint64) error {
+	if regionID == nil {
+		return nil
+	}
+	var strict bool
+	if err := q.QueryRowContext(ctx, "SELECT strict FROM regions WHERE id = ?", *regionID).Scan(&strict); err != nil {
+		if err == sql.ErrNoRows {
+			return nil // 地区不存在由上层校验返回 422
+		}
+		return fmt.Errorf("查询地区严格模式失败: %w", err)
+	}
+	if strict {
+		return nil
+	}
+	if _, err := groupdispatch.SnapshotNodeViewers(ctx, q, int64(nodeID), int64(*regionID)); err != nil {
+		return fmt.Errorf("生成节点存量名单失败: %w", err)
+	}
+	return nil
 }
 
 // NodeSetRegionAndUnbind 设置节点归属；移出地区（regionID=nil）时，同一事务里
@@ -423,6 +453,10 @@ func (s *regionSQLStore) NodeSetRegionAndUnbind(ctx context.Context, nodeID uint
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	if err := s.snapshotIfEnteringDefault(ctx, tx, nodeID, regionID); err != nil {
+		return 0, err
+	}
 
 	res, err := tx.ExecContext(ctx, "UPDATE nodes SET region_id = ? WHERE id = ?", nodeValue(regionID), nodeID)
 	if err != nil {

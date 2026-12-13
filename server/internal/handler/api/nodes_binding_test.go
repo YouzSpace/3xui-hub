@@ -113,6 +113,14 @@ var nodesBindingDDL = []string{
 		PRIMARY KEY (user_id, node_id),
 		KEY idx_node (node_id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+	// 均衡组「存量名单」：默认组可见性 = 绑定 ∪ 存量（groupdispatch/legacy.go）。
+	`CREATE TABLE node_group_legacy (
+		node_id bigint unsigned NOT NULL,
+		user_id bigint unsigned NOT NULL,
+		created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		PRIMARY KEY (node_id, user_id),
+		KEY idx_user (user_id)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	// 套餐地区过滤（#地区功能-15）会按 users.plan_id JOIN plans 读 region_ids；
 	// plans.region_ids 为 NULL = 不限地区（老套餐）。
 	`CREATE TABLE users (
@@ -198,9 +206,9 @@ func nodesFilterFixture(t *testing.T, db *sql.DB) {
 		inbound  bool
 		regionID int64
 	}{
-		{"online", 1, true, 0}, // 1 裸机
-		{"online", 1, true, 0}, // 2 裸机
-		{"online", 1, true, 0}, // 3 裸机
+		{"online", 1, true, 0},  // 1 裸机
+		{"online", 1, true, 0},  // 2 裸机
+		{"online", 1, true, 0},  // 3 裸机
 		{"online", 1, false, 0}, // 4 无入站
 		{"online", 0, true, 0},  // 5 禁用
 		{"offline", 1, true, 0}, // 6 离线
@@ -297,6 +305,7 @@ func TestOnlineNodesForProtocolBoundOfflineKeepsOnlyUnassigned(t *testing.T) {
 	if err != nil {
 		t.Fatalf("查询失败: %v", err)
 	}
-	// 6 绑给 103 但离线（排除）；1/2/3 裸机全量可见；103 在默认组 9 没绑过 → 7/8 都会看到。
-	assertNodeIDs(t, nodes, []uint64{1, 2, 3, 7, 8})
+	// 6 绑给 103 但离线（排除）；1/2/3 裸机全量可见；103 在默认组 9 没有绑定、也不在
+	// 存量名单 → 均衡组默认不下发，7/8 不可见。
+	assertNodeIDs(t, nodes, []uint64{1, 2, 3})
 }

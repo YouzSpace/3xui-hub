@@ -64,7 +64,7 @@ func (s *adminUserSQLStore) UserHwids(ctx context.Context, userID uint64) ([]Use
 const userSelectColumns = `u.id, u.email, u.token, u.uuid, u.protocol, u.plan_id,
 	p.type, p.name, p.months,
 	u.traffic_limit, u.traffic_used, u.monthly_traffic_used, u.monthly_traffic_limit,
-	u.next_traffic_reset_at, u.expired_at, u.enabled, u.created_at, u.balance`
+	u.next_traffic_reset_at, u.expired_at, u.enabled, u.created_at, u.balance, u.dispatch_all`
 
 // userBalanceOrderSQL 把「余额排序」口径转成 ORDER BY 片段（白名单，不拼外部输入）。
 //
@@ -204,12 +204,13 @@ func scanUserRow(row interface{ Scan(...any) error }) (*UserRow, error) {
 		nextReset, expiredAt, createdAt sql.NullTime
 		enabled                         int
 		balance                         int64
+		dispatchAll                     int
 	)
 	dest := []any{
 		&u.ID, &email, &token, &uuid, &protocol, &planID,
 		&planType, &planName, &planMonths,
 		&trafficLimit, &trafficUsed, &monthlyUsed, &monthlyLimit,
-		&nextReset, &expiredAt, &enabled, &createdAt, &balance,
+		&nextReset, &expiredAt, &enabled, &createdAt, &balance, &dispatchAll,
 	}
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -231,6 +232,7 @@ func scanUserRow(row interface{ Scan(...any) error }) (*UserRow, error) {
 	u.Enabled = enabled != 0
 	u.CreatedAt = nullTimePtr(createdAt)
 	u.Balance = balance
+	u.DispatchAll = dispatchAll != 0
 	return &u, nil
 }
 
@@ -289,12 +291,12 @@ func (s *adminUserSQLStore) CreateUser(ctx context.Context, in UserCreateInput) 
 	res, err := s.db.ExecContext(ctx, `INSERT INTO users
 		(email, password, token, uuid, protocol, plan_id, traffic_limit, traffic_used,
 		 monthly_traffic_used, monthly_traffic_limit, next_traffic_reset_at, expired_at,
-		 enabled, created_at, updated_at)
-		VALUES (?, NULL, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)`,
+		 enabled, dispatch_all, created_at, updated_at)
+		VALUES (?, NULL, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?)`,
 		nullStrValue(in.Email), in.Token, in.UUID, in.Protocol, nullUintValue(in.PlanID),
 		in.TrafficLimit, in.MonthlyTrafficLimit,
 		nullTimeValue(in.NextTrafficResetAt), nullTimeValue(in.ExpiredAt),
-		boolToInt(in.Enabled), in.Now, in.Now)
+		boolToInt(in.Enabled), boolToInt(in.DispatchAll), in.Now, in.Now)
 	if err != nil {
 		return nil, err
 	}
@@ -350,6 +352,10 @@ func (s *adminUserSQLStore) UpdateUser(ctx context.Context, id uint64, patch Use
 		set = append(set, "enabled = ?")
 		args = append(args, boolToInt(*patch.Enabled))
 	}
+	if patch.DispatchAllSet {
+		set = append(set, "dispatch_all = ?")
+		args = append(args, boolToInt(*patch.DispatchAll))
+	}
 	if patch.PasswordSet {
 		set = append(set, "password = ?")
 		args = append(args, nullStrValue(patch.Password))
@@ -384,7 +390,21 @@ func (s *adminUserSQLStore) UpdateUser(ctx context.Context, id uint64, patch Use
 }
 
 func (s *adminUserSQLStore) DeleteUser(ctx context.Context, id uint64) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, id)
+	// 用户删除后，user_nodes / node_group_legacy 没有外键级联，必须同一事务清掉：
+	// 留着绑定会让节点容量统计虚高，留着存量行会让下一任同 id 用户意外继承旧可见性。
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM node_group_legacy WHERE user_id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM user_nodes WHERE user_id = ?`, id); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
@@ -395,7 +415,7 @@ func (s *adminUserSQLStore) DeleteUser(ctx context.Context, id uint64) error {
 	if n == 0 {
 		return sql.ErrNoRows
 	}
-	return nil
+	return tx.Commit()
 }
 
 // DeleteAccessTokens 对齐 AccessToken::where('user_id', ...)->delete()。

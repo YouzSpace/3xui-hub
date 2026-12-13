@@ -33,6 +33,9 @@ type UserRow struct {
 	ExpiredAt           *time.Time
 	Enabled             bool
 	CreatedAt           *time.Time
+	// DispatchAll 是「全节点下发」**调试开关**（users.dispatch_all）：1=无视组级均衡与
+	// 严格勾选、所有启用节点都下发。仅供后台临时测试/排障，默认 0；不是产品功能。
+	DispatchAll bool
 	// Balance 是用户账户余额（分）。管理端余额页按它排序；
 	// 用户列表接口默认不输出该字段（保持原契约），仅 balance_order 生效时回传。
 	Balance int64
@@ -92,7 +95,9 @@ type UserCreateInput struct {
 	NextTrafficResetAt  *time.Time
 	ExpiredAt           *time.Time
 	Enabled             bool
-	Now                 time.Time
+	// DispatchAll = 全节点下发调试开关（users.dispatch_all），建号时可直接打开（测试用）。
+	DispatchAll bool
+	Now         time.Time
 }
 
 // UserPatch 是 users 表的部分更新（Set 标志区分「未传」与「显式 null」）。
@@ -120,8 +125,11 @@ type UserPatch struct {
 	ExpiredAtSet        bool
 	Enabled             *bool
 	EnabledSet          bool
-	Password            *string
-	PasswordSet         bool
+	// DispatchAll = 全节点下发调试开关（users.dispatch_all）的部分更新。
+	DispatchAll    *bool
+	DispatchAllSet bool
+	Password       *string
+	PasswordSet    bool
 	// Token / UUID 只服务于「重置订阅」：一次性换掉订阅链接与节点凭据。
 	//
 	// 为什么不并进普通编辑：普通编辑改 token/uuid 会把用户手里的订阅链接和

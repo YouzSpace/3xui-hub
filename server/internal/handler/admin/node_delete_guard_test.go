@@ -111,6 +111,14 @@ var region24DDL = []string{
 		PRIMARY KEY (user_id, node_id),
 		KEY idx_node (node_id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+	// 均衡组「存量名单」：删节点/删用户时同事务清理（groupdispatch/legacy.go、node_sqlstore.go）。
+	`CREATE TABLE node_group_legacy (
+		node_id bigint unsigned NOT NULL,
+		user_id bigint unsigned NOT NULL,
+		created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		PRIMARY KEY (node_id, user_id),
+		KEY idx_user (user_id)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	`CREATE TABLE node_inbounds (
 		id bigint unsigned NOT NULL AUTO_INCREMENT,
 		node_id bigint unsigned NOT NULL,

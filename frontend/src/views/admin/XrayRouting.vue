@@ -3,8 +3,8 @@
  * xray 节点配置 · 路由管理。
  *
  * 内置基础规则（阻私有网段 / 阻 BT）由系统打头，这里管理自定义分流规则：
- * 按「域名 / IP / 端口 / 网络 / 协议 / 入站」把流量导向指定出站（或负载均衡器）。
- * 另含：负载均衡器（balancer）管理区、基础设置（domainStrategy / domainMatcher），
+ * 按「域名 / IP / 端口 / 网络 / 协议 / 入站」把流量导向指定出站。
+ * 另含：基础设置（domainStrategy / domainMatcher），
  * 以及路由测试器（输入域名或 IP，按渲染口径逐条模拟匹配）。
  */
 import { ref, watch, computed } from 'vue'
@@ -24,12 +24,9 @@ const toast = useToast()
 const router = useRouter()
 const nodeId = ref(null)
 const rules = ref([])
-const balancers = ref([])
-const outboundTags = ref([])      // 规则目标候选：出站（含中转出站）+ balancer
-const outboundOnlyTags = ref([])  // balancer selector / fallback 候选：纯出站
+const outboundTags = ref([])      // 规则目标候选：出站（含中转出站）
 const inboundTags = ref([])       // 来源入站候选：{value,tag,port,protocol,label}
 const settings = ref({ domainStrategy: 'AsIs', domainMatcher: '' })
-const strategyOptions = ref([])
 const domainStrategyOptions = ref([])
 const domainMatcherOptions = ref([])
 const loading = ref(false)
@@ -46,21 +43,6 @@ const saved = ref(false)
 // 基础设置
 const settingsSaving = ref(false)
 const settingsSaved = ref(false)
-
-// 负载均衡器
-const balancerModalOpen = ref(false)
-const editingBalancer = ref(null)
-const balancerSaving = ref(false)
-const balancerSaved = ref(false)
-const emptyBalancer = () => ({
-  tag: '',
-  selectors: '',
-  strategy: 'roundRobin',
-  fallback_tag: '',
-  remark: '',
-  enabled: true,
-})
-const balancerForm = ref(emptyBalancer())
 
 // 路由测试器
 const testerOpen = ref(false)
@@ -95,12 +77,6 @@ const protocolOptions = [
   { label: 'TLS', value: 'tls' },
   { label: 'BitTorrent', value: 'bittorrent' },
 ]
-const strategyLabels = {
-  random: '随机（Random）',
-  roundRobin: '轮询（Round robin）',
-  leastPing: '最低延迟（Least ping，需观测器）',
-  leastLoad: '最低负载（Least load，需观测器）',
-}
 const domainStrategyLabels = {
   AsIs: 'AsIs（不解析域名）',
   IPIfNonMatch: 'IPIfNonMatch（未命中则解析为 IP）',
@@ -108,20 +84,12 @@ const domainStrategyLabels = {
 }
 const domainMatcherLabels = { '': '默认（内核选择）', mph: 'mph（最小完美哈希）', hybrid: 'hybrid' }
 
-const strategySelectOptions = computed(() =>
-  (strategyOptions.value || []).map((v) => ({ label: strategyLabels[v] || v, value: v })),
-)
 const domainStrategySelectOptions = computed(() =>
   (domainStrategyOptions.value || []).map((v) => ({ label: domainStrategyLabels[v] || v, value: v })),
 )
 const domainMatcherSelectOptions = computed(() =>
   (domainMatcherOptions.value || []).map((v) => ({ label: domainMatcherLabels[v] ?? v, value: v })),
 )
-const balancerTagSet = computed(() => new Set(balancers.value.map((b) => b.tag)))
-const fallbackOptions = computed(() => [
-  { label: '（无）', value: '' },
-  ...outboundOnlyTags.value.map((t) => ({ label: t.tag, value: t.tag })),
-])
 
 // 来源入站候选：显示「端口 · 协议 · tag」，value 仍为 xray tag
 const inboundOptions = computed(() => [
@@ -129,7 +97,7 @@ const inboundOptions = computed(() => [
   ...inboundTags.value.map((t) => ({ label: t.label || t.tag || t.value, value: t.value ?? t.tag })),
 ])
 
-// 目标出站候选：只列本节点已有出站（含中转出站）+ balancer。
+// 目标出站候选：只列本节点已有出站（含中转出站）。
 // 「本站服务器」中转出口由出站页创建，这里不生成 relay 候选，只提供快捷跳转入口。
 const outboundOptions = computed(() =>
   outboundTags.value.map((t) => ({ label: `${t.tag}（${t.label}）`, value: t.tag })),
@@ -151,15 +119,6 @@ const outboundLabel = (tag) => {
   return t && t.relay && t.label ? t.label : tag
 }
 
-// selector 当前命中的出站（前缀匹配，与 xray 口径一致）
-const selectorHits = (sel) =>
-  outboundOnlyTags.value.map((t) => t.tag).filter((t) => t.startsWith(sel))
-const balancerTargets = (b) =>
-  (b.selectors || []).flatMap((s) => selectorHits(s)).filter((v, i, a) => a.indexOf(v) === i)
-
-const strategyLabel = (v) => strategyLabels[v] || v
-const isBalancerTag = (tag) => balancerTagSet.value.has(tag)
-
 // 目标出站是否是「未确认能承载 UDP」的协议（http 内核硬限制；socks 取决于对端，见 issue #37）
 const outboundProtocol = (tag) => outboundTags.value.find((x) => x.tag === tag)?.protocol || ''
 const isTcpOnlyTarget = (tag) => ['socks', 'http'].includes(outboundProtocol(tag))
@@ -173,9 +132,7 @@ const load = async () => {
   latencyAllBusy.value = false
   if (!nodeId.value) {
     rules.value = []
-    balancers.value = []
     outboundTags.value = []
-    outboundOnlyTags.value = []
     inboundTags.value = []
     renderPreview.value = []
     return
@@ -184,13 +141,10 @@ const load = async () => {
   try {
     const res = await adminApi.listXrayRouting(nodeId.value)
     rules.value = res?.rules || []
-    balancers.value = res?.balancers || []
     outboundTags.value = res?.outbound_tags || []
-    outboundOnlyTags.value = res?.outbound_only_tags || res?.outbound_tags || []
     inboundTags.value = res?.inbounds || []
     renderPreview.value = res?.render_preview?.rules || []
     settings.value = res?.settings || { domainStrategy: 'AsIs', domainMatcher: '' }
-    strategyOptions.value = res?.strategies || ['random', 'roundRobin', 'leastPing', 'leastLoad']
     domainStrategyOptions.value = res?.domain_strategies || ['AsIs', 'IPIfNonMatch', 'IPOnDemand']
     domainMatcherOptions.value = res?.domain_matchers || ['', 'mph', 'hybrid']
   } catch (e) {
@@ -297,79 +251,6 @@ const remove = async (r) => {
   }
 }
 
-// ── 负载均衡器 ──
-const openBalancerCreate = () => {
-  editingBalancer.value = null
-  balancerForm.value = emptyBalancer()
-  balancerModalOpen.value = true
-}
-
-const openBalancerEdit = (b) => {
-  editingBalancer.value = b
-  balancerForm.value = {
-    tag: b.tag || '',
-    selectors: (b.selectors || []).join('\n'),
-    strategy: b.strategy || 'roundRobin',
-    fallback_tag: b.fallback_tag || '',
-    remark: b.remark || '',
-    enabled: b.enabled,
-  }
-  balancerModalOpen.value = true
-}
-
-const saveBalancer = async () => {
-  if (!nodeId.value) return
-  const selectors = splitLines(balancerForm.value.selectors)
-  if (!balancerForm.value.tag.trim()) {
-    toast.error('请填写 tag')
-    return
-  }
-  if (!selectors.length) {
-    toast.error('至少需要一个 selector')
-    return
-  }
-  balancerSaving.value = true
-  try {
-    const payload = {
-      tag: balancerForm.value.tag.trim(),
-      selectors,
-      strategy: balancerForm.value.strategy,
-      fallback_tag: balancerForm.value.fallback_tag || null,
-      remark: balancerForm.value.remark || null,
-      enabled: balancerForm.value.enabled,
-    }
-    if (editingBalancer.value) {
-      await adminApi.updateXrayBalancer(nodeId.value, editingBalancer.value.id, payload)
-      toast.success('负载均衡已更新（节点将秒级生效）')
-    } else {
-      await adminApi.createXrayBalancer(nodeId.value, payload)
-      toast.success('负载均衡已创建（节点将秒级生效）')
-    }
-    // 成功反馈：按钮短暂变对勾（Submit Morph 成功段），再关弹窗
-    balancerSaved.value = true
-    setTimeout(() => {
-      balancerSaved.value = false
-      balancerModalOpen.value = false
-    }, 900)
-    await load()
-  } catch (e) {
-    toast.error(e.message || '保存失败')
-  } finally {
-    balancerSaving.value = false
-  }
-}
-
-const removeBalancer = async (b) => {
-  if (!confirm(`删除负载均衡「${b.tag}」？引用它的路由规则将变为无效目标。`)) return
-  try {
-    await adminApi.deleteXrayBalancer(nodeId.value, b.id)
-    toast.success('已删除')
-    await load()
-  } catch (e) {
-    toast.error(e.message || '删除失败')
-  }
-}
-
 const runTest = async () => {
   if (!testerDomain.value && !testerIp.value) {
     toast.error('请输入域名或 IP')
@@ -392,9 +273,9 @@ const runTest = async () => {
 
 // ── 出站延时（规则表「延时」列）────────────────────────────────
 //
-// 只测「真实出站」的目标地址：内置 direct/blocked、负载均衡 tag、UDP 出站
+// 只测「真实出站」的目标地址：内置 direct/blocked、UDP 出站
 // （wireguard/WARP）后端一律不测，回执里 skipped=true，界面显示「—」。
-// 每行按该规则的 outbound_tag 取结果；balancer 规则的成员出站由后端各自测。
+// 每行按该规则的 outbound_tag 取结果。
 
 const latencyEntry = (tag) => latencyByTag.value[tag] || { state: 'idle' }
 
@@ -570,57 +451,6 @@ const conditionSummary = (r) => {
       </p>
     </Card>
 
-    <!-- 负载均衡 -->
-    <Card v-if="nodeId" class="an-block">
-      <div class="an-block-head">
-        <div>
-          <h3 class="an-subtitle">负载均衡</h3>
-          <p class="an-muted-sm an-mb0">
-            按出站 tag 前缀（selector）把流量分摊到多个出站。leastPing / leastLoad 依赖内核观测器，系统已自动补齐。
-          </p>
-        </div>
-        <Button variant="primary" size="sm" @click="openBalancerCreate">
-          <Icon name="plus" :size="16" /> 新建负载均衡
-        </Button>
-      </div>
-      <div class="an-table-wrap">
-        <table class="ch-table">
-          <thead>
-            <tr>
-              <th>tag</th>
-              <th>选择器</th>
-              <th>命中出站</th>
-              <th>策略</th>
-              <th>回退</th>
-              <th>状态</th>
-              <th>操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="b in balancers" :key="b.id">
-              <td><Badge variant="info">{{ b.tag }}</Badge></td>
-              <td class="mono an-clip">{{ (b.selectors || []).join(', ') }}</td>
-              <td class="mono an-clip">{{ balancerTargets(b).join(', ') || '—' }}</td>
-              <td>{{ strategyLabel(b.strategy) }}</td>
-              <td class="mono">{{ b.fallback_tag || '—' }}</td>
-              <td><Badge :variant="b.enabled ? 'success' : 'warning'" dot>{{ b.enabled ? '启用' : '停用' }}</Badge></td>
-              <td>
-                <div class="ch-actions">
-                  <Button size="sm" variant="ghost" @click="openBalancerEdit(b)"><Icon name="edit" :size="16" /></Button>
-                  <Button size="sm" variant="ghost" @click="removeBalancer(b)"><Icon name="trash" :size="16" /></Button>
-                </div>
-              </td>
-            </tr>
-            <tr v-if="!loading && balancers.length === 0">
-              <td colspan="7" class="an-empty">
-                还没有负载均衡器。出站 tag 用统一前缀（如 hk-1 / hk-2）时，可用 selector「hk-」一键分摊。
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </Card>
-
     <Card :padding="false">
       <div class="an-table-wrap">
         <table class="ch-table">
@@ -719,7 +549,7 @@ const conditionSummary = (r) => {
         </div>
         <div class="an-grid">
           <label class="an-field">
-            <span>目标出站 / 负载均衡</span>
+            <span>目标出站</span>
             <Select v-model="form.outbound_tag" :options="outboundOptions" />
           </label>
           <label class="an-field">
@@ -738,49 +568,6 @@ const conditionSummary = (r) => {
       <template #footer>
         <Button variant="ghost" @click="modalOpen = false">取消</Button>
         <Button variant="primary" :loading="saving" :success="saved" @click="save">{{ editing ? '保存' : '创建' }}</Button>
-      </template>
-    </Modal>
-
-    <!-- 新建 / 编辑 负载均衡 -->
-    <Modal v-model="balancerModalOpen" :title="editingBalancer ? '编辑负载均衡' : '新建负载均衡'" width="560px">
-      <div class="ch-form">
-        <div class="an-grid">
-          <label class="an-field">
-            <span>tag（唯一，路由规则用它引用）</span>
-            <Input v-model="balancerForm.tag" placeholder="如 bal-hk" />
-          </label>
-          <label class="an-field">
-            <span>策略</span>
-            <Select v-model="balancerForm.strategy" :options="strategySelectOptions" />
-          </label>
-        </div>
-        <label class="an-field">
-          <span>选择器 selector（每行一条；xray 为前缀匹配，如 hk- 命中 hk-1/hk-2）</span>
-          <textarea v-model="balancerForm.selectors" class="an-textarea" rows="2" placeholder="hk-" />
-        </label>
-        <div v-if="splitLines(balancerForm.selectors).length" class="an-hintbox">
-          <div v-for="sel in splitLines(balancerForm.selectors)" :key="sel" class="an-muted-sm">
-            「{{ sel }}」→ {{ selectorHits(sel).join(', ') || '无匹配出站（保存会被拒绝）' }}
-          </div>
-        </div>
-        <div class="an-grid">
-          <label class="an-field">
-            <span>回退出站（可空；目标不可用时走它）</span>
-            <Select v-model="balancerForm.fallback_tag" :options="fallbackOptions" />
-          </label>
-          <label class="an-field">
-            <span>备注</span>
-            <Input v-model="balancerForm.remark" placeholder="如：香港三线" />
-          </label>
-        </div>
-        <label class="ch-check-row">
-          <input v-model="balancerForm.enabled" type="checkbox" />
-          <span>启用</span>
-        </label>
-      </div>
-      <template #footer>
-        <Button variant="ghost" @click="balancerModalOpen = false">取消</Button>
-        <Button variant="primary" :loading="balancerSaving" :success="balancerSaved" @click="saveBalancer">{{ editingBalancer ? '保存' : '创建' }}</Button>
       </template>
     </Modal>
 
@@ -809,11 +596,9 @@ const conditionSummary = (r) => {
           <template v-if="testerResult.matched">
             <div class="an-result-line">
               命中规则 #{{ testerResult.matched.index }}：
-              <span class="mono">{{ testerResult.matched.is_balancer ? 'balancerTag ' : 'outboundTag ' }}{{ testerResult.matched.outbound }}</span>
-              <Badge v-if="testerResult.matched.is_balancer" variant="info">负载均衡</Badge>
+              <span class="mono">outboundTag {{ testerResult.matched.outbound }}</span>
             </div>
             <div v-for="(n, i) in testerResult.matched.notes" :key="i" class="an-muted-sm">· {{ n }}</div>
-            <div v-if="testerResult.matched.is_balancer" class="an-muted-sm">注：负载均衡的最终出口由内核按策略实时选举，面板无法预知。</div>
           </template>
           <div v-else class="an-muted-sm">
             未命中任何规则，走默认出口

@@ -13,7 +13,7 @@ package subscription
 //
 // 变异测试靶子（去掉即必须变红）：
 //   - NodeVisibilityFilter 的 `n.region_id IS NULL` 分支去掉 → TestRegion03BareNodesVisibleToAll 红；
-//   - 默认组「组内跟随」子查询去掉 → TestRegion03DefaultGroupFollowsPerUser 红。
+//   - 默认组「本组没绑过 → 看整组」兜底去掉 → TestRegion03DefaultGroupOnlyBoundOrLegacy 红。
 
 import (
 	"context"
@@ -80,9 +80,17 @@ var region03SchemaDDL = []string{
 		PRIMARY KEY (user_id, node_id),
 		KEY idx_node (node_id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+	`CREATE TABLE node_group_legacy (
+		node_id bigint unsigned NOT NULL,
+		user_id bigint unsigned NOT NULL,
+		created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		PRIMARY KEY (node_id, user_id),
+		KEY idx_user (user_id)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	`CREATE TABLE users (
 		id bigint unsigned NOT NULL AUTO_INCREMENT,
 		plan_id bigint unsigned DEFAULT NULL,
+		dispatch_all tinyint(1) NOT NULL DEFAULT 0,
 		PRIMARY KEY (id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	// plans 新增 plan_grants（组级严格控制勾选 {regions,nodes,inbounds}）。
@@ -182,6 +190,12 @@ func (f *region03Fixture) bind(t *testing.T, userID, nodeID int64) {
 	mustExec(t, f.db, "INSERT INTO user_nodes (user_id, node_id) VALUES (?, ?)", userID, nodeID)
 }
 
+// addLegacy 把用户写进某节点的存量名单（user_nodes 不写）。
+func (f *region03Fixture) addLegacy(t *testing.T, userID, nodeID int64) {
+	t.Helper()
+	mustExec(t, f.db, "INSERT INTO node_group_legacy (node_id, user_id) VALUES (?, ?)", nodeID, userID)
+}
+
 // addPlan 建套餐；grants 传 "" 表示 plan_grants=NULL（只拿裸机+默认组）。
 func (f *region03Fixture) addPlan(t *testing.T, id int64, grants string) {
 	t.Helper()
@@ -240,20 +254,28 @@ func TestRegion03BareNodesVisibleToAll(t *testing.T) {
 	equalIDs(t, nodeIDs(nodes), []int64{1, 2, 3})
 }
 
-// ─────────── 用例 2：默认组「组内跟随」：没绑过→全组；绑过→只看绑的那台 ───────────
+// ─────────── 用例 2：默认组「只发绑定 / 存量」：没绑没存量→0；绑了→只看绑的那台 ───────────
 
-func TestRegion03DefaultGroupFollowsPerUser(t *testing.T) {
+func TestRegion03DefaultGroupOnlyBoundOrLegacy(t *testing.T) {
 	f := newRegion03Fixture(t, "ch_region03_follow")
 	f.addRegion(t, 10, "默认组", false)
 	f.addGroupNode(t, 1, "node-1", "online", 10)
 	f.addGroupNode(t, 2, "node-2", "online", 10)
 
-	// 用户 99：本组一条绑定都没有 → 看全组两台（= 升级前「无绑定即全量」的组内版本）。
+	// 用户 99：本组一条绑定都没有、也不在存量名单 → 默认不下发，0 台可见。
 	nodes, err := f.repo.SubscribableNodes(context.Background(), "vless", 99)
 	if err != nil {
 		t.Fatalf("查询失败: %v", err)
 	}
-	equalIDs(t, nodeIDs(nodes), []int64{1, 2})
+	equalIDs(t, nodeIDs(nodes), []int64{})
+
+	// 用户 99 写进 node-1 的存量名单（user_nodes 仍为 0）→ 只看到 node-1。
+	f.addLegacy(t, 99, 1)
+	nodes, err = f.repo.SubscribableNodes(context.Background(), "vless", 99)
+	if err != nil {
+		t.Fatalf("查询失败: %v", err)
+	}
+	equalIDs(t, nodeIDs(nodes), []int64{1})
 
 	// 用户 7：在本组绑了 node-1 → 只看 node-1（每人 1 台）。
 	f.bind(t, 7, 1)

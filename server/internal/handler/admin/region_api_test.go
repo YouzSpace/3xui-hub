@@ -81,6 +81,35 @@ var region09DDL = []string{
 		PRIMARY KEY (user_id, node_id),
 		KEY idx_node (node_id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+	// 节点改归属时按「当前可见」生成存量名单（groupdispatch.SnapshotNodeViewers）。
+	`CREATE TABLE node_group_legacy (
+		node_id bigint unsigned NOT NULL,
+		user_id bigint unsigned NOT NULL,
+		created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		PRIMARY KEY (node_id, user_id),
+		KEY idx_user (user_id)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+	// SnapshotNodeViewers 读 users ⨝ plans 判可见（列覆盖 UsableUserWhere）。
+	`CREATE TABLE users (
+		id bigint unsigned NOT NULL AUTO_INCREMENT,
+		email varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+		plan_id bigint unsigned DEFAULT NULL,
+		enabled tinyint(1) NOT NULL DEFAULT 1,
+		deleted_at timestamp NULL DEFAULT NULL,
+		traffic_disabled_at timestamp NULL DEFAULT NULL,
+		expired_at timestamp NULL DEFAULT NULL,
+		traffic_limit bigint NOT NULL DEFAULT 0,
+		traffic_used bigint NOT NULL DEFAULT 0,
+		monthly_traffic_limit bigint NOT NULL DEFAULT 0,
+		monthly_traffic_used bigint NOT NULL DEFAULT 0,
+		PRIMARY KEY (id)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+	`CREATE TABLE plans (
+		id bigint unsigned NOT NULL AUTO_INCREMENT,
+		plan_grants json DEFAULT NULL,
+		include_local tinyint(1) DEFAULT NULL,
+		PRIMARY KEY (id)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	// GET /regions/:id/nodes 会带出入站归属（#入站级分组），要读 xray_inbounds。
 	`CREATE TABLE xray_inbounds (
 		id bigint unsigned NOT NULL AUTO_INCREMENT,
@@ -209,13 +238,13 @@ func region09DecodeRegions(t *testing.T, raw json.RawMessage) []region09Summary 
 
 // region09Node 是地区节点一行的 JSON 形状。
 type region09Node struct {
-	ID         uint64   `json:"id"`
-	Name       string   `json:"name"`
-	Host       string   `json:"host"`
-	DriverType string   `json:"driver_type"`
-	Status     string   `json:"status"`
-	Capacity   *int64   `json:"capacity"`
-	RegionID   *uint64  `json:"region_id"`
+	ID         uint64  `json:"id"`
+	Name       string  `json:"name"`
+	Host       string  `json:"host"`
+	DriverType string  `json:"driver_type"`
+	Status     string  `json:"status"`
+	Capacity   *int64  `json:"capacity"`
+	RegionID   *uint64 `json:"region_id"`
 	// DispatchMode 必须出现在接口返回里：前端「设置归属」弹窗靠它回填初值，
 	// 缺了会永远显示「跟随」，用户只改容量就把 group/full 重置成 inherit。
 	DispatchMode string   `json:"dispatch_mode"`

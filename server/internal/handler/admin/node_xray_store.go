@@ -1,7 +1,7 @@
 package admin
 
 // std03-split: 由 node_sqlstore.go 按职责拆出（纯结构移动，未改 SQL / 签名 / 错误信息）。
-// 职责：Xray 出站 / 路由规则 / 负载均衡 / 中转 / 出站流量。
+// 职责：Xray 出站 / 路由规则 / 中转 / 出站流量。
 
 import (
 	"context"
@@ -366,118 +366,6 @@ func (s *nodeSQLStore) UpdateRoutingRule(ctx context.Context, id uint64, in Rout
 
 func (s *nodeSQLStore) DeleteRoutingRule(ctx context.Context, id uint64) error {
 	_, err := s.db.ExecContext(ctx, "DELETE FROM xray_routing_rules WHERE id = ?", id)
-	return err
-}
-
-// ---- 负载均衡器 ----
-
-const balancerColumns = `id, node_id, tag, selectors, strategy, fallback_tag, remark, enabled, sort`
-
-func scanBalancer(row interface{ Scan(...any) error }) (*BalancerRecord, error) {
-	var b BalancerRecord
-	var selectors, fallback, remark sql.NullString
-	var enabled int
-	if err := row.Scan(&b.ID, &b.NodeID, &b.Tag, &selectors, &b.Strategy, &fallback, &remark, &enabled, &b.Sort); err != nil {
-		return nil, err
-	}
-	b.Selectors = rawBytesOf(selectors)
-	b.FallbackTag = nullStrPtr(fallback)
-	b.Remark = nullStrPtr(remark)
-	b.Enabled = enabled != 0
-	return &b, nil
-}
-
-func (s *nodeSQLStore) BalancersByNode(ctx context.Context, nodeID uint64, enabledOnly bool) ([]BalancerRecord, error) {
-	query := "SELECT " + balancerColumns + " FROM xray_balancers WHERE node_id = ?"
-	if enabledOnly {
-		query += " AND enabled = 1"
-	}
-	query += " ORDER BY sort, id"
-	rows, err := s.db.QueryContext(ctx, query, nodeID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []BalancerRecord{}
-	for rows.Next() {
-		b, err := scanBalancer(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, *b)
-	}
-	return out, rows.Err()
-}
-
-func (s *nodeSQLStore) BalancerByID(ctx context.Context, nodeID, id uint64) (*BalancerRecord, error) {
-	return scanBalancer(s.db.QueryRowContext(ctx, "SELECT "+balancerColumns+
-		" FROM xray_balancers WHERE node_id = ? AND id = ?", nodeID, id))
-}
-
-func (s *nodeSQLStore) BalancerTagTaken(ctx context.Context, nodeID uint64, tag string, excludeID *uint64) (bool, error) {
-	query := "SELECT COUNT(*) FROM xray_balancers WHERE node_id = ? AND tag = ?"
-	args := []any{nodeID, tag}
-	if excludeID != nil {
-		query += " AND id <> ?"
-		args = append(args, *excludeID)
-	}
-	var n int64
-	err := s.db.QueryRowContext(ctx, query, args...).Scan(&n)
-	return n > 0, err
-}
-
-func (s *nodeSQLStore) CreateBalancer(ctx context.Context, in BalancerInput) (*BalancerRecord, error) {
-	now := s.now().UTC().Truncate(time.Second)
-	enabled := 1
-	if in.Enabled != nil {
-		enabled = boolToInt(*in.Enabled)
-	}
-	var sortVal int64
-	if in.Sort != nil {
-		sortVal = *in.Sort
-	}
-	res, err := s.db.ExecContext(ctx,
-		"INSERT INTO xray_balancers (node_id, tag, selectors, strategy, fallback_tag, remark, enabled, sort, "+
-			"created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		in.NodeID, in.Tag, jsonTextValue(in.Selectors), in.Strategy, nullStrValue(in.FallbackTag),
-		nullStrValue(in.Remark), enabled, sortVal, now, now)
-	if err != nil {
-		return nil, err
-	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return nil, err
-	}
-	return s.BalancerByID(ctx, in.NodeID, uint64(id))
-}
-
-func (s *nodeSQLStore) UpdateBalancer(ctx context.Context, id uint64, in BalancerInput) (*BalancerRecord, error) {
-	sets := []string{"tag = ?", "selectors = ?", "strategy = ?", "fallback_tag = ?", "remark = ?"}
-	args := []any{in.Tag, jsonTextValue(in.Selectors), in.Strategy, nullStrValue(in.FallbackTag),
-		nullStrValue(in.Remark)}
-	if in.Enabled != nil {
-		sets = append(sets, "enabled = ?")
-		args = append(args, boolToInt(*in.Enabled))
-	}
-	if in.Sort != nil {
-		sets = append(sets, "sort = ?")
-		args = append(args, *in.Sort)
-	}
-	sets = append(sets, "updated_at = ?")
-	args = append(args, s.now().UTC().Truncate(time.Second), id)
-
-	if _, err := s.db.ExecContext(ctx, "UPDATE xray_balancers SET "+strings.Join(sets, ", ")+" WHERE id = ?", args...); err != nil {
-		return nil, err
-	}
-	var nodeID uint64
-	if err := s.db.QueryRowContext(ctx, "SELECT node_id FROM xray_balancers WHERE id = ?", id).Scan(&nodeID); err != nil {
-		return nil, err
-	}
-	return s.BalancerByID(ctx, nodeID, id)
-}
-
-func (s *nodeSQLStore) DeleteBalancer(ctx context.Context, id uint64) error {
-	_, err := s.db.ExecContext(ctx, "DELETE FROM xray_balancers WHERE id = ?", id)
 	return err
 }
 

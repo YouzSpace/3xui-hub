@@ -3,7 +3,8 @@
  * Admin 地区与调度：地区列表 + 展开看节点 + 容量水位 + 迁移/均衡入口。
  *
  * 口径（与后端一致）：
- *  - 地区 = 一组节点；用户建号时只在「自己绑定的节点」里分配（user_nodes）。
+ *  - 地区 = 一组节点；新用户建号 / 换套餐时才按地区绑 1 台（user_nodes），
+ *    均衡组默认不下发，存量老用户用「老用户批量入组」显式补绑定 / 存量名单。
  *  - 未设地区的节点按「全量下发」处理 —— 升级后一个地区都不建，行为与升级前完全一致。
  *  - 迁移 / 均衡都是后台任务：接口立即回 job_id，进度靠轮询 /migrations/jobs/:job_id。
  *
@@ -44,6 +45,11 @@ const overview = ref(null)
 const expandedId = ref(null)
 const regionNodes = ref([])
 const regionNodesLoading = ref(false)
+// 直接归到本组的端口（#入站级分组）：地区页只列「机器」，端口单独归组时机器可以不在本组。
+// 不显示的话「只有端口、没有机器」的严格组看起来像空的，容易误判成没生效。
+// 数据来自 GET /regions/:id/inbounds（与套餐弹窗同源，不额外造接口）。
+const regionPorts = ref({}) // { [regionId]: RegionPort[] }
+const portsUnavailable = ref(false) // 端点没就绪（老后端 404）时本会话不再逐地区追问
 
 // ===== 小工具 =====
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
@@ -94,6 +100,47 @@ const unassignedNodes = computed(() => nodesAll.value.filter((n) => n.region_id 
 
 /** 入站归属文本（#入站级分组）：有归属地区显示地区名，否则「跟随节点」。 */
 const inboundRegionText = (ib) => ib.region_name || '跟随节点'
+
+/** 本组里的机器 id 集合（判断端口是否「跟着机器」展示，避免端口和机器重复列出）。 */
+const machinesInRegion = (r) => {
+  const set = new Set()
+  if (r?.id == null) return set
+  for (const n of nodesAll.value) {
+    if (Number(n.region_id) === Number(r.id)) set.add(Number(n.id))
+  }
+  return set
+}
+
+/**
+ * 本组需要「单独列出来的端口」：只算**宿主机器不在本组**的那些（端口级单独归组）。
+ *
+ * 口径（与组级下发一致）：
+ *  - 机器在组里 → 端口跟着机器行展示，不再单独列（否则同一个端口出现两遍）；
+ *  - 只有「机器在别组、端口单独归本组」才在这里单独列出来；
+ *  - 均衡组（非严格组）不展示严格组端口，故非严格组一律为空。
+ */
+const portOnlyOf = (r) => {
+  if (!r?.strict) return []
+  const machines = machinesInRegion(r)
+  return (regionPorts.value[r?.id] ?? []).filter((pt) => !machines.has(Number(pt.node_id)))
+}
+/** 地区行「端口」列：本组需要单独列出的端口数（不含已由机器行代表的端口）。 */
+const portCountOf = (r) => portOnlyOf(r).length
+/** 展开区列出的本组端口列表（同上，只列端口级单独归组的）。 */
+const regionPortsOf = (r) => portOnlyOf(r)
+
+/** 机器行下的「入站归属」只展示归属本组的入站：显式归到别的组的端口不在本组机器下列出。 */
+const ownInbounds = (n, r) => {
+  const list = n?.inbounds ?? []
+  if (r?.id == null) return list
+  return list.filter((ib) => ib.region_id == null || Number(ib.region_id) === Number(r.id))
+}
+
+/** 端口所属机器上的已绑人数（端口本身不参与容量/席位，只看它所在机器绑了多少人）。 */
+const nodeBoundOf = (nodeId) => {
+  const n = nodesAll.value.find((x) => Number(x.id) === Number(nodeId))
+  return n?.bound_users ?? 0
+}
 
 // ===== 容量告警（>=85% 黄、>=95% 红）=====
 // 接口 GET /regions/alerts 的 data = { alerts: [...], counts: { warn, critical } }。
@@ -197,6 +244,29 @@ const loadRegionNodes = async (id) => {
   }
 }
 
+/**
+ * 一次性把「所有组」的端口读完，供地区行的「端口」列显示计数。
+ *
+ * 与 RegionNodes 的口径区别：按**入站**的 region_id 查，不要求机器本身在该组，
+ * 所以「机器归 A、某个端口单独归 B」时 B 组也能看到它（与套餐弹窗同源）。
+ * 地区数不多；整批都失败 = 后端没这个端点（老后端 404），本会话不再追问。
+ */
+const loadAllRegionPorts = async (list) => {
+  if (portsUnavailable.value) return
+  const ids = (list || []).map((r) => r?.id).filter((id) => id != null)
+  if (!ids.length) return
+  const results = await Promise.allSettled(ids.map((id) => adminApi.listRegionPorts(id)))
+  const next = { ...regionPorts.value }
+  results.forEach((res, i) => {
+    const id = ids[i]
+    next[id] = res.status === 'fulfilled'
+      ? (Array.isArray(res.value) ? res.value : (res.value?.inbounds ?? []))
+      : []
+  })
+  regionPorts.value = next
+  if (results.every((r) => r.status === 'rejected')) portsUnavailable.value = true
+}
+
 const refreshExpanded = async () => {
   if (expandedId.value) await loadRegionNodes(expandedId.value)
 }
@@ -214,6 +284,7 @@ async function fetchPage() {
   await loadAlerts()
   // 未归属节点表一进页面就渲染，它的建议容量也要问（地区内的节点等展开时再问）
   await loadRecs(nextNodes.filter((n) => n.region_id == null))
+  await loadAllRegionPorts(nextRegions)
   // 展开的地区可能已被删掉，收起；还在就刷新它的节点
   if (expandedId.value && !nextRegions.some((r) => r.id === expandedId.value)) {
     expandedId.value = null
@@ -516,7 +587,7 @@ const runBackfill = async () => {
 // 未归属块和每个地区展开后的节点行都走这一个弹窗：改归属（含移出=裸机全量下发）+ 改容量。
 // 以前只有未归属块有入口，节点一旦进了地区就改不了归属 / 容量、也移不出去。
 //
-// 组级下发模型：节点**不再单独选分发模式**，下发方式由「组」决定（裸机全量 / 默认组组内跟随 /
+// 组级下发模型：节点**不再单独选分发模式**，下发方式由「组」决定（裸机全量 / 默认组只发绑定+存量名单 /
 // 严格组按套餐勾选）。所以这里只有「所属地区 + 容量」两项。
 const assignOpen = ref(false)
 const assignNode = ref(null)
@@ -661,6 +732,7 @@ onBeforeUnmount(stopPoll)
               <th>地区</th>
               <th class="rg-col-strict">严格</th>
               <th>节点数</th>
+              <th>端口</th>
               <th>已绑 / 容量</th>
               <th class="rg-col-usage">使用率</th>
               <th class="rg-col-act">操作</th>
@@ -692,6 +764,10 @@ onBeforeUnmount(stopPoll)
                   </label>
                 </td>
                 <td class="mono">{{ r.node_count ?? 0 }}</td>
+                <td class="mono">
+                  <template v-if="portCountOf(r)">{{ portCountOf(r) }}</template>
+                  <span v-else class="rg-muted">—</span>
+                </td>
                 <td class="mono">{{ r.capacity_used ?? 0 }} / {{ capText(r.capacity_total) }}</td>
                 <td class="rg-col-usage">
                   <template v-if="pct(r.capacity_used, r.capacity_total) != null">
@@ -724,7 +800,7 @@ onBeforeUnmount(stopPoll)
               </tr>
 
               <tr v-if="expandedId === r.id" class="rg-expand">
-                <td colspan="6">
+                <td colspan="7">
                   <div v-if="regionNodesLoading" class="rg-muted rg-loading">加载中…</div>
                   <table v-else class="rg-table rg-table--inner">
                     <thead>
@@ -737,6 +813,7 @@ onBeforeUnmount(stopPoll)
                         <th>建议容量</th>
                         <th class="rg-col-usage">使用率</th>
                         <th class="rg-col-act">采用</th>
+                        <th>备注</th>
                         <th class="rg-col-act">操作</th>
                       </tr>
                     </thead>
@@ -774,6 +851,7 @@ onBeforeUnmount(stopPoll)
                           >采用</Button>
                           <span v-else class="rg-muted">—</span>
                         </td>
+                        <td class="rg-muted">—</td>
                         <td class="rg-col-act">
                           <div class="rg-actions">
                             <Button variant="secondary" size="sm" @click="openAssign(n)">设置归属 / 容量</Button>
@@ -782,11 +860,11 @@ onBeforeUnmount(stopPoll)
                         </td>
                       </tr>
                       <!-- 入站归属（#入站级分组）：只读文本，编辑仍在「xray 入站」页 -->
-                      <tr v-if="(n.inbounds || []).length" class="rg-inbounds-row">
+                      <tr v-if="ownInbounds(n, r).length" class="rg-inbounds-row">
                         <td colspan="10">
                           <div class="rg-inbounds">
                             <span class="rg-inbounds-label">入站归属</span>
-                            <span v-for="ib in n.inbounds" :key="ib.id" class="rg-inbound-tag">
+                            <span v-for="ib in ownInbounds(n, r)" :key="ib.id" class="rg-inbound-tag">
                               {{ ib.tag }}
                               <span class="rg-muted">（{{ inboundRegionText(ib) }}）</span>
                             </span>
@@ -794,8 +872,23 @@ onBeforeUnmount(stopPoll)
                         </td>
                       </tr>
                       </template>
-                      <tr v-if="!regionNodes.length">
+                      <tr v-if="!regionNodes.length && !regionPortsOf(r).length">
                         <td colspan="10" class="rg-empty">该地区暂无节点</td>
+                      </tr>
+                      <!-- 单独归到本组的端口（宿主机器不在本组）：按节点行同样式列出，每端口一行 -->
+                      <tr v-for="pt in regionPortsOf(r)" :key="`p${pt.id}`" class="rg-port-row" data-test="region-port-row">
+                        <td>{{ pt.node_name }} <span class="rg-muted">· 端口</span></td>
+                        <td class="mono">:{{ pt.port }}</td>
+                        <td>{{ pt.protocol }}</td>
+                        <td>
+                          <Badge :variant="pt.enabled ? 'success' : 'warning'" dot>{{ pt.enabled ? '启用' : '已停用' }}</Badge>
+                        </td>
+                        <td class="mono" :title="`该端口所在机器已绑 ${nodeBoundOf(pt.node_id)} 人`">{{ nodeBoundOf(pt.node_id) }} 人</td>
+                        <td class="rg-muted">—</td>
+                        <td class="rg-muted">—</td>
+                        <td class="rg-muted">—</td>
+                        <td>{{ pt.remark || pt.tag || '—' }}</td>
+                        <td class="rg-muted">—</td>
                       </tr>
                     </tbody>
                   </table>
@@ -804,7 +897,7 @@ onBeforeUnmount(stopPoll)
             </template>
 
             <tr v-if="!regions.length">
-              <td colspan="6" class="rg-empty">还没有地区。节点不设地区时按全量下发，行为和升级前一致。</td>
+              <td colspan="7" class="rg-empty">还没有地区。节点不设地区时按全量下发，行为和升级前一致。</td>
             </tr>
           </tbody>
         </table>
@@ -939,9 +1032,9 @@ onBeforeUnmount(stopPoll)
         <p class="rg-muted">
           下发方式由<strong>组</strong>决定，节点不再单独选模式：
           <strong>裸机</strong>（不设地区）所有人可见；
-          <strong>默认组</strong>组内按人头分 1 台；
+          <strong>默认组</strong>默认不下发，新用户购买后自动分配；
           <strong>严格组</strong>要套餐勾了才下发。
-          改归属只影响这台节点以后接哪批新用户，已绑定用户的现有访问不变。
+          改归属只影响这台节点以后接哪批新用户；老用户（含未绑定的）现有订阅不变。
         </p>
       </div>
       <template #footer>

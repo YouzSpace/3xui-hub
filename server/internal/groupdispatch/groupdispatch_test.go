@@ -50,23 +50,51 @@ func TestAnyGrantsIsolatesEverythingElse(t *testing.T) {
 func TestNoGrantsKeepsBareAndDefault(t *testing.T) {
 	g := UnrestrictedScope()
 	cases := []struct {
-		name string
-		n    NodeCtx
-		bt   bool
-		big  bool
-		want bool
+		name   string
+		n      NodeCtx
+		bt     bool
+		legacy bool
+		want   bool
 	}{
 		{"裸机可见", NodeCtx{NodeID: 1}, false, false, true},
 		{"显式 full 可见", NodeCtx{NodeID: 2, ExplicitFull: true}, false, false, true},
-		{"默认组本组没绑过→全组可见", NodeCtx{NodeID: 3, RegionID: int64p(1)}, false, false, true},
-		{"默认组绑了别的→不可见", NodeCtx{NodeID: 4, RegionID: int64p(1)}, false, true, false},
-		{"默认组绑了这台→可见", NodeCtx{NodeID: 5, RegionID: int64p(1)}, true, true, true},
-		{"严格组未勾→不可见", NodeCtx{NodeID: 6, RegionID: int64p(99), RegionStrict: true}, false, false, false},
+		{"默认组无绑定→默认不下发", NodeCtx{NodeID: 3, RegionID: int64p(1)}, false, false, false},
+		{"默认组绑了别的→不可见", NodeCtx{NodeID: 4, RegionID: int64p(1)}, false, false, false},
+		{"默认组绑了这台→可见", NodeCtx{NodeID: 5, RegionID: int64p(1)}, true, false, true},
+		{"默认组存量名单→可见", NodeCtx{NodeID: 6, RegionID: int64p(1)}, false, true, true},
+		{"严格组未勾→不可见", NodeCtx{NodeID: 7, RegionID: int64p(99), RegionStrict: true}, false, false, false},
 	}
 	for _, c := range cases {
-		if got := g.NodeVisible(c.n, c.bt, c.big); got != c.want {
+		if got := g.NodeVisible(c.n, c.bt, c.legacy); got != c.want {
 			t.Fatalf("%s: got %v want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// 产品硬口径（2026-12-13 最终确认）：均衡组默认不下发，只发绑定用户或存量名单。
+//
+// 新节点直接建在均衡组 → 绑定和存量都为空 → 0 人可见；新用户建号/换套餐绑定后可见。
+func TestDefaultGroupOnlyBoundOrLegacyVisible(t *testing.T) {
+	g := UnrestrictedScope()
+	nodeA := NodeCtx{NodeID: 1, RegionID: int64p(6)}
+	nodeB := NodeCtx{NodeID: 2, RegionID: int64p(6)}
+
+	// 未绑定、不在存量名单：默认不下发。
+	for _, n := range []NodeCtx{nodeA, nodeB} {
+		if g.NodeVisible(n, false, false) {
+			t.Fatalf("未绑定且无存量的用户不应看到默认组节点，node=%d", n.NodeID)
+		}
+	}
+	// 绑定到 nodeA：只看 nodeA，同组其它机器不给。
+	if !g.NodeVisible(nodeA, true, false) {
+		t.Fatal("已绑定用户应看到自己绑定的节点")
+	}
+	if g.NodeVisible(nodeB, false, false) {
+		t.Fatal("未绑定用户不应看到同组其它节点")
+	}
+	// 存量名单里的用户：即使 user_nodes=0 也必须继续可见。
+	if !g.NodeVisible(nodeA, false, true) {
+		t.Fatal("存量名单里的老用户应继续看到该节点")
 	}
 }
 
@@ -179,15 +207,21 @@ func TestNodeVisibilityFilter(t *testing.T) {
 		t.Fatalf("参数数量应为 2，实际 %v", args)
 	}
 
-	// 无勾选：裸机 + full + 默认组跟随。
+	// 无勾选：裸机 + full + 默认组只发绑定用户 / 存量名单。
 	clause, args = NodeVisibilityFilter(UnrestrictedScope(), strict, 7)
 	if !strings.Contains(clause, "n.dispatch_mode = 'full'") || !strings.Contains(clause, "n.region_id IS NULL") {
 		t.Fatalf("无勾选时应有 full/裸机兜底: %s", clause)
 	}
-	if !strings.Contains(clause, "user_nodes un0") {
-		t.Fatalf("无勾选时默认组应走组内跟随: %s", clause)
+	if strings.Contains(clause, "user_nodes un0") {
+		t.Fatalf("默认组不应再有「本组没绑过→全组可见」的兜底: %s", clause)
 	}
-	if len(args) != 3 { // 默认组 id + userID ×2
+	if !strings.Contains(clause, "user_nodes un WHERE un.user_id = ? AND un.node_id = n.id") {
+		t.Fatalf("默认组应只发已绑定本机的用户: %s", clause)
+	}
+	if !strings.Contains(clause, "node_group_legacy") {
+		t.Fatalf("默认组应包含存量名单判定: %s", clause)
+	}
+	if len(args) != 3 { // 默认组 id + userID ×2（绑定 / 存量各一份）
 		t.Fatalf("参数数量应为 3，实际 %v", args)
 	}
 }

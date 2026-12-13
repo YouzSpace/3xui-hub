@@ -84,6 +84,7 @@ var region26DDL = []string{
 		next_traffic_reset_at timestamp NULL DEFAULT NULL,
 		expired_at timestamp NULL DEFAULT NULL,
 		enabled tinyint(1) NOT NULL DEFAULT 1,
+		dispatch_all tinyint(1) NOT NULL DEFAULT 0,
 		created_at timestamp NULL DEFAULT NULL,
 		updated_at timestamp NULL DEFAULT NULL,
 		PRIMARY KEY (id)

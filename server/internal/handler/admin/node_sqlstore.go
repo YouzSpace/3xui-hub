@@ -369,12 +369,12 @@ func (s *nodeSQLStore) CreateNode(ctx context.Context, in NodeCreateInput) (*Nod
 
 	res, err := s.db.ExecContext(ctx,
 		"INSERT INTO nodes (name, host, port, scheme, web_base_path, username, password, api_key, "+
-			"enabled, verify_ssl, status, latency, driver_type, driver_config, traffic_multiplier, created_at, updated_at) "+
-			"VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'offline', 0, ?, ?, ?, ?, ?)",
+			"enabled, verify_ssl, status, latency, driver_type, driver_config, traffic_multiplier, region_id, capacity, created_at, updated_at) "+
+			"VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'offline', 0, ?, ?, ?, ?, ?, ?, ?)",
 		in.Name, in.Host, in.Port, in.Scheme, in.WebBasePath, in.Username,
 		nullStrValue(encPassword), nullStrValue(encAPIKey),
 		boolToInt(in.VerifySSL), in.DriverType, driverConfig,
-		nullStrValue(in.TrafficMultiplier), now, now)
+		nullStrValue(in.TrafficMultiplier), nullUintValue(in.RegionID), nullInt64Value(in.Capacity), now, now)
 	if err != nil {
 		return nil, err
 	}
@@ -578,6 +578,9 @@ func (s *nodeSQLStore) DeleteNode(ctx context.Context, in NodeDeleteInput) error
 	unbound, err := res.RowsAffected()
 	if err != nil {
 		return fmt.Errorf("读取解绑条数失败: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM node_group_legacy WHERE node_id = ?", in.ID); err != nil {
+		return fmt.Errorf("清理节点存量名单失败: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM nodes WHERE id = ?", in.ID); err != nil {
 		return err

@@ -147,6 +147,35 @@ func TestAssignRegionAlreadyBoundReturnsExisting(t *testing.T) {
 	}
 }
 
+// 分配成功后必须清掉该用户在同一地区的旧存量名单；其它地区的存量不受影响。
+func TestAssignRegionClearsLegacyInSameRegion(t *testing.T) {
+	s, db := newTestScheduler(t, &fakeLocker{})
+	addRegion(t, db, 41, "默认组", 1)
+	addNode(t, db, 411, 41, 100, true, "online")
+	addNode(t, db, 412, 41, 100, true, "online")
+	addRegion(t, db, 42, "另一个默认组", 2)
+	addNode(t, db, 421, 42, 100, true, "online")
+
+	for _, nodeID := range []int64{411, 412} {
+		mustExec(t, db, "INSERT INTO node_group_legacy (node_id, user_id) VALUES (?, 900)", nodeID)
+	}
+	mustExec(t, db, "INSERT INTO node_group_legacy (node_id, user_id) VALUES (421, 900)")
+
+	nodeID, err := s.AssignRegion(context.Background(), 900, 41)
+	if err != nil {
+		t.Fatalf("分配失败: %v", err)
+	}
+	if nodeID != 411 {
+		t.Fatalf("平局应选 id 最小的 411，实际 %d", nodeID)
+	}
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM node_group_legacy WHERE user_id = 900 AND node_id IN (411, 412)"); n != 0 {
+		t.Fatalf("同组旧存量应清零，实际剩 %d 行", n)
+	}
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM node_group_legacy WHERE user_id = 900 AND node_id = 421"); n != 1 {
+		t.Fatalf("其它地区存量不应被删，实际剩 %d 行", n)
+	}
+}
+
 // Assign：跳过已绑定地区、给未绑定地区分配，单地区失败不中断、错误汇总返回。
 func TestAssignSkipsBoundRegionsAndCollectsFailures(t *testing.T) {
 	s, db := newTestScheduler(t, &fakeLocker{})

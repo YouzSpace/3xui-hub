@@ -103,6 +103,43 @@ func (d *NodeDomain) nodeStore(c *gin.Context) {
 		DriverType:  driverType,
 		Inbounds:    inbounds,
 	}
+	// 新建服务器时地区 / 容量必须和节点本体同一条 INSERT 落库。
+	// 旧流程是「先建裸机（全量可见）→ 再 PUT /nodes/:id/region」，NodeSetRegion
+	// 会把裸机当时所有可见用户快照成存量，导致新节点凭空继承老用户。
+	if v, ok := input["region_id"]; ok && v != nil {
+		n, valid := regionIntInput(v)
+		if !valid || n < 0 {
+			d.fail(c, "地区 id 不合法", 422)
+			return
+		}
+		if n > 0 {
+			if d.regions != nil {
+				exists, err := d.regions.RegionExists(ctxOf(c), uint64(n))
+				if err != nil {
+					d.failServer(c, "查询地区", err)
+					return
+				}
+				if !exists {
+					d.fail(c, "地区不存在", 422)
+					return
+				}
+			}
+			id := uint64(n)
+			create.RegionID = &id
+		}
+	}
+	if v, ok := input["capacity"]; ok && v != nil {
+		n, valid := regionIntInput(v)
+		if !valid {
+			d.fail(c, "容量必须是整数", 422)
+			return
+		}
+		if n < 0 {
+			d.fail(c, "容量不能为负数", 422)
+			return
+		}
+		create.Capacity = &n
+	}
 	if v, ok := input["port"]; ok && v != nil {
 		create.Port = inputInt(v)
 	}

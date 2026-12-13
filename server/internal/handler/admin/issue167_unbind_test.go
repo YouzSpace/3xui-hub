@@ -113,10 +113,34 @@ var ch167DDL = []string{
 		PRIMARY KEY (user_id, node_id),
 		KEY idx_node (node_id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+	// 均衡组「存量名单」（groupdispatch/legacy.go 读写）。
+	`CREATE TABLE node_group_legacy (
+		node_id bigint unsigned NOT NULL,
+		user_id bigint unsigned NOT NULL,
+		created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		PRIMARY KEY (node_id, user_id),
+		KEY idx_user (user_id)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	`CREATE TABLE users (
 		id bigint unsigned NOT NULL AUTO_INCREMENT,
 		email varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+		plan_id bigint unsigned DEFAULT NULL,
+		enabled tinyint(1) NOT NULL DEFAULT 1,
+		deleted_at timestamp NULL DEFAULT NULL,
+		traffic_disabled_at timestamp NULL DEFAULT NULL,
+		expired_at timestamp NULL DEFAULT NULL,
+		traffic_limit bigint NOT NULL DEFAULT 0,
+		traffic_used bigint NOT NULL DEFAULT 0,
+		monthly_traffic_limit bigint NOT NULL DEFAULT 0,
+		monthly_traffic_used bigint NOT NULL DEFAULT 0,
 		updated_at timestamp NULL DEFAULT NULL,
+		PRIMARY KEY (id)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+	// 归入地区时 SnapshotNodeViewers 会 LEFT JOIN plans 判可见。
+	`CREATE TABLE plans (
+		id bigint unsigned NOT NULL AUTO_INCREMENT,
+		plan_grants json DEFAULT NULL,
+		include_local tinyint(1) DEFAULT NULL,
 		PRIMARY KEY (id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	`CREATE TABLE user_node_migrations (
@@ -139,10 +163,21 @@ var ch167DDL = []string{
 		client_targets json DEFAULT NULL,
 		dispatch_mode varchar(16) NOT NULL DEFAULT 'inherit',
 		tag varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+		remark varchar(128) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
 		protocol varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'vless',
 		port int unsigned NOT NULL DEFAULT 443,
+		listen varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '0.0.0.0',
+		client_host varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+		client_port int unsigned DEFAULT NULL,
+		settings json DEFAULT NULL,
+		stream_settings json DEFAULT NULL,
+		sniffing json DEFAULT NULL,
+		reality_private_key text COLLATE utf8mb4_unicode_ci,
+		salamander_password text COLLATE utf8mb4_unicode_ci,
 		enabled tinyint(1) NOT NULL DEFAULT 1,
 		sort int unsigned NOT NULL DEFAULT 0,
+		created_at timestamp NULL DEFAULT NULL,
+		updated_at timestamp NULL DEFAULT NULL,
 		PRIMARY KEY (id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	`CREATE TABLE xray_outbounds (
@@ -335,9 +370,9 @@ func TestIssue167RegionOutUnbinds(t *testing.T) {
 		t.Fatalf("移出地区应成功，实际 code=%d msg=%s", resp.Code, resp.Msg)
 	}
 	var data struct {
-		ID      uint64 `json:"id"`
+		ID      uint64  `json:"id"`
 		Region  *uint64 `json:"region_id"`
-		Unbound int64  `json:"unbound"`
+		Unbound int64   `json:"unbound"`
 	}
 	if err := json.Unmarshal(resp.Data, &data); err != nil {
 		t.Fatalf("解析 data 失败: %v（data=%s）", err, resp.Data)

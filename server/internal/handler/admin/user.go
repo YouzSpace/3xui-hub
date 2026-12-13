@@ -45,6 +45,8 @@ func presentUser(u *UserRow, full bool) *jsObj {
 		"next_traffic_reset_at", nullableISO(u.NextTrafficResetAt),
 		"expired_at", nullableISO(u.ExpiredAt),
 		"enabled", u.Enabled,
+		// 全节点下发调试开关（后台用户编辑）：前端据此渲染勾选框。
+		"dispatch_all", u.DispatchAll,
 		"created_at", nullableISO(u.CreatedAt),
 		// 绑定节点（#地区功能-26）：列表与详情填充，其余写响应为空数组。恒为数组，前端不必判 null。
 		"node_ids", nodeIDsJSON(u.NodeIDs),
@@ -265,6 +267,9 @@ func (d *UserDomain) userStore(c *gin.Context) {
 	if raw, has := data["enabled"]; has && raw != nil {
 		in.Enabled = inputBool(raw)
 	}
+	if raw, has := data["dispatch_all"]; has && raw != nil {
+		in.DispatchAll = inputBool(raw)
+	}
 
 	// 套餐联动：自动填充流量和到期时间（UserAdminService::create 的口径）。
 	// 注意：PHP 侧 plan 分支会**覆盖**前面从 $data 取的 traffic_limit / expired_at，
@@ -302,6 +307,8 @@ func (d *UserDomain) userStore(c *gin.Context) {
 		}
 	}
 
+	// 默认组口径：存量老用户不补绑定、订阅不变；新用户建号 / 换套餐时才由调度器
+	// 绑定 1 台（管理员建号链路的具体分配接缝见 fix/admin-user-group-dispatch / PR #193）。
 	created, err := d.users.CreateUser(ctxOf(c), in)
 	if err != nil {
 		d.failServer(c, "创建用户", err)
@@ -410,6 +417,14 @@ func (d *UserDomain) userUpdate(c *gin.Context) {
 		patch.EnabledSet = true
 		enabledTouched = true
 	}
+	// 全节点下发调试开关：变了要重下发（打开＝推到所有节点；关闭＝回到正常组级判定）。
+	dispatchAllChanged := false
+	if raw, has := data["dispatch_all"]; has && raw != nil {
+		b := inputBool(raw)
+		patch.DispatchAll = &b
+		patch.DispatchAllSet = true
+		dispatchAllChanged = b != u.DispatchAll
+	}
 
 	if err := d.users.UpdateUser(ctxOf(c), u.ID, patch); err != nil {
 		if d.noRowsToNotFound(c, err) {
@@ -455,6 +470,18 @@ func (d *UserDomain) userUpdate(c *gin.Context) {
 			if err := d.delivery.Dispatch(ctxOf(c), u.ID); err != nil {
 				// 入队失败（队列未就绪 / DB 异常）：退回同步下发，宁可慢也不能不生效。
 				d.logger.Printf("admin 切换套餐：后台下发入队失败，回退同步 user=%d: %v", u.ID, err)
+				d.deliverPlanChangeSync(c, full)
+			}
+		} else {
+			d.deliverPlanChangeSync(c, full)
+		}
+	}
+	// 仅「全节点下发」调试开关变化（没换套餐）：重下发一遍——打开时推到所有节点，
+	// 关闭时按正常可见范围收敛。
+	if dispatchAllChanged && !planChanged {
+		if d.delivery != nil {
+			if err := d.delivery.Dispatch(ctxOf(c), u.ID); err != nil {
+				d.logger.Printf("admin 切换全节点下发：后台下发入队失败，回退同步 user=%d: %v", u.ID, err)
 				d.deliverPlanChangeSync(c, full)
 			}
 		} else {

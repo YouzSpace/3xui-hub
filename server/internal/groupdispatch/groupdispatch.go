@@ -7,7 +7,8 @@
 // 三类归属，一套判定：
 //
 //   - 裸机（节点 region_id IS NULL）        → 全量下发，人人可用；
-//   - 默认组（region.strict = 0）           → 自动可用；每个用户每组只分到 1 台（组内负载均衡）；
+//   - 默认组（region.strict = 0）           → 默认不下发；只发 user_nodes 绑定到本机的用户
+//     和 node_group_legacy 存量名单（没绑定但订阅里实际有该节点的老用户）；
 //   - 严格组（region.strict = 1）           → 默认不下发，套餐勾选（整组 / 整台 / 单个入站）才下发，勾多少给多少。
 //
 // 叠加而非互斥：严格组只是「额外补上」，默认组那台照样给。
@@ -17,6 +18,13 @@
 //
 // 兼容：旧的 nodes.dispatch_mode 里显式 full 的节点，仍按「全量下发」处理（见 explicitFull），
 // 让升级前把某台设成 full 的用法不丢；其余旧值（group/inherit）在组级模型下不再有特殊含义。
+//
+// # 产品硬口径（2026-12-13 最终确认）
+//
+//   - 均衡组默认不下发：新节点直接建在均衡组 → 0 人可见；
+//   - 可见 = user_nodes 绑定到本机 ∪ node_group_legacy 存量名单；
+//   - 存量 = 没有绑定、但订阅里实际已经有该节点的老用户；存量名单手工导入/迁移快照；
+//   - 新用户建号 / 换套餐时才绑 1 台；裸机全量、严格组按套餐勾选，两者不变。
 package groupdispatch
 
 import (
@@ -46,6 +54,9 @@ type Scope struct {
 	// **它只管公共线路**（裸机 + 显式 full + 默认组）；严格组永远由勾选决定，不受它影响。
 	// 所以「只卖家宽」= IncludePublic=false + 勾家宽；「面板节点 + 家宽」= 两者都要。
 	IncludePublic bool
+	// AllNodes 是「全节点下发」**调试开关**（users.dispatch_all=1）：无视组级均衡与
+	// 严格勾选，所有启用节点都可见。仅供后台临时测试/排障，默认关；不是产品功能。
+	AllNodes bool
 	// StrictRegions 是套餐勾选的完整严格组（region id）。
 	StrictRegions map[int64]bool
 	// StrictNodes 是套餐勾选的整台服务器（node id）。
@@ -131,12 +142,17 @@ func (n NodeCtx) ServesDefaultUsers() bool {
 // 对账（collector.reconcileUsers）、节点页协议分布（admin.EligibleProtocolCounts）。
 // 节点列表 / 订阅的批量筛选用 NodeVisibilityFilter（同一套语义压成 SQL），不要另写一份。
 //
-// **两态模型**（设计说明 §2.1，没有任何例外、没有开关）：
+// **两态模型**（设计说明 §2.1，业务上没有例外、没有开关）：
 //
 //	隔离套餐（AnyGrants）= 只发勾选内容；裸机 / full / 默认组一律不发
-//	普通套餐（!AnyGrants）= 公共线路（裸机 / full / 默认组组内跟随），受「本地节点」开关控制
+//	普通套餐（!AnyGrants）= 公共线路（裸机 / full / 默认组），受「本地节点」开关控制
 //	严格组但套餐没勾它 → 永远不可见
-func (g *Scope) NodeVisible(n NodeCtx, userBoundToNode, userHasBindingInGroup bool) bool {
+//	默认组（均衡组）→ 默认不下发；只发已绑定到本机的用户、或存量名单里的老用户。
+func (g *Scope) NodeVisible(n NodeCtx, userBoundToNode, userInLegacy bool) bool {
+	// 全节点下发调试开关：无视组级均衡与严格勾选，所有节点都可见（后台调试用，默认关）。
+	if g.AllNodes {
+		return true
+	}
 	if g.AnyGrants {
 		// ① 整组被勾
 		if n.RegionID != nil && n.RegionStrict && g.StrictRegions[*n.RegionID] {
@@ -172,8 +188,12 @@ func (g *Scope) NodeVisible(n NodeCtx, userBoundToNode, userHasBindingInGroup bo
 		return true
 	}
 	if !n.RegionStrict {
-		// 默认组：组内跟随（每人 1 台）。
-		return userBoundToNode || !userHasBindingInGroup
+		// 默认组（均衡组）：默认不下发。
+		//
+		// 可见性 = user_nodes 绑定到本机 ∪ 存量名单（没绑定但订阅里实际有该节点的
+		// 老用户）。新节点直接建在均衡组时两者都为空 → 0 人可见；新用户建号 /
+		// 换套餐时由 scheduler.Assign 绑 1 台，之后才可见。
+		return userBoundToNode || userInLegacy
 	}
 	// 严格组但没勾它 → 不发。
 	return false
@@ -184,6 +204,10 @@ func (g *Scope) NodeVisible(n NodeCtx, userBoundToNode, userHasBindingInGroup bo
 // 与 NodeVisible 的分工：节点级可见性已由 NodeVisibilityFilter 在 SQL 层筛过，这里只补
 // 「同一台机器上、属于别的组 / 未被勾选的入站」这一层。有效归属 = COALESCE(入站, 节点)。
 func InboundVisible(grants *Scope, nodeRegion *int64, nodeID int64, inboundRegion *int64, strictMap map[int64]bool, inboundID int64, explicitFull bool) bool {
+	// 全节点下发调试开关：所有入站都可见（含严格组、未归组）——与 NodeVisible 同口径。
+	if grants.AllNodes {
+		return true
+	}
 	eff := nodeRegion
 	if inboundRegion != nil {
 		eff = inboundRegion
@@ -221,7 +245,7 @@ func InboundVisible(grants *Scope, nodeRegion *int64, nodeID int64, inboundRegio
 //
 // 一次查询搞定（不要分两次，几十台机器 × 两台查询会明显拖慢订阅渲染）。
 // regionID / regionStrict / explicitFull 由调用方已经查到的节点行传入，避免重复读 nodes。
-func LoadNodeCtx(ctx context.Context, db *sql.DB, nodeID int64, regionID *int64, regionStrict, explicitFull bool) (NodeCtx, error) {
+func LoadNodeCtx(ctx context.Context, db DBTX, nodeID int64, regionID *int64, regionStrict, explicitFull bool) (NodeCtx, error) {
 	n := NodeCtx{
 		NodeID:       nodeID,
 		RegionID:     regionID,
@@ -278,18 +302,27 @@ func LoadScope(ctx context.Context, db *sql.DB, userID uint64) (*Scope, error) {
 		FROM users u
 		JOIN plans p ON p.id = u.plan_id
 		WHERE u.id = ?`, userID).Scan(&raw, &includeLocal)
-	if err == sql.ErrNoRows {
-		return UnrestrictedScope(), nil
-	}
-	if err != nil {
+	var scope *Scope
+	switch {
+	case err == sql.ErrNoRows:
+		scope = UnrestrictedScope()
+	case err != nil:
 		return nil, fmt.Errorf("查询套餐组级范围失败: %w", err)
+	default:
+		s, perr := ParseGrants(raw.String)
+		if perr != nil {
+			return nil, perr
+		}
+		// 「本地节点」开关只管公共线路；严格组永远由勾选决定（见 Scope.IncludePublic）。
+		s.IncludePublic = includeLocal.Valid && includeLocal.Bool
+		scope = s
 	}
-	scope, perr := ParseGrants(raw.String)
-	if perr != nil {
-		return nil, perr
+	// 全节点下发调试开关（users.dispatch_all）：单独读一次，列不存在 / 读失败都按 false。
+	// 这样旧库或最小测试 DDL 没这列时，行为与升级前一致（不进组级判定的任何改变）。
+	var dispatchAll sql.NullBool
+	if e := db.QueryRowContext(ctx, `SELECT dispatch_all FROM users WHERE id = ?`, userID).Scan(&dispatchAll); e == nil {
+		scope.AllNodes = dispatchAll.Valid && dispatchAll.Bool
 	}
-	// 「本地节点」开关只管公共线路；严格组永远由勾选决定（见 Scope.IncludePublic）。
-	scope.IncludePublic = includeLocal.Valid && includeLocal.Bool
 	return scope, nil
 }
 
@@ -375,10 +408,16 @@ func RegionStrict(ctx context.Context, db *sql.DB, regionID int64) (bool, error)
 //	  · 2.2：该机器上挂着「被勾的严格组」的入站
 //	                 EXISTS(xi.region_id IN (被勾的严格组ids))
 //
-//	套餐无严格勾选 → 裸机 / full 全量 + 默认组组内跟随（每人 1 台）；严格组不发。
+//	套餐无严格勾选 → 裸机 / full 全量 + 默认组只发绑定用户 / 存量名单；严格组不发。
 //
-// 「组内跟随」：本组还没绑过 → 全组可见；绑过 → 只可见绑定的那台。
+// 默认组（均衡组）默认不下发：只有 user_nodes 绑定到本机、或 node_group_legacy
+// 存量名单里的用户可见。新节点没有绑定、没有存量行 → 0 人可见；新用户建号 /
+// 换套餐时由 scheduler.Assign 绑 1 台后再下发。
 func NodeVisibilityFilter(scope *Scope, strictRegions map[int64]bool, userID int64) (string, []any) {
+	// 全节点下发调试开关：所有节点可见（enabled/status 由调用方自己加条件）。永真谓词。
+	if scope.AllNodes {
+		return "(1 = 1)", nil
+	}
 	var args []any
 	clauses := make([]string, 0, 6)
 
@@ -435,11 +474,14 @@ func NodeVisibilityFilter(scope *Scope, strictRegions map[int64]bool, userID int
 		}
 		if len(defaultRegionIDs) > 0 {
 			ph, a := idPlaceholders(defaultRegionIDs)
-			// 组内跟随：本组还没绑过 → 全组可见；绑过 → 只可见绑定的那台。
+			// 默认组（均衡组）：默认不下发，只发 user_nodes 绑定到本机的用户，
+			// 或 node_group_legacy 存量名单里的老用户。新节点两者都没有 → 0 人可见。
 			// 端口全被严格组占走的机器对默认组用户没有入口 → 从默认组路径摘掉。
 			clauses = append(clauses, "(n.region_id IN "+ph+" AND "+serves+
-				" AND (NOT EXISTS (SELECT 1 FROM user_nodes un0 JOIN nodes n0 ON n0.id = un0.node_id WHERE un0.user_id = ? AND n0.region_id = n.region_id)"+
-				"      OR EXISTS (SELECT 1 FROM user_nodes un WHERE un.user_id = ? AND un.node_id = n.id)))")
+				" AND (EXISTS (SELECT 1 FROM user_nodes un WHERE un.user_id = ? AND un.node_id = n.id)"+
+				"      OR EXISTS (SELECT 1 FROM node_group_legacy l WHERE l.user_id = ? AND l.node_id = n.id"+
+				"                 AND NOT EXISTS (SELECT 1 FROM user_nodes lun JOIN nodes ln ON ln.id = lun.node_id"+
+				"                                 WHERE lun.user_id = l.user_id AND ln.region_id = n.region_id))))")
 			args = append(args, a...)
 			args = append(args, userID, userID)
 		}

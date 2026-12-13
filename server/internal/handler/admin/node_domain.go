@@ -6,7 +6,7 @@ package admin
 //	NodeController.php                节点 CRUD / test / upgrade-agent / probe-inbounds / 倍率
 //	XrayInboundController.php         入站 CRUD / batch-delete / reality-keypair / reality-scan
 //	XrayOutboundController.php        出站 CRUD / import / link / test / relay / WARP 合并
-//	XrayRoutingController.php         路由规则 + balancer + settings + test
+//	XrayRoutingController.php         路由规则 + settings + test
 //	NodeWarpController.php            WARP 注册 / 应用 / 换 IP / license / 删除
 //	OutboundSubscriptionController.php 出站订阅（服务器池）CRUD + refresh
 //	ThirdPartyController.php          第三方机场订阅 + 总开关
@@ -200,9 +200,6 @@ func (d *NodeDomain) Register(r gin.IRouter) {
 	r.POST("/nodes/:node/xray-routing/test", d.routingTest)
 	// 出站连通性延时测试（路由规则表「延时」列）。静态段必须排在 :rule 之前。
 	r.POST("/nodes/:node/xray-routing/outbound-test", d.routingOutboundTest)
-	r.POST("/nodes/:node/xray-routing/balancers", d.balancerStore)
-	r.PUT("/nodes/:node/xray-routing/balancers/:balancer", d.balancerUpdate)
-	r.DELETE("/nodes/:node/xray-routing/balancers/:balancer", d.balancerDestroy)
 	r.PUT("/nodes/:node/xray-routing/settings", d.routingUpdateSettings)
 	r.PUT("/nodes/:node/xray-routing/:rule", d.routingUpdate)
 	r.DELETE("/nodes/:node/xray-routing/:rule", d.routingDestroy)
