@@ -44,6 +44,11 @@ func TestOutboundLinkGenerate(t *testing.T) {
 			`{"version":2,"address":"4.4.4.4","port":7443}`,
 			`{"network":"hysteria","security":"tls","hysteriaSettings":{"version":2,"auth":"authstr"},"tlsSettings":{"serverName":"d.example.com"}}`,
 			"hysteria2://authstr@4.4.4.4:7443?sni=d.example.com#node-7"},
+		// allowInsecure=true 不再生成 insecure=1（导出侧清理）
+		{"hysteria-insecure-cleared", "hysteria", "node-7i",
+			`{"version":2,"address":"4.4.4.4","port":7443}`,
+			`{"network":"hysteria","security":"tls","hysteriaSettings":{"version":2,"auth":"authstr"},"tlsSettings":{"serverName":"d.example.com","allowInsecure":true}}`,
+			"hysteria2://authstr@4.4.4.4:7443?sni=d.example.com#node-7i"},
 	}
 	for _, c := range cases {
 		ob := &XrayOutboundRecord{
@@ -76,6 +81,9 @@ func TestOutboundLinkParse(t *testing.T) {
 			`{"protocol":"shadowsocks","settings":{"servers":[{"address":"1.1.1.1","port":8388,"method":"aes-256-gcm","password":"sspass"}]},"stream_settings":{},"tag":"n4"}`},
 		{"hysteria2", "hysteria2://authstr@4.4.4.4:7443?sni=d.example.com#n7",
 			`{"protocol":"hysteria","settings":{"version":2,"address":"4.4.4.4","port":7443},"stream_settings":{"network":"hysteria","security":"tls","tlsSettings":{"serverName":"d.example.com"},"hysteriaSettings":{"version":2,"auth":"authstr"}},"tag":"n7"}`},
+		// insecure=1 在导入侧被忽略（不落 allowInsecure）
+		{"hysteria2-insecure-ignored", "hysteria2://authstr@4.4.4.4:7443?sni=d.example.com&insecure=1#n7i",
+			`{"protocol":"hysteria","settings":{"version":2,"address":"4.4.4.4","port":7443},"stream_settings":{"network":"hysteria","security":"tls","tlsSettings":{"serverName":"d.example.com"},"hysteriaSettings":{"version":2,"auth":"authstr"}},"tag":"n7i"}`},
 		{"socks", "socks://dTpw@2.2.2.2:1080#n5",
 			`{"protocol":"socks","settings":{"servers":[{"address":"2.2.2.2","port":1080,"users":[{"user":"dTpw","pass":""}]}]},"stream_settings":{},"tag":"n5"}`},
 		{"http", "http://dTpw@3.3.3.3:8080#n6",

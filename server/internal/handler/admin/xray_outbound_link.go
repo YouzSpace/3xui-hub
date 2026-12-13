@@ -202,9 +202,7 @@ func outboundHysteriaURI(settings, stream any, name string) (string, error) {
 	if sni := jsonGetString(stream, "tlsSettings", "serverName"); sni != "" {
 		query = appendLinkParam(query, "sni", sni)
 	}
-	if jsonBoolAt(stream, "tlsSettings", "allowInsecure") {
-		query = appendLinkParam(query, "insecure", "1")
-	}
+	// allowInsecure 已从内核移除：不再生成 insecure=1（导入侧同样忽略，双向锁死口径）。
 	if obfs, obfsPassword := hysteriaObfs(stream); obfs != "" {
 		query = appendLinkParam(query, "obfs", obfs)
 		if obfsPassword != "" {

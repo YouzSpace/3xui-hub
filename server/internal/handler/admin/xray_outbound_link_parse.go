@@ -299,9 +299,10 @@ func parseHysteriaLink(link string) (*jsObj, error) {
 	if sni := strings.TrimSpace(query["sni"]); sni != "" {
 		tls.put("serverName", sni)
 	}
-	if nodeTruthy(query["insecure"]) {
-		tls.put("allowInsecure", true)
-	}
+	// allowInsecure/insecure=1：会让出站跳过证书校验（中间人风险），且新内核已移除该字段，
+	// 落库会在下次渲染被内核拒绝。此处显式忽略（不落键）；需要跳过校验的场景请用出站表单的
+	// verifyPeerCertByName / 固定证书精确控制，而不是整条链路关校验。
+	_ = query["insecure"]
 	stream.put("tlsSettings", tls)
 
 	// 数值一律 int64：jsonInt 不认 Go 的 int，回读会变 0（DB 来回一趟才会被规范成 float64）。
