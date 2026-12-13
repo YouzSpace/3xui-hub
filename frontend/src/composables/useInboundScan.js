@@ -46,8 +46,17 @@ export function useInboundScan({ nodeId, form }) {
         scanResults.value = []
         scanError.value = res.error
       } else {
-        scanResults.value = res?.results || []
-        // 默认勾上最快的一个（serverNames 取所选目标证书的 SAN 全集，单选语义）
+        // ML-KEM 优先排序：同可用时支持 X25519MLKEM768 的目标排前面
+        //（新内核 ≥26.9.8 的客户端 ClientHello 必须带 ML-KEM key share，
+        // 纯 X25519 目标对新内核客户端没有意义），同档内按延迟升序。
+        const curveRank = (r) => (r.curve === 'X25519MLKEM768' ? 0 : 1)
+        scanResults.value = [...(res?.results || [])].sort((a, b) => {
+          if (a.feasible !== b.feasible) return a.feasible ? -1 : 1
+          if (a.feasible && curveRank(a) !== curveRank(b)) return curveRank(a) - curveRank(b)
+          if (a.feasible && a.latency_ms !== b.latency_ms) return a.latency_ms - b.latency_ms
+          return String(a.target).localeCompare(String(b.target))
+        })
+        // 默认勾上排序后的第一个可用（ML-KEM 优先、同档最快）
         scanSelected.value = fastestTarget.value ? [fastestTarget.value] : []
       }
     } catch (e) {

@@ -168,6 +168,11 @@ const fingerprintOptions = [
           <Input v-model="form.spider_x" placeholder="/" />
         </label>
       </div>
+      <p class="an-hint">
+        内核 ≥ 26.9.8 时 REALITY 要求 ClientHello 带 X25519MLKEM768 key share：
+        指纹必须选支持 ML-KEM 的（chrome / firefox / edge / random 等）；
+        旧指纹（ios / 360 / qq）会握手失败，改开关救不了。
+      </p>
       <label class="ch-check-row">
         <input v-model="form.show" type="checkbox" />
         <span>show（调试：REALITY 日志打印握手细节）</span>
