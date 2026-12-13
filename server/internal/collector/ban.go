@@ -231,20 +231,13 @@ func (c *Collector) toggleClient(ctx context.Context, userID int64, enable, book
 		return out, nil // 无节点可操作：不写标记，下一轮继续尝试
 	}
 
-	// 节点级并发（原先全串行，7 台里只要有两台 3x-ui + 一台高延迟，单次开关就要 4–5 秒）。
-	// 离线节点先剔掉：3x-ui 离线时发 HTTP 只能等超时，白耗时间；xray 走指令入队，
-	// 离线也先存着、agent 上线自取，不剔。
-	reachable := make([]nodeRow, 0, len(nodes))
-	for _, n := range nodes {
-		if n.isXray() || n.Status == "online" {
-			reachable = append(reachable, n)
-			continue
-		}
-		c.logf_("跳过离线 3x-ui 节点（node=%d user=%d enable=%v）", n.ID, userID, enable)
-	}
+	// 节点级并发：每台节点一次指令入队，串行时总耗时是各节点往返之和。
+	//
+	// 离线节点**不剔**：xray 走指令入队，节点离线也先存着、agent 上线自取。
+	reachable := nodes
 	out.Total = len(reachable)
 	if out.Total == 0 {
-		return out, nil // 全离线：一本轮什么都不做，扫描器下轮再试
+		return out, nil // 无节点：本轮什么都不做，扫描器下轮再试
 	}
 
 	var (
