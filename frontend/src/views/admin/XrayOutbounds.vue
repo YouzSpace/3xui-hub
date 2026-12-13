@@ -319,18 +319,29 @@ const load = async () => {
     relayTargets.value = []
     return
   }
+  // 记住本次请求属于哪个节点：切节点很快时旧请求可能后返回，把 A 的出站列到 B 下面。
+  // 用户这时点删除会拿 B 的 nodeId 去删 A 的 id —— 跨服务器误删。
+  const nid = nodeId.value
   loading.value = true
   try {
-    const res = await adminApi.listXrayOutbounds(nodeId.value)
+    const res = await adminApi.listXrayOutbounds(nid)
+    if (nodeId.value !== nid) return // 期间又切走了，丢弃这次结果
     outbounds.value = res?.outbounds || []
     relayTargets.value = res?.relay_targets || []
   } catch (e) {
+    if (nodeId.value !== nid) return
     toast.error(e.message || '加载失败')
+    outbounds.value = []
+    relayTargets.value = []
   } finally {
-    loading.value = false
+    if (nodeId.value === nid) loading.value = false
   }
 }
 watch(nodeId, () => {
+  // 立刻清空：load() 是异步的，请求返回前旧节点的行还在表里，
+  // 此时点删除/测试会拿新 nodeId 去操作旧 id。
+  outbounds.value = []
+  relayTargets.value = []
   load()
   if (tab.value === 'subscriptions') loadSubs()
 })

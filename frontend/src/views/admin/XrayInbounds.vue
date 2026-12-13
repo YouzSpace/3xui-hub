@@ -42,9 +42,13 @@ const load = async () => {
     selectedIds.value = []
     return
   }
+  // 记住本次请求属于哪个节点：切节点很快时旧请求可能后返回，把 A 的入站列到 B 下面。
+  // 用户这时点删除会拿 B 的 nodeId 去删 A 的 id —— 跨服务器误删。
+  const nid = nodeId.value
   loading.value = true
   try {
-    const res = await adminApi.listXrayInbounds(nodeId.value)
+    const res = await adminApi.listXrayInbounds(nid)
+    if (nodeId.value !== nid) return // 期间又切走了，丢弃这次结果
     inbounds.value = res?.inbounds || []
     hopSupported.value = res?.hop_supported !== false
     if (res?.hop_min_agent_version) hopMinAgentVersion.value = res.hop_min_agent_version
@@ -52,12 +56,13 @@ const load = async () => {
     const alive = new Set(inbounds.value.map((ib) => ib.id))
     selectedIds.value = selectedIds.value.filter((id) => alive.has(id))
   } catch (e) {
+    if (nodeId.value !== nid) return
     toast.error(e.message || '加载失败')
     inbounds.value = []
     selectedIds.value = []
     hopSupported.value = false
   } finally {
-    loading.value = false
+    if (nodeId.value === nid) loading.value = false
   }
 }
 
@@ -69,7 +74,14 @@ const hop = useInboundHop({ nodeId, hopSupported, reload: load })
 provide(INBOUND_CTX, { ...formApi, ...scan, ...hop, nodeId, hopSupported, hopMinAgentVersion })
 
 // 切节点要清空勾选：跨节点的 id 没有意义；节点 host 也要重取（HY2 证书按它做域名匹配）
-watch(nodeId, () => { selectedIds.value = []; load(); formApi.loadNodeHost() })
+// inbounds 也必须立刻清空 —— load() 是异步的，在请求返回前旧节点的行还留在表里，
+// 此时点删除会拿新 nodeId 去删旧 id，属于跨服务器误删。
+watch(nodeId, () => {
+  selectedIds.value = []
+  inbounds.value = []
+  load()
+  formApi.loadNodeHost()
+})
 
 /* ── 多选 / 批量删除（对齐 3x-ui 入站列表的 checkbox + bulk delete） ── */
 

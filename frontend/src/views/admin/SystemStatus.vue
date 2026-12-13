@@ -3,7 +3,7 @@
  * Admin 系统监控：队列 worker 心跳 + 定时任务状态 + 异步任务（含失败重试）。
  * 操作日志已拆到独立页「操作审计」（分页 + 筛选、不轮询）。
  */
-import { ref, onMounted, onActivated } from 'vue'
+import { ref, onMounted, onActivated, onUnmounted, onDeactivated } from 'vue'
 import Card from '@/components/ui/Card.vue'
 import Button from '@/components/ui/Button.vue'
 import Badge from '@/components/ui/Badge.vue'
@@ -196,11 +196,29 @@ const load = async () => {
   await loadAsyncTasks()
 }
 
+// 轮询定时器的生命周期：进页面启动、离开/进缓存停掉。
+// 不清理的后果是每进出一次就多一个 30s 轮询，跑一下午后台堆十几个，页面越用越卡。
+const stopTimer = () => {
+  if (timer) {
+    clearInterval(timer)
+    timer = null
+  }
+}
+const startTimer = () => {
+  stopTimer() // 幂等：mounted 与 activated 都会调用，避免建出两个
+  timer = setInterval(load, 30000)
+}
+
 onMounted(() => {
   load()
-  timer = setInterval(load, 30000)
+  startTimer()
 })
-onActivated(load)
+onActivated(() => {
+  load()
+  startTimer()
+})
+onDeactivated(stopTimer)
+onUnmounted(stopTimer)
 </script>
 
 <template>

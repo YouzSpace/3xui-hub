@@ -53,6 +53,11 @@ const moveFbItem = (i, dir) => {
   ;[list[i], list[j]] = [list[j], list[i]]
 }
 
+// loaded 是保存闸门：只有成功读到线上配置才允许提交。
+// 后端 saveKeyValuesFrom 对 announcement / feedback_links 没有空值保护，
+// 读失败的初始空串一旦被保存提交，线上公告和反馈链接会被整份清空。
+let loaded = false
+
 const load = async () => {
   try {
     const data = await adminApi.getSiteSettings()
@@ -61,13 +66,21 @@ const load = async () => {
       form.value.feedback_link = data.feedback_link || ''
       fbItems.value = parseFeedbackLinks(data.feedback_links)
     }
-  } catch (e) {}
+    loaded = true
+  } catch (e) {
+    loaded = false
+    toast.error('读取站点信息失败，保存已停用以免清空线上公告，请刷新页面重试')
+  }
 }
 
 onMounted(load)
 onActivated(load)
 
 const onSave = async () => {
+  if (!loaded) {
+    toast.error('配置未成功加载，不能保存（会清空线上公告），请刷新页面重试')
+    return
+  }
   loading.value = true
   try {
     // 一个保存管全部：公告 + 老反馈链接 + 反馈与联系列表，一次提交

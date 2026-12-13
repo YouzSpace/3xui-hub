@@ -2,7 +2,7 @@
 /**
  * Shop — 套餐列表 + 订单管理
  */
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import Icon from '@/components/ui/Icon.vue'
 import Modal from '@/components/ui/Modal.vue'
@@ -160,23 +160,37 @@ const createOrder = async () => {
   }
 }
 
+// 轮询定时器放在模块级：startPolling 原先用局部 const timer，组件卸载后
+// 最多还会跑 60 次 × 5s 的请求（且连续下两单会叠加两条并行轮询）。
+let pollTimer = null
+
+const stopPolling = () => {
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+  pollingOrder.value = null
+}
+
 const startPolling = (orderNo) => {
+  stopPolling() // 同时只保留一条轮询，避免多单叠加
   let count = 0
-  const timer = setInterval(async () => {
+  pollTimer = setInterval(async () => {
     count++
     try {
       const status = await userApi.orderStatus(orderNo)
       if (status.status === 'paid') {
-        clearInterval(timer)
-        pollingOrder.value = null
+        stopPolling()
         toast.success('支付成功！')
         await auth.fetchMe()
         return
       }
     } catch (e) {}
-    if (count >= 60) { clearInterval(timer); pollingOrder.value = null }
+    if (count >= 60) stopPolling()
   }, 5000)
 }
+
+onUnmounted(stopPolling)
 
 onMounted(async () => {
   await Promise.all([loadPlans(), loadPaymentMethods()])

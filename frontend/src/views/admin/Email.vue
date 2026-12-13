@@ -801,6 +801,14 @@ const load = async () => {
 let savedFormSnap = ''
 let savedNotifySnap = ''
 let savedScheduleSnap = ''
+// 自动保存的就绪闸门：只在「读取明确失败」时拦截。
+// form 不需要（后端 save() 对 smtp_host/username/password 有空值保护），
+// 但 notify_*/schedule 不在保护范围：读失败的初始值全是 false/默认值，
+// 一旦被自动保存提交，会把 5 个通知场景整排关掉、定时发信配置写回默认。
+// 注意不能连「加载中」也拦：加载挂起时用户改开关属于正常操作，得照常保存
+// （迟到响应由 dirty 标记 + saveSeq 丢弃，见 loadNotify/loadSchedule）。
+let notifyLoadFailed = false
+let scheduleLoadFailed = false
 let formTimer = null
 let notifyTimer = null
 let scheduleTimer = null
@@ -1156,7 +1164,12 @@ const loadNotify = async () => {
     }
     sceneCfg.value = cfg
     savedNotifySnap = JSON.stringify(buildNotifyPayload())   // 自动保存基线
-  } catch (e) {} finally {
+    notifyLoadFailed = false
+  } catch (e) {
+    // 读不到线上配置就不能允许自动保存：初始值会把通知开关整排写 false。
+    notifyLoadFailed = true
+    toast.error('读取通知配置失败，自动保存已停用，请刷新页面重试')
+  } finally {
     notifyLoading = false
   }
 }
@@ -1383,7 +1396,12 @@ const loadSchedule = async () => {
       body: c.body || '',
     }
     savedScheduleSnap = JSON.stringify(buildSchedulePayload())   // 自动保存基线
-  } catch (e) {} finally {
+    scheduleLoadFailed = false
+  } catch (e) {
+    // 同 loadNotify：读失败时初始值会把定时发信配置覆盖成默认值。
+    scheduleLoadFailed = true
+    toast.error('读取定时发信配置失败，自动保存已停用，请刷新页面重试')
+  } finally {
     scheduleLoading = false
   }
 }
@@ -1514,12 +1532,14 @@ watch(form, () => {
   formTimer = setTimeout(saveForm, 800)
 }, { deep: true })
 watch([notify, sceneCfg], () => {
+  if (notifyLoadFailed) return // 读取失败过：初始值提交会覆盖真实开关
   if (JSON.stringify(buildNotifyPayload()) === savedNotifySnap) return
   notifyDirty = true
   clearTimeout(notifyTimer)
   notifyTimer = setTimeout(saveNotifyCfg, 800)
 }, { deep: true })
 watch(schedule, () => {
+  if (scheduleLoadFailed) return // 同上
   if (JSON.stringify(buildSchedulePayload()) === savedScheduleSnap) return
   scheduleDirty = true
   clearTimeout(scheduleTimer)
