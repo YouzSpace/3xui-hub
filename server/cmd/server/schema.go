@@ -321,6 +321,10 @@ func ensureSchema(db *sql.DB) error {
 		// 入站级而非节点级：同一台机器要能对不同客户端给出不同入口。
 		{"xray_inbounds", "client_targets", "json DEFAULT NULL COMMENT '下发客户端（JSON 数组），NULL=公共组全量下发'"},
 		{"users", "balance", "bigint NOT NULL DEFAULT 0 COMMENT '账户余额(分)'"},
+		// 全节点下发**调试开关**（后台用户编辑可临时打开，仅测试/排障用）：
+		// 1=该用户无视组级均衡与严格勾选、所有启用节点都下发；0（默认）=正常组级判定。
+		// 老数据补 0，行为与升级前一致。
+		{"users", "dispatch_all", "tinyint(1) NOT NULL DEFAULT 0 COMMENT '1=全节点下发（跳过组级均衡，调试用），0=每组一台'"},
 		// 极老库（v2.7 之前的 Laravel 时代建表）users 缺这几列，而新代码的
 		// 批量入组 / 流量重置 / 邀请返佣都会直接引用 → SQL 1054。
 		// 全部按「可空 / 有默认值」补，老数据不受影响（客户报的就是缺 deleted_at）。

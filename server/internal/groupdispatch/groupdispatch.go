@@ -54,6 +54,9 @@ type Scope struct {
 	// **它只管公共线路**（裸机 + 显式 full + 默认组）；严格组永远由勾选决定，不受它影响。
 	// 所以「只卖家宽」= IncludePublic=false + 勾家宽；「面板节点 + 家宽」= 两者都要。
 	IncludePublic bool
+	// AllNodes 是「全节点下发」**调试开关**（users.dispatch_all=1）：无视组级均衡与
+	// 严格勾选，所有启用节点都可见。仅供后台临时测试/排障，默认关；不是产品功能。
+	AllNodes bool
 	// StrictRegions 是套餐勾选的完整严格组（region id）。
 	StrictRegions map[int64]bool
 	// StrictNodes 是套餐勾选的整台服务器（node id）。
@@ -139,13 +142,17 @@ func (n NodeCtx) ServesDefaultUsers() bool {
 // 对账（collector.reconcileUsers）、节点页协议分布（admin.EligibleProtocolCounts）。
 // 节点列表 / 订阅的批量筛选用 NodeVisibilityFilter（同一套语义压成 SQL），不要另写一份。
 //
-// **两态模型**（设计说明 §2.1，没有任何例外、没有开关）：
+// **两态模型**（设计说明 §2.1，业务上没有例外、没有开关）：
 //
 //	隔离套餐（AnyGrants）= 只发勾选内容；裸机 / full / 默认组一律不发
 //	普通套餐（!AnyGrants）= 公共线路（裸机 / full / 默认组），受「本地节点」开关控制
 //	严格组但套餐没勾它 → 永远不可见
 //	默认组（均衡组）→ 默认不下发；只发已绑定到本机的用户、或存量名单里的老用户。
 func (g *Scope) NodeVisible(n NodeCtx, userBoundToNode, userInLegacy bool) bool {
+	// 全节点下发调试开关：无视组级均衡与严格勾选，所有节点都可见（后台调试用，默认关）。
+	if g.AllNodes {
+		return true
+	}
 	if g.AnyGrants {
 		// ① 整组被勾
 		if n.RegionID != nil && n.RegionStrict && g.StrictRegions[*n.RegionID] {
@@ -197,6 +204,10 @@ func (g *Scope) NodeVisible(n NodeCtx, userBoundToNode, userInLegacy bool) bool 
 // 与 NodeVisible 的分工：节点级可见性已由 NodeVisibilityFilter 在 SQL 层筛过，这里只补
 // 「同一台机器上、属于别的组 / 未被勾选的入站」这一层。有效归属 = COALESCE(入站, 节点)。
 func InboundVisible(grants *Scope, nodeRegion *int64, nodeID int64, inboundRegion *int64, strictMap map[int64]bool, inboundID int64, explicitFull bool) bool {
+	// 全节点下发调试开关：所有入站都可见（含严格组、未归组）——与 NodeVisible 同口径。
+	if grants.AllNodes {
+		return true
+	}
 	eff := nodeRegion
 	if inboundRegion != nil {
 		eff = inboundRegion
@@ -291,18 +302,27 @@ func LoadScope(ctx context.Context, db *sql.DB, userID uint64) (*Scope, error) {
 		FROM users u
 		JOIN plans p ON p.id = u.plan_id
 		WHERE u.id = ?`, userID).Scan(&raw, &includeLocal)
-	if err == sql.ErrNoRows {
-		return UnrestrictedScope(), nil
-	}
-	if err != nil {
+	var scope *Scope
+	switch {
+	case err == sql.ErrNoRows:
+		scope = UnrestrictedScope()
+	case err != nil:
 		return nil, fmt.Errorf("查询套餐组级范围失败: %w", err)
+	default:
+		s, perr := ParseGrants(raw.String)
+		if perr != nil {
+			return nil, perr
+		}
+		// 「本地节点」开关只管公共线路；严格组永远由勾选决定（见 Scope.IncludePublic）。
+		s.IncludePublic = includeLocal.Valid && includeLocal.Bool
+		scope = s
 	}
-	scope, perr := ParseGrants(raw.String)
-	if perr != nil {
-		return nil, perr
+	// 全节点下发调试开关（users.dispatch_all）：单独读一次，列不存在 / 读失败都按 false。
+	// 这样旧库或最小测试 DDL 没这列时，行为与升级前一致（不进组级判定的任何改变）。
+	var dispatchAll sql.NullBool
+	if e := db.QueryRowContext(ctx, `SELECT dispatch_all FROM users WHERE id = ?`, userID).Scan(&dispatchAll); e == nil {
+		scope.AllNodes = dispatchAll.Valid && dispatchAll.Bool
 	}
-	// 「本地节点」开关只管公共线路；严格组永远由勾选决定（见 Scope.IncludePublic）。
-	scope.IncludePublic = includeLocal.Valid && includeLocal.Bool
 	return scope, nil
 }
 
@@ -394,6 +414,10 @@ func RegionStrict(ctx context.Context, db *sql.DB, regionID int64) (bool, error)
 // 存量名单里的用户可见。新节点没有绑定、没有存量行 → 0 人可见；新用户建号 /
 // 换套餐时由 scheduler.Assign 绑 1 台后再下发。
 func NodeVisibilityFilter(scope *Scope, strictRegions map[int64]bool, userID int64) (string, []any) {
+	// 全节点下发调试开关：所有节点可见（enabled/status 由调用方自己加条件）。永真谓词。
+	if scope.AllNodes {
+		return "(1 = 1)", nil
+	}
 	var args []any
 	clauses := make([]string, 0, 6)
 
