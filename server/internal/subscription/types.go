@@ -119,11 +119,11 @@ type XrayInbound struct {
 	Listen   string // 绑定地址（DB 默认 0.0.0.0）；订阅按地址族选 host / host_v6
 	// ClientHost 是「客户端连接地址」覆盖（CDN 域名 / 另一个地址）；
 	// 非空时订阅链接的地址用它，端口仍用本入站端口。
-	ClientHost     string
+	ClientHost string
 	// ClientPort 是「客户端连接端口」覆盖（入口网关映射端口 / CDN 前置端口）。
 	// 0 = 用本入站 Port（老数据与升级前行为完全一致）；非 0 = 链接下发该端口，
 	// 节点侧仍监听真实 Port。
-	ClientPort     int64
+	ClientPort int64
 	// ClientTargets 是下发客户端（issue #152）：["xray","clash","singbox"] 的子集。
 	// **空 = 公共组 = 三个客户端都发**（老数据、未分组入站的行为完全不变）。
 	ClientTargets  []string
@@ -169,9 +169,6 @@ type Repository interface {
 	// GroupDispatchContext 返回该用户的组级勾选范围 + 地区严格表（订阅逐入站过滤用）。
 	GroupDispatchContext(ctx context.Context, userID uint64) (*groupdispatch.Scope, map[int64]bool, error)
 
-	// NodeInboundIDs 返回该节点上协议匹配的 3x-ui 入站 id（按 id 升序）。
-	NodeInboundIDs(ctx context.Context, nodeID int64, protocol string) ([]int64, error)
-
 	// XrayInbounds 返回该节点启用的入站（按 sort、id 升序），对齐 XrayInbound::enabledFor()。
 	XrayInbounds(ctx context.Context, nodeID int64) ([]XrayInbound, error)
 
@@ -181,14 +178,6 @@ type Repository interface {
 	// HasEnabledOnlineXrayNodeWithoutHost 对应 generate() 里的诊断查询：
 	// 是否存在「已启用 + 在线 + driver_type=xray + host 为空」的节点。
 	HasEnabledOnlineXrayNodeWithoutHost(ctx context.Context) (bool, error)
-
-	// PanelLinks 取 3x-ui 节点上该 email 的全部分享链接（GET /panel/api/clients/links/{email}）。
-	// 返回原始链接（未过滤、未去重），由服务层按 filterNodeLinks() 的口径处理。
-	PanelLinks(ctx context.Context, node Node, email string) ([]string, error)
-
-	// PanelInbounds 取 3x-ui 节点的一次性全量入站列表（listInbounds），
-	// 服务层用它做端口过滤（对齐 PHP 的「一次 listInbounds 拿端口」）。
-	PanelInbounds(ctx context.Context, node Node) ([]PanelInbound, error)
 }
 
 // 兼容性：ensure we don't accidentally depend on encoding/json elsewhere.

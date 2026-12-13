@@ -52,7 +52,6 @@ export const adminApi = {
   testNode: (id) => client.post(`/admin-api/nodes/${id}/test`, {}, { timeout: 30000 }),
   // agent 自升级：只入队指令，节点取走后自己下载/校验/替换/重启（秒级返回，不等节点）
   upgradeNodeAgent: (id) => client.post(`/admin-api/nodes/${id}/upgrade-agent`),
-  probeInbounds: (data) => client.post('/admin-api/nodes/probe-inbounds', data, { timeout: 30000 }),
   // 流量倍率：改原始倍率（只影响继承中的节点）/ 开关用户端是否展示倍率。
   // 单节点改倍率走上面的 updateNode，不另开端点。
   setOriginalNodeMultiplier: (multiplier) => client.put('/admin-api/nodes/multiplier/original', { multiplier }),
@@ -152,7 +151,6 @@ export const adminApi = {
   listOrders: (params, config) => client.get('/admin-api/orders', { params, ...config }),
 
   // 流量同步
-  syncTraffic: () => client.post('/admin-api/sync-traffic'),
 
   // 异步任务
   listAsyncTasks: () => client.get('/admin-api/async-tasks'),

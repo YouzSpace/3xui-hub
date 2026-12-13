@@ -46,7 +46,6 @@ var operationLogActionMap = []struct{ prefix, desc string }{
 	{"admin-api/nodes", "管理节点"},
 	{"admin-api/plans", "管理套餐"},
 	{"admin-api/orders", "查看订单"},
-	{"admin-api/sync-traffic", "同步流量"},
 	{"admin-api/backup/export", "导出备份"},
 	{"admin-api/backup/import", "导入备份"},
 	{"admin-api/backup/preview", "预览备份"},
@@ -67,7 +66,6 @@ var operationLogActionMap = []struct{ prefix, desc string }{
 	{"api/password-reset/reset", "重置密码"},
 	{"api/email-verify/send", "邮箱验证"},
 	{"api/email-verify/check", "邮箱验证"},
-	{"api/sync-traffic", "用户同步流量"},
 	{"api/payment/create", "用户创建订单"},
 	{"api/payment/notify", "支付回调"},
 }

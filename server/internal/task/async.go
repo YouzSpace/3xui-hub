@@ -33,7 +33,6 @@ const (
 
 // 任务类型（AsyncTaskService::dispatch 的分支键）。
 const (
-	TypeTrafficSync  = "traffic_sync"
 	TypeNodeInit     = "node_init"
 	TypeNodeAction   = "node_action"
 	TypeDomainAction = "domain_action"
@@ -161,8 +160,6 @@ func (s *Service) now() time.Time {
 // SummaryFor 对齐 AsyncTaskService::summaryFor()。
 func SummaryFor(taskType string) string {
 	switch taskType {
-	case TypeTrafficSync:
-		return "节点同步失败"
 	case TypeNodeInit:
 		return "节点接入初始化失败"
 	case TypeNodeAction:
@@ -304,79 +301,6 @@ func normalizeItemKeys(keys []string, total int) []string {
 		out = append(out, k)
 	}
 	return out
-}
-
-// FindOrCreateTrafficSync 对齐 findOrCreateTrafficSync()：
-// 同 subject 的在途 traffic_sync 任务去重（cache 锁防并发重复建）。
-func (s *Service) FindOrCreateTrafficSync(ctx context.Context, nodeIDs []int64,
-	subjectType *string, subjectID *int64, userID *int64) (task *Task, created bool, err error) {
-
-	scope := "all"
-	if subjectType != nil {
-		scope = *subjectType + ":" + fmt.Sprintf("%v", subjectID)
-	}
-	lockOwner, ok, err := acquireCacheLock(ctx, s.DB, "traffic-sync-submit:"+scope, 10, s.now())
-	if err != nil {
-		return nil, false, err
-	}
-	if !ok {
-		return nil, false, fmt.Errorf("获取 traffic-sync-submit 锁失败（scope=%s）", scope)
-	}
-	defer releaseCacheLock(context.WithoutCancel(ctx), s.DB, "traffic-sync-submit:"+scope, lockOwner)
-
-	active, err := s.activeTrafficSync(ctx, subjectType, subjectID)
-	if err != nil {
-		return nil, false, err
-	}
-	if active != nil {
-		return active, false, nil
-	}
-
-	ids := uniqueInt64s(nodeIDs)
-	meta := map[string]any{"node_ids": ids}
-	if userID != nil {
-		meta["user_id"] = *userID
-	}
-	metaJSON, _ := json.Marshal(meta)
-
-	keys := make([]string, 0, len(ids))
-	for _, id := range ids {
-		keys = append(keys, "node:"+strconv.FormatInt(id, 10))
-	}
-	task, err = s.Create(ctx, CreateInput{
-		Type:        TypeTrafficSync,
-		SubjectType: subjectType,
-		SubjectID:   subjectID,
-		Total:       len(ids),
-		Meta:        metaJSON,
-		MaxAttempts: 5,
-		ItemKeys:    keys,
-	})
-	if err != nil {
-		return nil, false, err
-	}
-	if len(ids) == 0 {
-		task, err = s.CompleteEmpty(ctx, task.ID)
-		if err != nil {
-			return nil, false, err
-		}
-		return task, true, nil
-	}
-	if err := s.Dispatch(ctx, task, nil); err != nil {
-		return nil, false, err
-	}
-	return task, true, nil
-}
-
-// activeTrafficSync 查同 subject 的在途任务（latest id）。
-func (s *Service) activeTrafficSync(ctx context.Context, subjectType *string, subjectID *int64) (*Task, error) {
-	row := s.DB.QueryRowContext(ctx,
-		"SELECT id, type, status, subject_type, subject_id, total, completed, failed, attempts, "+
-			"max_attempts, error, meta, started_at, finished_at FROM async_tasks "+
-			"WHERE type = ? AND subject_type <=> ? AND subject_id <=> ? "+
-			"AND status IN (?, ?) ORDER BY id DESC LIMIT 1",
-		TypeTrafficSync, subjectType, subjectID, StatusPending, StatusRunning)
-	return scanTask(row)
 }
 
 // ── 子项状态机 ─────────────────────────────────────────────
@@ -824,15 +748,6 @@ func (s *Service) Dispatch(ctx context.Context, task *Task, onlyKeys []string) e
 
 	for _, key := range keys {
 		switch task.Type {
-		case TypeTrafficSync:
-			nodeID := parseIDPrefix(key, "node:")
-			s.enqueue(JobPayload{
-				Kind:    JobSyncNodeTraffic,
-				TaskID:  task.ID,
-				ItemKey: key,
-				NodeID:  nodeID,
-				UserID:  task.MetaInt("user_id"),
-			})
 		case TypeDomainAction:
 			action := "apply"
 			if v := task.MetaStr("action"); v != nil {

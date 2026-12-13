@@ -76,7 +76,6 @@ type PanelCertRenewSummary struct {
 
 // CollectorAPI 是调度层对 P6 采集的最小依赖面（*collector.Collector 直接满足）。
 type CollectorAPI interface {
-	RunTrafficSync(ctx context.Context) (collector.TrafficSyncResult, error)
 	ScanBans(ctx context.Context) (collector.BanScanResult, error)
 	CheckAllEnabled(ctx context.Context) (collector.CheckManyResult, error)
 	MonthlyReset(ctx context.Context) (collector.MonthlyResetResult, error)
@@ -127,7 +126,6 @@ type ConditionLookups interface {
 // ── console.php 里的调度名（与 ->name(...) 逐字一致） ──
 
 const (
-	NameTrafficSync          = "traffic-sync"
 	NameBanCheck             = "ban-check"
 	NameHealthCheck          = "health-check"
 	NameMonthlyResetTraffic  = "monthly-reset-traffic"
@@ -201,18 +199,7 @@ func DefaultJobs(d Deps) []Job {
 	}
 
 	jobs := []Job{
-		// 流量自动同步：每5分钟
-		{
-			Name: NameTrafficSync, Spec: SpecEveryFiveMinutes, WithoutOverlap: true,
-			Run: func(ctx context.Context) error {
-				if d.Collector == nil {
-					return fmt.Errorf("collector 未配置")
-				}
-				_, err := d.Collector.RunTrafficSync(ctx)
-				return err
-			},
-		},
-		// 全量封禁扫描：每5分钟遍历启用用户（到期/超量 → 关闭 3x-ui 流量，不封禁账号）。
+		// 全量封禁扫描：每5分钟遍历启用用户（到期/超量 → 关闭 xray client，不封禁账号）。
 		{
 			Name: NameBanCheck, Spec: SpecEveryFiveMinutes, WithoutOverlap: true,
 			Run: func(ctx context.Context) error {

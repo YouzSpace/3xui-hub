@@ -1,11 +1,10 @@
 package admin
 
-// admin_extras.go 是管理端补充端点（monitor / sync-traffic / async-tasks）。
+// admin_extras.go 是管理端补充端点（monitor / async-tasks）。
 // 对齐 backend/routes/web.php 的 admin.auth 段中 P0-P9 未覆盖的端点。
 // Monitor summary / series 的完整实现见 monitor.go（对齐 MonitorService）。
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"math"
@@ -40,58 +39,12 @@ func (h *AdminExtras) Register(r gin.IRouter) {
 	r.GET("/monitor/summary", h.MonitorSummary)
 	r.GET("/monitor/series", h.MonitorSeries)
 
-	// 流量同步
-	r.POST("/sync-traffic", h.SyncTraffic)
-
 	// 异步任务
 	r.GET("/async-tasks", h.AsyncTaskIndex)
 	r.POST("/async-tasks/:asyncTask/retry", h.AsyncTaskRetry)
 
 	// App 版本分布
 	r.GET("/app-versions", h.AppVersions)
-}
-
-// SyncTraffic 对齐 POST /admin-api/sync-traffic（SyncTrafficController::sync）。
-//
-// 复用 task.Service.FindOrCreateTrafficSync：同 scope 在途任务去重 → Create 拆
-// async_task_items → Dispatch 把 SyncNodeTrafficJob 派进队列。手搓 INSERT 只会
-// 落一条 total=0/attempts=0 的 pending 壳，永远不会被执行。
-func (h *AdminExtras) SyncTraffic(c *gin.Context) {
-	nodeIDs, err := h.enabledNodeIDs(c.Request.Context())
-	if err != nil {
-		h.fail(c, "服务器错误", 500)
-		return
-	}
-
-	t, created, err := h.async.FindOrCreateTrafficSync(c.Request.Context(), nodeIDs, nil, nil, nil)
-	if err != nil {
-		h.fail(c, "服务器错误", 500)
-		return
-	}
-	msg := "同步任务已提交"
-	if !created {
-		msg = "已有同步任务正在执行"
-	}
-	writeJSON(c, phpEncode(jo("code", 0, "msg", msg, "data",
-		jo("task_id", t.ID, "status", t.Status, "queued_nodes", len(nodeIDs), "already_running", !created))))
-}
-
-// enabledNodeIDs 取启用的节点 id（PHP Node::where('enabled', true)->pluck('id')）。
-func (h *AdminExtras) enabledNodeIDs(ctx context.Context) ([]int64, error) {
-	rows, err := h.db.QueryContext(ctx, "SELECT id FROM nodes WHERE enabled = 1")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	nodeIDs := make([]int64, 0, 16)
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err == nil {
-			nodeIDs = append(nodeIDs, id)
-		}
-	}
-	return nodeIDs, rows.Err()
 }
 
 // AsyncTaskIndex 对齐 GET /admin-api/async-tasks。

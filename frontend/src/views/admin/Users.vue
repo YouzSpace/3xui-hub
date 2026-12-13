@@ -462,19 +462,6 @@ const startSyncWatch = (taskId, alreadyRunning) => {
   syncPollTimer = window.setTimeout(check, POLL)
 }
 
-const syncAllTraffic = async () => {
-  if (syncingAll.value) return
-  syncingAll.value = true
-  try {
-    const res = await adminApi.syncTraffic()
-    // 进入盯守：任务进行中按钮禁用，完成后自动弹提示并刷新表格
-    startSyncWatch(res?.task_id, !!res?.already_running)
-  } catch (e) {
-    toast.error(e.message || '同步失败')
-    syncingAll.value = false
-  }
-}
-
 /** 流量列：周期套餐分两行显示（当月 / 总计），避免单行过长把整列撑宽。
  *  返回数组 = 每行一个字符串；单套餐返回一行。 */
 const trafficLines = (u) => {
@@ -567,7 +554,6 @@ onUnmounted(() => { stopSyncWatch(); stopSilentPoll(); document.removeEventListe
           placeholder="绑定节点"
           wrapper-class="au-node-filter"
         />
-        <Button variant="secondary" size="sm" :disabled="syncingAll" @click="syncAllTraffic"><Icon name="refresh" :size="16" /> {{ syncingAll ? '同步中...' : '同步流量' }}</Button>
         <Button variant="primary" size="sm" @click="openCreate"><Icon name="plus" :size="16" /> 新建用户</Button>
       </div>
     </div>

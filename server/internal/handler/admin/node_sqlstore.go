@@ -255,26 +255,6 @@ func (s *nodeSQLStore) NodesPage(ctx context.Context, all bool, page, perPage in
 	}
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
 
-	// 预加载 inbounds / xrayInbounds（对齐 PHP 的 with(['inbounds','xrayInbounds'])）。
-	inboundRows, err := s.db.QueryContext(ctx,
-		"SELECT id, node_id, protocol, inbound_id FROM node_inbounds WHERE node_id IN ("+placeholders+") ORDER BY id", ids...)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer inboundRows.Close()
-	for inboundRows.Next() {
-		var row NodeInboundRecord
-		if err := inboundRows.Scan(&row.ID, &row.NodeID, &row.Protocol, &row.InboundID); err != nil {
-			return nil, 0, err
-		}
-		if i, ok := index[row.NodeID]; ok {
-			nodes[i].Inbounds = append(nodes[i].Inbounds, row)
-		}
-	}
-	if err := inboundRows.Err(); err != nil {
-		return nil, 0, err
-	}
-
 	xrayRows, err := s.db.QueryContext(ctx, "SELECT "+xrayInboundColumns+
 		" FROM xray_inbounds WHERE node_id IN ("+placeholders+") ORDER BY sort, id", ids...)
 	if err != nil {
@@ -296,23 +276,6 @@ func (s *nodeSQLStore) NodesPage(ctx context.Context, all bool, page, perPage in
 func (s *nodeSQLStore) NodeByID(ctx context.Context, id uint64) (*NodeRecord, error) {
 	n, err := s.scanNode(s.db.QueryRowContext(ctx, "SELECT "+nodeColumns+" FROM nodes WHERE id = ?", id))
 	if err != nil {
-		return nil, err
-	}
-
-	rows, err := s.db.QueryContext(ctx,
-		"SELECT id, node_id, protocol, inbound_id FROM node_inbounds WHERE node_id = ? ORDER BY id", id)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var row NodeInboundRecord
-		if err := rows.Scan(&row.ID, &row.NodeID, &row.Protocol, &row.InboundID); err != nil {
-			return nil, err
-		}
-		n.Inbounds = append(n.Inbounds, row)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 
@@ -383,11 +346,6 @@ func (s *nodeSQLStore) CreateNode(ctx context.Context, in NodeCreateInput) (*Nod
 		return nil, err
 	}
 
-	if in.DriverType != "xray" && len(in.Inbounds) > 0 {
-		if _, err := s.ReplaceNodeInbounds(ctx, uint64(id), in.Inbounds); err != nil {
-			return nil, err
-		}
-	}
 	return s.NodeByID(ctx, uint64(id))
 }
 
@@ -779,72 +737,6 @@ func txTableHasColumn(ctx context.Context, tx *sql.Tx, table, column string) boo
 		return false
 	}
 	return n > 0
-}
-
-// ReplaceNodeInbounds 全量替换 node_inbounds，并回报「确实变化的协议 → 新入站集合」。
-//
-// 入参是「协议 → 入站 id 列表」的全集，**不能只认 vless/trojan**：3x-ui 上的
-// hysteria（HY2）/ vmess / shadowsocks 入站一样要落进 node_inbounds，否则建号时
-// 按 users.protocol 查不到入站，整台节点被静默跳过（症状：面板里入站在、用户数恒 0）。
-func (s *nodeSQLStore) ReplaceNodeInbounds(ctx context.Context, nodeID uint64, inbounds map[string][]int64) (map[string][]int64, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	old := map[string][]int64{}
-	rows, err := tx.QueryContext(ctx, "SELECT protocol, inbound_id FROM node_inbounds WHERE node_id = ?", nodeID)
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var proto string
-		var inboundID int64
-		if err := rows.Scan(&proto, &inboundID); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		old[proto] = append(old[proto], inboundID)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	if _, err := tx.ExecContext(ctx, "DELETE FROM node_inbounds WHERE node_id = ?", nodeID); err != nil {
-		return nil, err
-	}
-
-	// 协议键排序后逐条写入：同一份入参每次落库顺序一致，便于比对与排错。
-	protos := make([]string, 0, len(inbounds))
-	for proto := range inbounds {
-		protos = append(protos, proto)
-	}
-	sort.Strings(protos)
-
-	now := s.now().UTC().Truncate(time.Second)
-	changed := map[string][]int64{}
-	for _, proto := range protos {
-		ids := append([]int64{}, inbounds[proto]...)
-		for _, inboundID := range ids {
-			if _, err := tx.ExecContext(ctx,
-				"INSERT INTO node_inbounds (node_id, protocol, inbound_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-				nodeID, proto, inboundID, now, now); err != nil {
-				return nil, err
-			}
-		}
-		if !int64SetsEqual(old[proto], ids) && len(ids) > 0 {
-			sorted := append([]int64{}, ids...)
-			sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
-			changed[proto] = sorted
-		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return changed, nil
 }
 
 func (s *nodeSQLStore) SetNodeSecret(ctx context.Context, id uint64, secret string) error {

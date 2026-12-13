@@ -1,6 +1,6 @@
 package admin
 
-// 节点 CRUD + test / upgrade-agent / probe-inbounds / 倍率。
+// 节点 CRUD + test / upgrade-agent / 倍率。
 // 逐条对齐 backend/app/Http/Controllers/Admin/NodeController.php。
 
 import (
@@ -77,18 +77,16 @@ func (d *NodeDomain) nodeShow(c *gin.Context) {
 func (d *NodeDomain) nodeStore(c *gin.Context) {
 	input := jsonInput(c)
 	driverType := nodeDriverTypeOf(input)
+	if driverType != "xray" {
+		d.fail(c, "已下线 3x-ui 面板节点，仅支持 xray 裸内核节点", 400)
+		return
+	}
 	shouldEnable := true
 	if v, ok := input["enabled"]; ok && v != nil {
 		shouldEnable = inputBool(v)
 	}
 
 	if !d.validateNode(c, input, false) {
-		return
-	}
-
-	inbounds := nodeInboundsOf(input)
-	if driverType != "xray" && selectedInboundIDs(inbounds) == nil {
-		d.fail(c, "请至少选择一个入站", 400)
 		return
 	}
 
@@ -101,7 +99,6 @@ func (d *NodeDomain) nodeStore(c *gin.Context) {
 		Username:    "",
 		VerifySSL:   inputBool(input["verify_ssl"]),
 		DriverType:  driverType,
-		Inbounds:    inbounds,
 	}
 	// 新建服务器时地区 / 容量必须和节点本体同一条 INSERT 落库。
 	// 旧流程是「先建裸机（全量可见）→ 再 PUT /nodes/:id/region」，NodeSetRegion
@@ -240,19 +237,15 @@ func (d *NodeDomain) nodeUpdate(c *gin.Context) {
 
 	driverType := node.DriverType
 	if s, ok := inputString(input["driver_type"]); ok && s != "" {
+		if s != "xray" {
+			d.fail(c, "已下线 3x-ui 面板节点，仅支持 xray 裸内核节点", 400)
+			return
+		}
 		driverType = s
 	}
 
-	inbounds, inboundsPresent := nodeInboundsOfOK(input)
-	if !node.IsXray() && inboundsPresent && selectedInboundIDs(inbounds) == nil {
-		d.fail(c, "请至少选择一个入站", 400)
-		return
-	}
-
 	in := NodeUpdateInput{
-		DriverType:  ptrStringOf(driverType),
-		Inbounds:    inbounds,
-		InboundsSet: inboundsPresent,
+		DriverType: ptrStringOf(driverType),
 	}
 	in.Name = nodeOptionalString(input, "name")
 	in.Host = nodeOptionalString(input, "host")
@@ -297,8 +290,8 @@ func (d *NodeDomain) nodeUpdate(c *gin.Context) {
 		return
 	}
 	if activeTask != nil {
-		if d.changesInitConfiguration(node, input, inboundsPresent, inbounds) {
-			d.fail(c, "节点初始化进行中，暂不能修改连接信息或入站", 400)
+		if d.changesInitConfiguration(node, input) {
+			d.fail(c, "节点初始化进行中，暂不能修改连接信息", 400)
 			return
 		}
 		if in.Enabled != nil {
@@ -338,22 +331,6 @@ func (d *NodeDomain) nodeUpdate(c *gin.Context) {
 		}
 	}
 
-	var syncTask *NodeTaskRecord
-	if !updated.IsXray() && inboundsPresent {
-		changed, err := d.store.ReplaceNodeInbounds(ctxOf(c), updated.ID, inbounds)
-		if err != nil {
-			d.failServer(c, "保存节点入站", err)
-			return
-		}
-		if len(changed) > 0 {
-			syncTask, err = d.submitInboundSync(c, updated, changed)
-			if err != nil {
-				d.failServer(c, "派发入站同步任务", err)
-				return
-			}
-		}
-	}
-
 	env, ok := d.loadPresentEnv(c)
 	if !ok {
 		return
@@ -368,15 +345,6 @@ func (d *NodeDomain) nodeUpdate(c *gin.Context) {
 		return
 	}
 
-	if syncTask != nil {
-		message := "已更新，用户正在后台同步到新入站（日志页可看进度）"
-		if obj, isObj := presented.(*jsObj); isObj {
-			obj.put("sync_task_id", syncTask.ID)
-			obj.put("message", message)
-		}
-		d.success(c, presented, message)
-		return
-	}
 	d.success(c, presented, "更新成功")
 }
 
@@ -561,74 +529,6 @@ func (d *NodeDomain) upgradeAgent(c *gin.Context) {
 		"version", target.Version,
 		"reported_version", nullableStr(d.reportedAgentVersion(node)),
 	), "已下发升级指令（节点取走后自动下载校验替换并重启）")
-}
-
-// probeInbounds 对齐 probeInbounds()：用表单参数临时连 3x-ui 拉入站清单。
-func (d *NodeDomain) probeInbounds(c *gin.Context) {
-	input := jsonInput(c)
-	v := newNodeValidator(ctxOf(c), input)
-	v.field("scheme", "sometimes", "in:http,https")
-	v.field("host", "required", "string")
-	v.field("port", "sometimes", "integer", "between:1,65535")
-	v.field("web_base_path", "sometimes", "nullable", "string")
-	v.field("api_key", "sometimes", "nullable", "string")
-	v.field("username", "sometimes", "nullable", "string")
-	v.field("password", "sometimes", "nullable", "string")
-	v.field("verify_ssl", "sometimes", "boolean")
-	if !v.passes() {
-		d.failNodeValidation(c, v)
-		return
-	}
-
-	conn := ProbeConn{
-		Scheme:      "https",
-		Host:        nodeStringField(input, "host"),
-		Port:        443,
-		WebBasePath: nodeStringField(input, "web_base_path"),
-		APIKey:      ptrStringOrNil(input["api_key"]),
-		Username:    nodeStringField(input, "username"),
-		Password:    nodeStringField(input, "password"),
-		VerifySSL:   inputBool(input["verify_ssl"]),
-	}
-	if s, ok := inputString(input["scheme"]); ok && s != "" {
-		conn.Scheme = s
-	}
-	if val, ok := input["port"]; ok && val != nil {
-		conn.Port = inputInt(val)
-	}
-
-	inbounds, err := d.ops.ProbeInbounds(ctxOf(c), conn)
-	if err != nil {
-		d.fail(c, "拉取入站失败："+err.Error(), 500)
-		return
-	}
-
-	grouped := jo("vless", jsArr{}, "trojan", jsArr{})
-	for _, in := range inbounds {
-		proto := nodeScalarString(in["protocol"])
-		if _, exists := grouped.get(proto); !exists {
-			grouped.put(proto, jsArr{})
-		}
-		remark := nodeScalarString(in["remark"])
-		if remark == "" {
-			remark = nodeScalarString(in["tag"])
-		}
-		if remark == "" {
-			remark = "inbound-" + nodeScalarString(in["id"])
-		}
-		port := nodeScalarString(in["port"])
-		if port == "" {
-			port = "?"
-		}
-		arr, _ := grouped.get(proto)
-		grouped.put(proto, append(arr.(jsArr), jo(
-			"id", jsonInt(in["id"]),
-			"remark", remark,
-			"label", remark+" ("+proto+" :"+port+")",
-		)))
-	}
-
-	d.success(c, grouped)
 }
 
 // updateOriginalMultiplier 对齐 updateOriginalMultiplier()。

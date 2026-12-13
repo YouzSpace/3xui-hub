@@ -92,7 +92,6 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	apiStore := api.NewSQLStore(db)
 	apiCache := api.NewDBCache(db, "controlhub")
 	apiMailer := api.NewSMTPMailer(apiStore, cfg, logger)
-	apiSwitcher := api.NewPanelSwitcher(apiStore, cfg, logger)
 
 	// 异步队列（P9 task.Queue）：建号后异步下发 client
 	asyncSvc := task.NewService(db, nil)
@@ -102,36 +101,24 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 		// 缺省就有 5 分钟，这里显式写出来是为了让线上调参时一眼找到入口。
 		JobTimeout: queueJobTimeout(),
 	})
-	registerProvisionHandler(queue, db, cfg.AppKey, logger)
 	registerDomainHandler(queue, asyncSvc, db, logger)
-	// 节点类 Job（初始化 / 入站同步 / 扫描 / 删除清理）。不注册的话节点域派出的
-	// async_tasks 会被队列按「不支持的任务类型」丢掉，任务永远 pending。
-	registerNodeJobs(queue, db, cfg.AppKey, asyncSvc, logger)
 	// 用户节点下发（换套餐 / 支付完成）走后台任务：接口只改库，下发与失败原因进
 	// async_tasks，管理员在「异步任务」页能看到哪一步失败。
 	userOps := NewUserPanelOps(col, logger)
 	userDelivery := NewUserDelivery(queue, asyncSvc, admin.NewAdminUserSQLStore(db), userOps, logger)
 	registerUserDelivery(queue, userDelivery)
-	// 流量同步 item 的执行体。不注册的话 /sync-traffic 派出的 SyncNodeTrafficJob
-	// 会被队列按「不支持的任务类型」直接 failItem，按钮等于白点。
-	task.RegisterTrafficSync(queue, asyncSvc,
-		task.NewCollectorSyncer(col, db, cfg.AppKey), &task.SQLNodeGate{DB: db})
 	queue.Start()
-
-	provisioner := NewQueueProvisioner(db, queue, cfg.AppKey, logger)
 
 	// 用户端下行消息通道：WS 端点与「重置订阅」等管理动作共用同一实例。
 	userHub := api.NewUserHub()
 
 	apiHandler := api.New(api.Deps{
-		Store:          apiStore,
-		Cache:          apiCache,
-		Config:         cfg,
-		Mailer:         apiMailer,
-		Provisioner:    provisioner,
-		ProtocolSwitch: apiSwitcher,
-		UserHub:        userHub,
-		Logger:         logger,
+		Store:   apiStore,
+		Cache:   apiCache,
+		Config:  cfg,
+		Mailer:  apiMailer,
+		UserHub: userHub,
+		Logger:  logger,
 		// 人机验证入口开关的升级补写要直接写 site_configs（store 接口没有这个能力）。
 		DB: db,
 	})
@@ -184,10 +171,9 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	var openapiSvc *openapi.Service
 	if db != nil {
 		openapiSvc = openapi.NewService(openapi.Deps{
-			DB:          db,
-			AppKey:      cfg.AppKey,
-			Logger:      logger,
-			Provisioner: provisioner,
+			DB:     db,
+			AppKey: cfg.AppKey,
+			Logger: logger,
 			AssignNodes: func(ctx context.Context, userID uint64) error {
 				_, err := sched.Assign(ctx, userID)
 				return err

@@ -212,21 +212,6 @@ describe('Nodes.vue — 地区 / 绑定容量 / 配置来源', () => {
     expect(document.body.textContent).not.toContain('undefined')
   })
 
-  it('配置来源：3x-ui 与 xray 各自文案，字段缺失「—」（详情弹窗）', async () => {
-    const wrapper = await mountPage()
-    await openDetailOf(wrapper, '港A')
-    expect(document.body.textContent).toContain('3x-ui（手动配置）')
-
-    wrapper.vm.detailOpen = false
-    await flushPromises()
-    await openDetailOf(wrapper, '无地区')
-    expect(document.body.textContent).toContain('模板 / 自定义')
-
-    wrapper.vm.detailOpen = false
-    await flushPromises()
-    await openDetailOf(wrapper, '无来源')
-    expect(document.body.textContent).toContain('配置来源—')
-  })
 
   it('地区字典拉不到时（后端未合入）地区名退回 #id，页面照常渲染', async () => {
     adminApi.listRegions = vi.fn(() => Promise.reject({ message: '404' }))
@@ -514,24 +499,6 @@ describe('Nodes.vue — 地区 / 客户端类型筛选 + 流量排序', () => {
     expect(rowNames(wrapper).length).toBe(5)
   })
 
-  it('按客户端类型筛选：xray / 3x-ui（缺 driver_type 按 3x-ui 算）', async () => {
-    const wrapper = await mountPage()
-
-    wrapper.vm.clientFilter = 'xray'
-    await waitDebounce()
-    const xray = rowNames(wrapper)
-    expect(xray.length).toBe(2)
-    expect(xray.join()).toContain('香港A')
-    expect(xray.join()).toContain('无归属C')
-
-    wrapper.vm.clientFilter = '3x-ui'
-    await waitDebounce()
-    const panel = rowNames(wrapper)
-    expect(panel.length).toBe(3)
-    expect(panel.join()).toContain('日本B')
-    expect(panel.join()).toContain('备注E')
-    expect(panel.join()).toContain('老字段D')
-  })
 
   it('地区下拉有「全部 / 各字典项 / 未归属」三个来源', async () => {
     const wrapper = await mountPage()
@@ -679,17 +646,6 @@ describe('Nodes.vue — 详情弹窗 概览 / 监控 / 安装命令 三个 tab',
     expect(detailActions().length).toBe(9)
   })
 
-  it('3x-ui 面板节点：内核信息只有面板版本，协议未配置不编造', async () => {
-    const PANEL = { ...nodeBase, id: 62, name: '面板C', driver_type: '3x-ui', host: 'p.example.com', driver_version: '2.6.7', inbounds: {} }
-    adminApi.listNodes = vi.fn(() => Promise.resolve([PANEL]))
-    adminApi.getNode = vi.fn(() => Promise.resolve(PANEL))
-    const wrapper = await mountPage()
-    await openDetailOf(wrapper, '面板C')
-
-    const box = document.body.querySelector('[data-test="kernel-info"]')
-    expect(box.textContent).toContain('2.6.7')
-    expect(box.textContent).toContain('未配置')
-  })
 })
 
 /**

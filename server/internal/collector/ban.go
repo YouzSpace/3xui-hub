@@ -3,12 +3,10 @@ package collector
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"sync"
 	"time"
 
-	"controlhub-server/internal/driver/threexui"
 	"controlhub-server/internal/driver/xray"
 )
 
@@ -365,132 +363,13 @@ func (c *Collector) forgetDisabledState(ctx context.Context, userID int64) error
 //   - xray：指令通道（rmu/adu）入队即算确认 —— 与 PHP 的 enqueueRemove/enqueueAdd 同口径
 //     （入队失败才是未确认）。
 func (c *Collector) applyEnableOnNode(ctx context.Context, node nodeRow, protocol, email string, enable bool) (bool, error) {
-	if node.isXray() {
-		driver := c.xrayDriver(node)
-		if err := driver.ToggleClient(ctx, email, enable); err != nil {
-			return false, err
-		}
-		return true, nil
-	}
-	if node.DriverType != "" && node.DriverType != "3x-ui" {
-		return false, errUnsupportedDriver(node.DriverType)
-	}
-
-	client, err := c.threeXUiClient(node)
-	if err != nil {
+	// xray：指令通道（rmu/adu）入队即算确认 —— 与 PHP 的 enqueueRemove/enqueueAdd 同口径
+	// （入队失败才是未确认）。
+	driver := c.xrayDriver(node)
+	if err := driver.ToggleClient(ctx, email, enable); err != nil {
 		return false, err
 	}
-
-	inboundIDs, err := c.inboundIDsFor(ctx, node.ID, protocol)
-	if err != nil {
-		return false, err
-	}
-	if len(inboundIDs) == 0 {
-		// 「本节点根本没有这个协议的端口」：没有可连的入站，既无所谓开也无所谓关 → 已确认。
-		// 老板定的口径（等同关闭）；旧实现把它拖到 GetClient 之后才判，白跑一次往返。
-		return true, nil
-	}
-
-	resp, err := client.GetClientStrict(ctx, email)
-	if err != nil {
-		var terr *threexui.TransportError
-		if errors.As(err, &terr) {
-			return false, err // 网络/鉴权失败：未知，绝不当成「已经处理好了」
-		}
-		if threexui.IsClientNotFound(err) {
-			// 节点**明确**没有这条 client（3x-ui 回 200 + record not found）：
-			//   - 关闭方向 → 没有 client 本身就等于已关闭 = 已确认。
-			//     旧实现在这里返回未确认，于是「全部节点确认才写/清 traffic_disabled_at」
-			//     的门槛永远过不去：线上 user=153 的 toggleClient(false) 已连续 138 轮
-			//     confirmed=5 total=6，每 5 分钟白跑一次，标记永远留着。
-			//   - 开启方向 → 这是「未注册」，保持未确认，交给全量比对的补注册分支
-			//     （注册要按面板意图组完整负载：enable/totalGB/expiry，不在开关这里顺手建号，
-			//     否则 uuid 由节点随机生成、面板侧无从对齐，订阅链接更容易串）。
-			return !enable, nil
-		}
-		return false, err // 其它业务错误 = 未知：不确认、不清标记、下轮重试
-	}
-	if resp == nil {
-		// 理论上 GetClientStrict 已把 data:null 归一成 not-found；留兜底，口径同上。
-		return !enable, nil
-	}
-
-	clientData := NormalizeForUpdate(resp)
-	clientData["enable"] = enable
-
-	ok := true
-	var firstErr error
-	for _, inboundID := range inboundIDs {
-		id := inboundID
-		if err := client.UpdateClient(ctx, email, clientData, &id); err != nil {
-			ok = false
-			if firstErr == nil {
-				firstErr = err
-			}
-		}
-	}
-	// 兜底不带 inboundId 再更新一次（与 PHP 顺序一致）。
-	if err := client.UpdateClient(ctx, email, clientData, nil); err != nil {
-		ok = false
-		if firstErr == nil {
-			firstErr = err
-		}
-	}
-	if firstErr != nil {
-		// 写回失败落审计（issue #135）；落库失败只打日志，绝不改变本函数的确认口径。
-		_ = c.RecordWritebackFailure(ctx, node.ID, email, firstErr)
-	}
-	return ok, nil
-}
-
-// NormalizeForUpdate 复刻 BanService::normalizeForUpdate()：整条替换前的类型规范化。
-//
-// 导出原因：3x-ui 的 clients/update 是**整条替换**，任何「先 getClient 再 update」的调用点
-// 都必须先过这一层，否则 3x-ui 自己的反序列化就会拒绝（实测报
-// `Something went wrong (json: cannot unmarshal string into Go struct field .allowedIPs of type []string)`）。
-// cmd/server 的用户操作（后台启用/解封、支付后的 client 同步）复用这一层，避免各处再各写一份。
-//
-//   - id：3x-ui v3.7.0 返回的 id 是数据库自增行号，uuid 才是 Xray client id。
-//     全量替换时把行号写回 id 会把 uuid 覆盖成数字、导致用户断连 → 优先用 uuid；
-//     旧版（id 即 uuid、无 uuid 键）回退仅做 string 强转；
-//   - allowedIPs / tunnelAllowedIPs：Go 侧按 []string 反序列化，空串会报
-//     "cannot unmarshal string into Go struct field" → 空串转空数组。
-func NormalizeForUpdate(clientData map[string]any) map[string]any {
-	out := make(map[string]any, len(clientData)+2)
-	for k, v := range clientData {
-		out[k] = v
-	}
-	if uuid, ok := out["uuid"].(string); ok && uuid != "" {
-		out["id"] = uuid
-	} else if id, ok := out["id"]; ok && id != nil {
-		out["id"] = fmt.Sprintf("%v", id)
-	}
-	for _, field := range []string{"allowedIPs", "tunnelAllowedIPs"} {
-		if v, ok := out[field]; ok && v == "" {
-			out[field] = []any{}
-		}
-	}
-	return out
-}
-
-// inboundIDsFor 取该节点勾选的全部入站 id（不按协议过滤，用户全协议通用）。
-func (c *Collector) inboundIDsFor(ctx context.Context, nodeID int64, protocol string) ([]int64, error) {
-	rows, err := c.db.QueryContext(ctx,
-		"SELECT inbound_id FROM node_inbounds WHERE node_id = ?", nodeID)
-	if err != nil {
-		return nil, fmt.Errorf("查询节点入站失败: %w", err)
-	}
-	defer rows.Close()
-
-	var out []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("读取节点入站失败: %w", err)
-		}
-		out = append(out, id)
-	}
-	return out, rows.Err()
+	return true, nil
 }
 
 // needsDisable 复刻 BanService::needsDisable()：命中关闭条件且未处于「已确认关闭」时效内。

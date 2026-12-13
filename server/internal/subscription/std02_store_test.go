@@ -382,16 +382,6 @@ func TestStd02SubStoreReadPaths(t *testing.T) {
 		t.Errorf("listen 读取错: %q", inbounds[0].Listen)
 	}
 
-	// NodeInboundIDs：按 id 升序（3x-ui 节点）。
-	subMustExec(t, db, "INSERT INTO node_inbounds (node_id, protocol, inbound_id) VALUES (30,'vless',3),(30,'vless',1)")
-	ids, err := repo.NodeInboundIDs(ctx, 30, "vless")
-	if err != nil {
-		t.Fatalf("NodeInboundIDs 失败: %v", err)
-	}
-	if len(ids) != 2 || ids[0] != 3 || ids[1] != 1 {
-		t.Fatalf("入站 id = %v，期望按插入顺序 3/1", ids)
-	}
-
 	// 用户不存在 → (nil,nil)，不是错误。
 	if u, err := repo.UserByToken(ctx, "不存在的token"); err != nil || u != nil {
 		t.Errorf("不存在的 token 应返回 (nil,nil)，实际 %v/%v", u, err)

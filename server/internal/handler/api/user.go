@@ -271,12 +271,8 @@ func dedupeInt64(ids []int64) []int64 {
 
 // nodePortForProtocol 计算 /api/nodes 里的 port：
 //
-//	xray  → 该协议第一个启用入站的端口 → driver_config.reality.listen_port → 443
-//	3x-ui → nodes.port（直出）
+//	xray → 该协议第一个启用入站的端口 → driver_config.reality.listen_port → 443
 func nodePortForProtocol(n *Node, protocol string) int {
-	if n.DriverType != "xray" {
-		return n.Port
-	}
 	for _, in := range n.XrayInbounds {
 		if in.Enabled && in.Protocol == protocol {
 			return in.Port
@@ -295,44 +291,6 @@ func nodePortForProtocol(n *Node, protocol string) int {
 		}
 	}
 	return 443
-}
-
-// handleProtocol 对齐 ProtocolController::switch。
-//
-//	{"protocol":"vless|trojan"} → {"protocol": "<切换后>"}
-//	校验失败 → PHP 形态（HTTP 200 + code 500 + 文案）
-//	DomainException → 「不支持的协议」code 400；其它错误 → 「协议切换失败：<msg>」code 500
-func (h *Handler) handleProtocol(c *gin.Context) {
-	input := jsonInput(c)
-	v := newValidator(input).field("protocol", "required", "in:vless,trojan")
-	if !v.passes() {
-		respondValidation(c, v)
-		return
-	}
-	protocol := input["protocol"].(string)
-	user := currentUser(c)
-
-	if h.protocolSwitch == nil {
-		fail(c, "协议切换失败：未配置节点驱动", 500)
-		return
-	}
-	err := h.protocolSwitch.Switch(c.Request.Context(), user, protocol)
-	if err != nil {
-		if IsDomainError(err) {
-			fail(c, err.Error(), 400)
-			return
-		}
-		h.logger.Printf("protocol switch failed user=%d: %v", user.ID, err)
-		fail(c, "协议切换失败："+err.Error(), 500)
-		return
-	}
-
-	// 切换成功后回读协议（$user->fresh()->protocol）。
-	updated, uerr := h.store.UserByID(c.Request.Context(), user.ID)
-	if uerr != nil || updated == nil {
-		updated = user
-	}
-	success(c, jo("protocol", updated.Protocol), "切换成功")
 }
 
 // ---- 小工具 ----
@@ -382,4 +340,3 @@ func hashPassword(plain string, cost int) (string, error) {
 	}
 	return string(hash), nil
 }
-

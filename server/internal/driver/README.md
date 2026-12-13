@@ -1,18 +1,13 @@
-# 驱动层（P5：3x-ui + xray）
+# 驱动层（xray）
 
-逐条对齐 `backend/app/Drivers/**` 与 `backend/app/Services/ThreeXUi/**`。**不含 payment 驱动**（P7 负责）。
+逐条对齐 `backend/app/Drivers/**`。**不含 payment 驱动**（P7 负责）。
+
+3x-ui 面板驱动已随兼容层移除，节点统一走裸内核 agent。
 
 ## 包结构
 
 ```
 internal/driver/
-├── threexui/            3x-ui v3.x 面板 API 客户端 + 驱动
-│   ├── client.go        HTTP 底层：Bearer / cookie+CSRF 登录、登录态缓存、{success,obj} 信封
-│   ├── api.go           端点方法（clients / inbounds / server / 批量流量）
-│   ├── driver.go        panel.Driver 契约实现 + ClientEmail()
-│   ├── errors.go        四类错误（业务 / not-found / 会话失效 / 传输层）
-│   ├── node.go          NewForNode：nodes 行 → 客户端（password/api_key 用 crypto 解密）
-│   └── testdata/        gen_golden.php + golden_threexui.json（PHP 真实现产出）
 ├── xray/                xray 裸内核节点
 │   ├── config.go        全量 config 渲染（入站/clients/policy）
 │   ├── routing.go       出站/路由渲染
@@ -40,14 +35,12 @@ internal/driver/
 | 夹具 | 生成器 | 对拍内容 |
 |---|---|---|
 | `xray/testdata/golden_xray.json` | `gen_golden.php`（临时 SQLite，跑完即删） | config 逐字节、ETag、订阅 URI、adu 载荷、reality 推导、中转出站、WARP 出站 |
-| `threexui/testdata/golden_threexui.json` | `gen_golden.php`（Guzzle MockHandler） | 每条请求的 method/path/query/header/body 语义、返回值、not-found 文案、authCacheKey、baseURL |
 | `internal/secrets/testdata/fixtures.json` | `gen_fixtures.php` | 真实 `Crypt::encryptString` 密文 → Go 解密 |
 
 重新生成（PHP 侧改动后）：
 
 ```bash
 php server/internal/driver/xray/testdata/gen_golden.php
-php server/internal/driver/threexui/testdata/gen_golden.php
 php server/internal/driver/internal/secrets/testdata/gen_fixtures.php
 cd server && go test ./internal/driver/... -v
 ```

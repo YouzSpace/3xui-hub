@@ -73,7 +73,6 @@ const statusFilterOptions = [
 const clientFilterOptions = [
   { label: '全部客户端', value: 'all' },
   { label: 'xray 裸内核', value: 'xray' },
-  { label: '3x-ui 面板', value: '3x-ui' },
 ]
 const sortOptions = [
   { label: '默认顺序', value: 'default' },
@@ -111,8 +110,7 @@ const matchesRegion = (n) => {
 const matchesClient = (n) => {
   const want = clientFilter.value
   if (want === 'all') return true
-  const type = n?.driver_type || '3x-ui'
-  return want === 'xray' ? type === 'xray' : type !== 'xray'
+  return true
 }
 
 /** 当前要渲染的行：筛选（仅在过滤模式）+ 排序。默认顺序沿用后端（id 倒序）。 */
@@ -271,7 +269,7 @@ const probing = ref(false)
 // xray 节点详情（编辑态：安装命令 / 密钥前缀 / 注册状态）
 const xrayInfo = ref(null)
 const form = ref({
-  name: '', driver_type: '3x-ui', host: '', host_v6: '', port: 443, scheme: 'https', web_base_path: '',
+  name: '', driver_type: 'xray', host: '', host_v6: '', port: 443, scheme: 'https', web_base_path: '',
   username: 'admin', password: '', api_key: '',
   enabled: true, verify_ssl: false, inbounds: emptyInbounds(),
   // 地区 / 容量走各自的端点（PUT /nodes/:id/region|capacity），不混进 updateNode 的 payload
@@ -337,7 +335,6 @@ const bindingText = (n) => {
 const sourceText = (n) => {
   const t = n?.driver_type
   if (t == null) return '—'
-  if (t === '3x-ui' || t === '3xui') return '3x-ui（手动配置）'
   if (t === 'xray') return '模板 / 自定义'
   return String(t)
 }
@@ -398,10 +395,9 @@ const adoptRecommend = () => {
 }
 
 const driverTypeOptions = [
-  { label: '3x-ui 面板', value: '3x-ui' },
   { label: 'xray 裸内核', value: 'xray' },
 ]
-const isXrayForm = computed(() => form.value.driver_type === 'xray')
+const isXrayForm = computed(() => true)
 
 const schemeOptions = [
   { label: 'https', value: 'https' },
@@ -539,7 +535,7 @@ const openCreate = () => {
   xrayInfo.value = null
   inboundOptions.value = emptyInbounds()
   form.value = {
-    name: '', driver_type: '3x-ui', host: '', host_v6: '', port: 443, scheme: 'https', web_base_path: '',
+    name: '', driver_type: 'xray', host: '', host_v6: '', port: 443, scheme: 'https', web_base_path: '',
     username: 'admin', password: '', api_key: '',
     enabled: true, verify_ssl: false, inbounds: emptyInbounds(),
     region_id: '', capacity: '',
@@ -562,7 +558,7 @@ const openEdit = async (n) => {
     // 拉取失败则用列表数据
   }
   form.value = {
-    name: detail.name, driver_type: detail.driver_type || '3x-ui',
+    name: detail.name, driver_type: detail.driver_type || 'xray',
     host: detail.host, host_v6: detail.host_v6 || '', port: detail.port, scheme: detail.scheme,
     web_base_path: detail.web_base_path,
     username: detail.username, password: '', api_key: detail.api_key || '',
@@ -1415,68 +1411,10 @@ onUnmounted(() => clearTimeout(searchTimer))
           <p v-else class="an-muted">保存后此处显示安装命令。新 VPS 粘贴执行即自动注册上线（GitHub 零依赖）。</p>
         </template>
 
-        <!-- ── 3x-ui 面板节点 ── -->
-        <template v-else>
-          <label class="an-field an-panel-url">
-            <span>面板地址（粘贴完整 URL 自动解析，失焦后填充下方字段）</span>
-            <div class="an-panel-url-row">
-              <Input v-model="panelUrl" mono placeholder="https://your-panel.com:port/path/" @blur="parsePanelUrl" />
-              <Button variant="secondary" size="sm" @click="parsePanelUrl">解析</Button>
-            </div>
-          </label>
-
-          <div class="an-grid">
-            <label class="an-field">
-              <span>主机</span>
-              <Input v-model="form.host" placeholder="hk.example.com" />
-            </label>
-            <label class="an-field">
-              <span>端口</span>
-              <Input v-model="form.port" type="number" mono />
-            </label>
-            <label class="an-field">
-              <span>协议</span>
-              <Select v-model="form.scheme" :options="schemeOptions" />
-            </label>
-          </div>
-          <label class="an-field">
-            <span>webBasePath（面板路径前缀，如 /vNWY...，无则留空）</span>
-            <Input v-model="form.web_base_path" mono placeholder="/your-path（无则留空）" />
-          </label>
-          <div class="an-grid">
-            <label class="an-field">
-              <span>面板用户名</span>
-              <Input v-model="form.username" />
-            </label>
-            <label class="an-field">
-              <span>面板密码{{ editing ? '（留空不改）' : '' }}</span>
-              <Input v-model="form.password" type="password" />
-            </label>
-          </div>
-          <label class="an-field">
-            <span>API Token（Bearer，推荐）</span>
-            <Input v-model="form.api_key" mono />
-          </label>
-          <div class="an-grid">
-            <label v-for="proto in BIND_PROTOCOLS" :key="proto" class="an-field">
-              <span>{{ BIND_LABELS[proto] }} 入站（可多选）</span>
-              <div class="an-checkbox-list">
-                <label v-for="o in inboundOptions[proto]" :key="o.id" class="an-checkbox-item">
-                  <input type="checkbox" :checked="form.inbounds[proto].includes(o.id)" @change="toggleInbound(proto, o.id)" />
-                  <span>{{ o.label }} [id:{{ o.id }}]</span>
-                </label>
-                <span v-if="!inboundOptions[proto].length" class="an-muted">请先拉取入站列表</span>
-              </div>
-            </label>
-          </div>
-          <Button variant="secondary" size="sm" :loading="probing" class="an-probe-btn" @click="fetchInbounds">
-            <Icon name="refresh" :size="14" /> 拉取入站列表
-          </Button>
-          <label class="an-field ch-field-row">
-            <input v-model="form.verify_ssl" type="checkbox" />
-            <span>校验 SSL 证书（自签/证书链不全时关闭）</span>
-          </label>
-        </template>
+        <label class="an-field ch-field-row">
+          <input v-model="form.verify_ssl" type="checkbox" />
+          <span>校验 SSL 证书（自签/证书链不全时关闭）</span>
+        </label>
 
         <label class="an-field ch-field-row">
           <input v-model="form.enabled" type="checkbox" />

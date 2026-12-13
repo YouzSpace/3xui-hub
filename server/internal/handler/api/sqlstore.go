@@ -322,12 +322,9 @@ func (s *sqlStore) OnlineNodesForProtocol(ctx context.Context, protocol string, 
 
 	query := `SELECT ` + nodeColumns + ` FROM nodes AS n
 		WHERE n.enabled = 1 AND n.status = 'online'
-		  AND (
-		    EXISTS (SELECT 1 FROM node_inbounds ni WHERE ni.node_id = n.id)
-		    OR (n.driver_type = 'xray'
-		        AND EXISTS (SELECT 1 FROM xray_inbounds xi
-		                    WHERE xi.node_id = n.id AND xi.enabled = 1))
-		  )
+		  AND n.driver_type = 'xray'
+		  AND EXISTS (SELECT 1 FROM xray_inbounds xi
+		              WHERE xi.node_id = n.id AND xi.enabled = 1)
 		  AND ` + visClause
 	args := append([]any{}, visArgs...)
 	query += `
@@ -369,12 +366,10 @@ func (s *sqlStore) OnlineNodesForProtocol(ctx context.Context, protocol string, 
 
 // nodeHasVisibleInbound 判断「这台机器上是否至少有一条入站对当前用户可见」（issue #166）。
 //
-//   - 3x-ui 节点：入站在远端，按现有 node_inbounds 协议匹配即可 —— 保持老行为；
-//   - xray 节点：逐条跑 groupdispatch.InboundVisible（与订阅、渲染同一套口径）。
-//
+// 逐条跑 groupdispatch.InboundVisible（与订阅、渲染同一套口径）。
 // 不这么做的话，节点能进列表但没有链接：用户点进去是空的，客服还要解释一遍。
 func nodeHasVisibleInbound(scope *groupdispatch.Scope, strictMap map[int64]bool, n *Node) bool {
-	if n.DriverType != "xray" || len(n.XrayInbounds) == 0 {
+	if len(n.XrayInbounds) == 0 {
 		return true
 	}
 	for _, ib := range n.XrayInbounds {
@@ -386,53 +381,8 @@ func nodeHasVisibleInbound(scope *groupdispatch.Scope, strictMap map[int64]bool,
 	return false
 }
 
-// EnabledNodesForSwitch 对齐 ProtocolSwitchService 里 Node::where('enabled', true)->get()。
-func (s *sqlStore) EnabledNodesForSwitch(ctx context.Context) ([]Node, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+nodeColumns+` FROM nodes WHERE enabled = 1 ORDER BY id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	nodes := []Node{}
-	for rows.Next() {
-		n, err := scanNode(rows)
-		if err != nil {
-			return nil, err
-		}
-		nodes = append(nodes, *n)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	for i := range nodes {
-		if err := s.loadNodeInbounds(ctx, &nodes[i]); err != nil {
-			return nil, err
-		}
-	}
-	return nodes, nil
-}
-
-// loadNodeInbounds 一次性补齐 node_inbounds 与 xray_inbounds（两个小查询，避免 N+1）。
+// loadNodeInbounds 补齐 xray_inbounds。
 func (s *sqlStore) loadNodeInbounds(ctx context.Context, n *Node) error {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT protocol, inbound_id FROM node_inbounds WHERE node_id = ? ORDER BY id`, n.ID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var in NodeInbound
-		if err := rows.Scan(&in.Protocol, &in.InboundID); err != nil {
-			return err
-		}
-		n.Inbounds = append(n.Inbounds, in)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-
 	// NodeController 用 `with('xrayInbounds')` 取的是**无排序**的关联集合（MySQL 通常按主键返回），
 	// 端口取「该协议第一个启用入站」时必须与那个顺序一致，所以这里按 id 升序（不用 sort）。
 	xrows, err := s.db.QueryContext(ctx,

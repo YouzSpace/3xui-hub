@@ -23,8 +23,6 @@ export const userApi = {
   },
   captchaUrl: () => `/api/captcha?t=${Date.now()}`,
   me: () => client.get('/api/me'),
-  syncTraffic: () => client.post('/api/sync-traffic'),
-  syncTaskStatus: () => client.get('/api/sync-traffic/status'),
   nodes: () => client.get('/api/nodes'),
   tutorials: () => client.get('/api/tutorials'),
   tutorial: (id) => client.get(`/api/tutorials/${id}`),

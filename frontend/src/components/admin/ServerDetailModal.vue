@@ -54,7 +54,7 @@ watch(
 
 /** 详情优先，没拉到就用列表行（字段少一些，但不至于空窗）。 */
 const src = computed(() => props.detail || props.node || {})
-const isXray = computed(() => (props.node?.driver_type || src.value.driver_type) === 'xray')
+const isXray = computed(() => true)
 const online = computed(() => src.value.status === 'online')
 
 /** IP 行：IPv4/域名 + 可选 IPv6 入口地址，两个都空才显示「—」。 */

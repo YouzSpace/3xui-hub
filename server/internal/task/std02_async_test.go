@@ -50,7 +50,7 @@ func TestStd02CreateAndAggregateComplete(t *testing.T) {
 	svc, db := newStd02Service(t, "aggregate_ok", now)
 	ctx := context.Background()
 
-	task := createTask(t, svc, TypeTrafficSync, []string{"node:1", "node:2", "node:3"}, 3)
+	task := createTask(t, svc, TypeDomainAction, []string{"node:1", "node:2", "node:3"}, 3)
 	if task.Total != 3 {
 		t.Fatalf("total = %d，期望 3", task.Total)
 	}
@@ -89,7 +89,7 @@ func TestStd02AggregatePartialFailure(t *testing.T) {
 	svc, _ := newStd02Service(t, "aggregate_fail", now)
 	ctx := context.Background()
 
-	task := createTask(t, svc, TypeTrafficSync, []string{"node:1", "node:2"}, 2)
+	task := createTask(t, svc, TypeDomainAction, []string{"node:1", "node:2"}, 2)
 	if _, err := svc.ClaimItem(ctx, task.ID, "node:1"); err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestStd02TerminalSticky(t *testing.T) {
 	svc, _ := newStd02Service(t, "sticky", now)
 	ctx := context.Background()
 
-	task := createTask(t, svc, TypeTrafficSync, []string{"node:1"}, 1)
+	task := createTask(t, svc, TypeDomainAction, []string{"node:1"}, 1)
 	if _, err := svc.ClaimItem(ctx, task.ID, "node:1"); err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +218,7 @@ func TestStd02AddItemsAndNormalize(t *testing.T) {
 	svc, db := newStd02Service(t, "add_items", now)
 	ctx := context.Background()
 
-	task := createTask(t, svc, TypeTrafficSync, []string{"node:1"}, 3)
+	task := createTask(t, svc, TypeDomainAction, []string{"node:1"}, 3)
 
 	// 追加子项：node:2 重复只记一条 → 原 node:1 + node:2 + node:3 = 3 条，total 回填 3。
 	if err := svc.AddItems(ctx, task.ID, []string{"node:2", "node:2", "node:3"}); err != nil {
@@ -254,12 +254,12 @@ func TestStd02TimeoutStaleSweeps(t *testing.T) {
 	ctx := context.Background()
 
 	// 任务 A：整条任务很久没动（任务行判据）。
-	taskA := createTask(t, svc, TypeTrafficSync, []string{"node:1"}, 1)
+	taskA := createTask(t, svc, TypeDomainAction, []string{"node:1"}, 1)
 	mustExecTask(t, db, "UPDATE async_tasks SET status = ?, updated_at = ? WHERE id = ?",
 		StatusRunning, now.Add(-30*time.Minute), taskA.ID)
 
 	// 任务 B：任务行很新，但子项僵尸（子项级判据 —— 2026-10-31 的盲点）。
-	taskB := createTask(t, svc, TypeTrafficSync, []string{"node:2"}, 1)
+	taskB := createTask(t, svc, TypeDomainAction, []string{"node:2"}, 1)
 	if _, err := svc.ClaimItem(ctx, taskB.ID, "node:2"); err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +268,7 @@ func TestStd02TimeoutStaleSweeps(t *testing.T) {
 		now.Add(-30*time.Minute), taskB.ID)
 
 	// 任务 C：子项僵尸，但队列说它还在管（等退避）→ 必须豁免。
-	taskC := createTask(t, svc, TypeTrafficSync, []string{"node:3"}, 1)
+	taskC := createTask(t, svc, TypeDomainAction, []string{"node:3"}, 1)
 	if _, err := svc.ClaimItem(ctx, taskC.ID, "node:3"); err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +310,7 @@ func TestStd02RetryResetsFailedItems(t *testing.T) {
 	svc, db := newStd02Service(t, "retry", now)
 	ctx := context.Background()
 
-	task := createTask(t, svc, TypeTrafficSync, []string{"node:1"}, 2)
+	task := createTask(t, svc, TypeDomainAction, []string{"node:1"}, 2)
 	if _, err := svc.ClaimItem(ctx, task.ID, "node:1"); err != nil {
 		t.Fatal(err)
 	}
@@ -329,7 +329,7 @@ func TestStd02RetryResetsFailedItems(t *testing.T) {
 	}
 
 	// 成功任务不许重试（PHP 抛异常，Go 侧返回错误）。
-	okTask := createTask(t, svc, TypeTrafficSync, []string{"node:9"}, 1)
+	okTask := createTask(t, svc, TypeDomainAction, []string{"node:9"}, 1)
 	if _, err := svc.ClaimItem(ctx, okTask.ID, "node:9"); err != nil {
 		t.Fatal(err)
 	}
@@ -340,33 +340,6 @@ func TestStd02RetryResetsFailedItems(t *testing.T) {
 		t.Fatal("成功任务不应允许重试")
 	}
 }
-
-// TestStd02DispatchEnqueuesAndPersists：Dispatch 必须落库 + 交给队列。
-func TestStd02DispatchEnqueuesAndPersists(t *testing.T) {
-	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
-	svc, _ := newStd02Service(t, "dispatch", now)
-	ctx := context.Background()
-
-	rec := &recordingDispatcher{}
-	svc.Queue = rec
-	task := createTask(t, svc, TypeTrafficSync, []string{"node:1", "node:2"}, 2)
-	if err := svc.Dispatch(ctx, task, nil); err != nil {
-		t.Fatalf("Dispatch: %v", err)
-	}
-	if len(rec.jobs) != 2 {
-		t.Fatalf("派发了 %d 个单元，期望 2", len(rec.jobs))
-	}
-	for _, job := range rec.jobs {
-		if job.Kind != JobSyncNodeTraffic || job.TaskID != task.ID || job.NodeID == 0 {
-			t.Errorf("派发单元不对: %+v", job)
-		}
-	}
-}
-
-// recordingDispatcher 记录派发出去的单元。
-type recordingDispatcher struct{ jobs []JobPayload }
-
-func (r *recordingDispatcher) Enqueue(job JobPayload) { r.jobs = append(r.jobs, job) }
 
 // TestStd02UserItemBatches：用户批处理切片（node_init 批量下发）。
 func TestStd02UserItemBatches(t *testing.T) {
@@ -397,7 +370,7 @@ func TestStd02UserItemBatches(t *testing.T) {
 
 // TestStd02MetaAccessorsAndErrors：meta 读取与错误文案口径。
 func TestStd02MetaAccessorsAndErrors(t *testing.T) {
-	task := Task{Type: TypeTrafficSync, Meta: json.RawMessage(`{"user_id":12,"node_id":"34","note":"x"}`)}
+	task := Task{Type: TypeDomainAction, Meta: json.RawMessage(`{"user_id":12,"node_id":"34","note":"x"}`)}
 	if v := task.MetaInt("user_id"); v == nil || *v != 12 {
 		t.Errorf("MetaInt(user_id) = %v", v)
 	}
@@ -416,7 +389,7 @@ func TestStd02MetaAccessorsAndErrors(t *testing.T) {
 	if m := (Task{Meta: json.RawMessage("不是json")}).MetaMap(); len(m) != 0 {
 		t.Errorf("坏 meta 应返回空 map（不 panic），得到 %v", m)
 	}
-	if s := SummaryFor(TypeTrafficSync); s == "" {
+	if s := SummaryFor(TypeDomainAction); s == "" {
 		t.Error("SummaryFor(traffic_sync) 不能为空（后台要显示失败原因）")
 	}
 	if s := SummaryFor("未定义类型"); s == "" {

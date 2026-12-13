@@ -138,44 +138,13 @@ func (c *Collector) nodeUserCounts(ctx context.Context) (map[int64]int, error) {
 func (c *Collector) sampleNode(ctx context.Context, n nodeRow) (metrics.Snapshot, error) {
 	var snap metrics.Snapshot
 
-	if n.isXray() {
-		// 原生 xray：cpu/mem 由 agent 心跳维护（列可能为 NULL = 从未上报），mem 是百分比。
-		if n.CPU.Valid {
-			snap.CPU = n.CPU.Float64
-		}
-		if n.Mem.Valid {
-			snap.MemUsed = clampPercent(n.Mem.Float64) // 实测百分比
-			snap.MemTotal = metricsMemNoAbsolute       // 无绝对值
-		}
-		return snap, nil
+	// 原生 xray：cpu/mem 由 agent 心跳维护（列可能为 NULL = 从未上报），mem 是百分比。
+	if n.CPU.Valid {
+		snap.CPU = n.CPU.Float64
 	}
-
-	client, err := c.threeXUiClient(n)
-	if err != nil {
-		return snap, err
-	}
-
-	nodeCtx, cancel := context.WithTimeout(ctx, metricsNodeTimeout)
-	defer cancel()
-
-	health, err := client.HealthCheck(nodeCtx)
-	if err != nil {
-		return snap, err
-	}
-	if health.Mem != nil {
-		snap.MemUsed = clampPercent(*health.Mem) // 实测百分比
-		snap.MemTotal = metricsMemNoAbsolute    // 无绝对值
-	}
-	if cpu := numericOrNil(health.CPU); cpu != nil {
-		snap.CPU = *cpu
-	}
-
-	online, err := client.GetOnlineClients(nodeCtx)
-	if err != nil {
-		// 在线数拿不到不算整条失败：CPU/内存已经采到了，记录 0 并提示一句。
-		c.logf_("[metrics] 节点 #%d(%s) 在线客户端读取失败（本次 conns=0）: %v", n.ID, n.Name, err)
-	} else {
-		snap.Conns = len(online)
+	if n.Mem.Valid {
+		snap.MemUsed = clampPercent(n.Mem.Float64) // 实测百分比
+		snap.MemTotal = metricsMemNoAbsolute       // 无绝对值
 	}
 	return snap, nil
 }

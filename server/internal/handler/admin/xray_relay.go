@@ -52,61 +52,21 @@ func (d *NodeDomain) ensureRelay(c *gin.Context, source, target *NodeRecord, tar
 		CustomRemark: customRemark,
 	}
 
-	var plan xray.RelayPlan
-	if target.IsXray() {
-		inbound, err := d.store.XrayInboundByID(ctx, target.ID, targetInboundID)
-		if err != nil {
-			return nil, errRelay("目标入站不存在")
-		}
-		if !inbound.Enabled {
-			return nil, errRelay("目标入站未启用")
-		}
-		clientID, err := d.ensureXrayRelayClient(c, source, target, inbound)
-		if err != nil {
-			return nil, err
-		}
-		opts.TargetPort = inbound.Port
-		plan, err = xray.EnsureRelayForXrayInbound(toXrayInbound(inbound), clientID, opts)
-		if err != nil {
-			return nil, wrapRelayErr(err)
-		}
-	} else {
-		row, ok := findNodeInbound(target, int64(targetInboundID))
-		if !ok {
-			return nil, errRelay("目标节点的该入站不存在")
-		}
-		// 3x-ui 面板入站清单（端口 / tag / streamSettings 都在面板侧）。
-		stream := map[string]any{}
-		port := int64(0)
-		inboundTag := ""
-		inbounds, err := d.ops.ThreeXInbounds(ctx, target)
-		if err == nil {
-			for _, in := range inbounds {
-				if jsonInt(in["id"]) != row.InboundID {
-					continue
-				}
-				port = jsonInt(in["port"])
-				inboundTag = nodeScalarString(in["tag"])
-				if raw, ok := in["streamSettings"]; ok {
-					stream = normalizeThreeXStream(raw)
-				}
-				break
-			}
-		}
-		if port == 0 {
-			port = 443
-		}
-
-		email := truncateRunes("relay_"+uInt64String(source.ID)+"_"+uInt64String(uint64(row.InboundID)), 128)
-		clientID, err := d.ops.ThreeXEnsureRelayClient(ctx, target, row.InboundID, row.Protocol, email)
-		if err != nil {
-			return nil, err
-		}
-		opts.TargetPort = port
-		plan, err = xray.EnsureRelayForThreeXInbound(row.Protocol, row.InboundID, port, inboundTag, stream, clientID, opts)
-		if err != nil {
-			return nil, wrapRelayErr(err)
-		}
+	inbound, err := d.store.XrayInboundByID(ctx, target.ID, targetInboundID)
+	if err != nil {
+		return nil, errRelay("目标入站不存在")
+	}
+	if !inbound.Enabled {
+		return nil, errRelay("目标入站未启用")
+	}
+	clientID, err := d.ensureXrayRelayClient(c, source, target, inbound)
+	if err != nil {
+		return nil, err
+	}
+	opts.TargetPort = inbound.Port
+	plan, err := xray.EnsureRelayForXrayInbound(toXrayInbound(inbound), clientID, opts)
+	if err != nil {
+		return nil, wrapRelayErr(err)
 	}
 
 	tag := plan.Tag
@@ -199,59 +159,6 @@ func toXrayInbound(ib *XrayInboundRecord) xray.Inbound {
 		RealityPrivateKey: ib.RealityPrivateKey,
 	}
 	return out
-}
-
-// findNodeInbound 在节点入站里找某 inbound_id（3x-ui 的 inbound_id 是面板侧 id）。
-func findNodeInbound(n *NodeRecord, inboundID int64) (NodeInboundRecord, bool) {
-	for _, row := range n.Inbounds {
-		if row.InboundID == inboundID {
-			return row, true
-		}
-	}
-	return NodeInboundRecord{}, false
-}
-
-// normalizeThreeXStream 复刻 normalizeStream()：3x-ui 的 list 响应里 streamSettings
-// 可能是 JSON 字符串（历史版本为对象），统一成 map 供驱动组装。
-func normalizeThreeXStream(raw any) map[string]any {
-	switch t := raw.(type) {
-	case map[string]any:
-		return t
-	case string:
-		parsed, err := parseOrderedJS([]byte(t))
-		if err != nil {
-			return map[string]any{}
-		}
-		obj, ok := parsed.(*jsObj)
-		if !ok {
-			return map[string]any{}
-		}
-		out := make(map[string]any, len(obj.keys))
-		for i, k := range obj.keys {
-			out[k] = jsToNative(obj.vals[i])
-		}
-		return out
-	}
-	return map[string]any{}
-}
-
-// jsToNative 把保序结构转成普通 map/slice（driver 侧按 map[string]any 读）。
-func jsToNative(v any) any {
-	switch t := v.(type) {
-	case *jsObj:
-		out := make(map[string]any, len(t.keys))
-		for i, k := range t.keys {
-			out[k] = jsToNative(t.vals[i])
-		}
-		return out
-	case jsArr:
-		out := make([]any, len(t))
-		for i, item := range t {
-			out[i] = jsToNative(item)
-		}
-		return out
-	}
-	return v
 }
 
 // randByte 由 math/rand 提供（与 randomAlnum 同源，测试不要求可复现）。

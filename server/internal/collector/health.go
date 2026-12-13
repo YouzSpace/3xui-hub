@@ -113,71 +113,16 @@ func (c *Collector) markOffline(ctx context.Context, node nodeRow, cause error) 
 	return HealthResult{Status: "offline", Error: cause.Error()}, nil
 }
 
-// probeFor 构造探测函数（3x-ui 走面板 API，xray 走心跳新鲜度）。
+// probeFor 构造探测函数：xray 走心跳新鲜度。
 func (c *Collector) probeFor(node nodeRow) (healthProbe, error) {
-	switch {
-	case node.isXray():
-		driver := c.xrayDriver(node)
-		return func(ctx context.Context) probeResult {
-			h, err := driver.HealthCheck(ctx)
-			if err != nil {
-				return probeResult{Err: err}
-			}
-			return probeResult{Online: h.OK, Latency: h.LatencyMs}
-		}, nil
-	case node.DriverType == "" || node.DriverType == "3x-ui":
-		client, err := c.threeXUiClient(node)
+	driver := c.xrayDriver(node)
+	return func(ctx context.Context) probeResult {
+		h, err := driver.HealthCheck(ctx)
 		if err != nil {
-			return nil, err
+			return probeResult{Err: err}
 		}
-		return func(ctx context.Context) probeResult {
-			h, err := client.HealthCheck(ctx)
-			if err != nil {
-				return probeResult{Err: err}
-			}
-			return probeResult{
-				Online:  h.OK,
-				Latency: h.LatencyMs,
-				CPU:     numericOrNil(h.CPU),
-				Mem:     h.Mem,
-				NetSent: h.NetSent,
-				NetRecv: h.NetRecv,
-			}
-		}, nil
-	default:
-		return nil, errUnsupportedDriver(node.DriverType)
-	}
-}
-
-// numericOrNil 复刻 `is_numeric($v) ? (float) $v : null`（3x-ui 的 cpu 可能是数字/数字串）。
-func numericOrNil(v any) *float64 {
-	switch t := v.(type) {
-	case nil:
-		return nil
-	case float64:
-		return &t
-	case float32:
-		f := float64(t)
-		return &f
-	case int:
-		f := float64(t)
-		return &f
-	case int64:
-		f := float64(t)
-		return &f
-	case interface{ Float64() (float64, error) }:
-		if f, err := t.Float64(); err == nil {
-			return &f
-		}
-		return nil
-	case string:
-		f, err := strconv.ParseFloat(t, 64)
-		if err != nil {
-			return nil
-		}
-		return &f
-	}
-	return nil
+		return probeResult{Online: h.OK, Latency: h.LatencyMs}
+	}, nil
 }
 
 // applyHealth 复刻 HealthCheckService::apply()：写 status/latency（3x-ui 另写 cpu/mem/最后检查）。
@@ -463,6 +408,37 @@ func (c *Collector) xrayAgentSnapshot(ctx context.Context, node nodeRow) (*monit
 		CPU:  nonNegativeFloat(agent["cpu"]),
 		Mem:  nonNegativeFloat(agent["mem"]),
 	}, nil
+}
+
+// numericOrNil 复刻 `is_numeric($v) ? (float) $v : null`。
+func numericOrNil(v any) *float64 {
+	switch t := v.(type) {
+	case nil:
+		return nil
+	case float64:
+		return &t
+	case float32:
+		f := float64(t)
+		return &f
+	case int:
+		f := float64(t)
+		return &f
+	case int64:
+		f := float64(t)
+		return &f
+	case interface{ Float64() (float64, error) }:
+		if f, err := t.Float64(); err == nil {
+			return &f
+		}
+		return nil
+	case string:
+		f, err := strconv.ParseFloat(t, 64)
+		if err != nil {
+			return nil
+		}
+		return &f
+	}
+	return nil
 }
 
 // nonNegativeInt 复刻 MonitorService::nonNegativeInt()：非数值 → nil，负数 → nil。

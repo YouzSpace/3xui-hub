@@ -424,7 +424,7 @@ onBeforeUnmount(() => {
             <p>
               <span class="nm-node-sub">
                 {{ node.region ? regionName(node.region) : '未识别地区' }} ·
-                {{ node.driver_type === 'xray' ? 'xray 节点' : '面板节点' }}
+                xray 节点
               </span>
               <!-- agent 版本挂在副标题这一行的右端：点 + 版本号作为一组右对齐，
                    与 manifest 不一致时版本号标黄。 -->

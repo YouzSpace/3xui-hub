@@ -1,4 +1,4 @@
-﻿<template>
+<template>
   <div class="email-page">
     <div class="email-head">
       <h1 class="email-title">邮箱配置</h1>
@@ -1100,7 +1100,7 @@ const SCENES = [
   {
     key: 'traffic_exhausted',
     name: '流量用尽',
-    desc: '用户流量跑满、3x-ui 流量被关闭时发一封。每自然月最多一封。',
+    desc: '用户流量跑满、节点流量被关闭时发一封。每自然月最多一封。',
   },
   {
     key: 'traffic_almost',

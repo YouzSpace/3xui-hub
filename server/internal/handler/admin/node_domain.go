@@ -130,7 +130,6 @@ func (d *NodeDomain) Register(r gin.IRouter) {
 	r.DELETE("/nodes/third-party/:sub", d.thirdPartyDestroy)
 
 	// 探测入站（固定路径；PHP 写在 /nodes/{node} 之后，但方法不同不冲突）
-	r.POST("/nodes/probe-inbounds", d.probeInbounds)
 
 	r.GET("/nodes/:node", d.nodeShow)
 	r.PUT("/nodes/:node", d.nodeUpdate)

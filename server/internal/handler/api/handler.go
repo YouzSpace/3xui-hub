@@ -26,12 +26,10 @@ type Handler struct {
 	// tokenTTL 是 access_token 有效期（契约 §4：30 天）。
 	tokenTTL time.Duration
 
-	limiter        *rateLimiter
-	sharedExits    *sharedExitDetector // 共享出口（CDN 未还原真实 IP / 大 NAT）检测
-	captchaSecret  []byte
-	provisioner    Provisioner
-	protocolSwitch ProtocolSwitcher
-	logger         *log.Logger
+	limiter       *rateLimiter
+	sharedExits   *sharedExitDetector // 共享出口（CDN 未还原真实 IP / 大 NAT）检测
+	captchaSecret []byte
+	logger        *log.Logger
 	// db 是站点配置背后的连接池，只给人机验证入口开关的升级补写用
 	// （EnsureCaptchaScopeDefaults 要事务写，store 接口没有这个能力）。可为 nil。
 	db *sql.DB
@@ -50,9 +48,6 @@ type Deps struct {
 	Cache  Cache
 	Config *config.Config
 	Mailer Mailer
-	// Provisioner / ProtocolSwitch 可为 nil：注册照常成功（只记日志）、协议切换返回 500 文案。
-	Provisioner    Provisioner
-	ProtocolSwitch ProtocolSwitcher
 	// UserHub 是用户端下行消息通道；为空时自建一个（WS 端点与管理端推送需
 	// 共用同一实例，生产由 cmd/server 建好传进来）。
 	UserHub *UserHub
@@ -85,17 +80,15 @@ func New(d Deps) *Handler {
 	}
 
 	h := &Handler{
-		store:          d.Store,
-		cache:          d.Cache,
-		cfg:            d.Config,
-		mailer:         d.Mailer,
-		bcryptCost:     d.Config.BcryptRounds,
-		tokenTTL:       30 * 24 * time.Hour,
-		now:            now,
-		provisioner:    d.Provisioner,
-		protocolSwitch: d.ProtocolSwitch,
-		logger:         logger,
-		db:             d.DB,
+		store:      d.Store,
+		cache:      d.Cache,
+		cfg:        d.Config,
+		mailer:     d.Mailer,
+		bcryptCost: d.Config.BcryptRounds,
+		tokenTTL:   30 * 24 * time.Hour,
+		now:        now,
+		logger:     logger,
+		db:         d.DB,
 	}
 	if h.bcryptCost < 4 || h.bcryptCost > 31 {
 		h.bcryptCost = 12
@@ -140,7 +133,6 @@ func (h *Handler) Register(r gin.IRouter) {
 	auth := r.Group("", h.AuthMiddleware())
 	auth.GET("/api/me", h.handleMe)
 	auth.GET("/api/nodes", h.handleNodes)
-	auth.POST("/api/protocol", h.handleProtocol)
 	auth.GET("/api/_auth_check", h.handleAuthCheck)
 
 	// 用户端下行消息通道（WebSocket，自带 access_token 鉴权，故不套 AuthMiddleware）。

@@ -35,13 +35,6 @@ type fakeCollector struct {
 	lastReset time.Time
 }
 
-func (f *fakeCollector) RunTrafficSync(context.Context) (collector.TrafficSyncResult, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.traffic++
-	return collector.TrafficSyncResult{}, nil
-}
-
 func (f *fakeCollector) ScanBans(context.Context) (collector.BanScanResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -137,7 +130,6 @@ func TestStd02DefaultJobsRegistry(t *testing.T) {
 
 	// 用户直接感知的几条必须在，并且档位与 console.php 对齐。
 	want := map[string]string{
-		NameTrafficSync:          SpecEveryFiveMinutes,
 		NameBanCheck:             SpecEveryFiveMinutes,
 		NameHealthCheck:          SpecEveryFiveMinutes,
 		NameMonthlyResetTraffic:  SpecDaily0000,
@@ -185,7 +177,6 @@ func TestStd02DefaultJobsCollectorWiring(t *testing.T) {
 		want func() int
 		what string
 	}{
-		{NameTrafficSync, func() int { return fc.traffic }, "RunTrafficSync"},
 		{NameBanCheck, func() int { return fc.bans }, "ScanBans"},
 		{NameHealthCheck, func() int { return fc.health }, "CheckAllEnabled"},
 		{NameMonthlyResetTraffic, func() int { return fc.reset }, "MonthlyReset"},
@@ -254,7 +245,7 @@ func TestStd02DefaultJobsMissingDeps(t *testing.T) {
 	jobs := DefaultJobs(Deps{})
 	ctx := context.Background()
 
-	for _, name := range []string{NameTrafficSync, NameBanCheck, NameHealthCheck, NameMonthlyResetTraffic} {
+	for _, name := range []string{NameBanCheck, NameHealthCheck, NameMonthlyResetTraffic} {
 		err := jobByName(t, jobs, name).Run(ctx)
 		if err == nil {
 			t.Errorf("%s 在 collector 缺失时必须返回错误（否则用户以为在同步，其实什么都没做）", name)
@@ -326,7 +317,7 @@ func TestStd02DefaultJobsCertAndCondition(t *testing.T) {
 // TestStd02ConditionAndToggleDefaults：ConditionChecker 与开关的缺省口径。
 func TestStd02ConditionAndToggleDefaults(t *testing.T) {
 	chk := ConditionChecker(nil)
-	for _, name := range []string{NameTrafficSync, NameDataRetention, "unknown-task"} {
+	for _, name := range []string{NameDataRetention, "unknown-task"} {
 		ok, err := chk(context.Background(), name)
 		if err != nil || !ok {
 			t.Errorf("%s 无条件任务应恒 true，实际 ok=%v err=%v", name, ok, err)

@@ -90,7 +90,7 @@ func TestStd02TickSkipsWhenToggleOff(t *testing.T) {
 	s, _ := std02Scheduler(t, db, now, toggle)
 
 	s.tick(context.Background(), Job{
-		Name: NameTrafficSync,
+		Name: "traffic-sync",
 		Run:  func(context.Context) error { atomic.AddInt64(&ran, 1); return nil },
 	})
 
@@ -111,7 +111,7 @@ func TestStd02TickToggleErrorStillRuns(t *testing.T) {
 	s, logs := std02Scheduler(t, db, now, toggle)
 
 	s.tick(context.Background(), Job{
-		Name: NameTrafficSync,
+		Name: "traffic-sync",
 		Run:  func(context.Context) error { atomic.AddInt64(&ran, 1); return nil },
 	})
 
@@ -173,7 +173,7 @@ func TestStd02TickWithoutOverlapping(t *testing.T) {
 	release := make(chan struct{})
 	var calls int64
 	job := Job{
-		Name:           NameTrafficSync,
+		Name:           "traffic-sync",
 		WithoutOverlap: true,
 		Run: func(context.Context) error {
 			atomic.AddInt64(&calls, 1)
@@ -197,7 +197,7 @@ func TestStd02TickWithoutOverlapping(t *testing.T) {
 	<-done
 	// 跑完之后锁要自动放开。
 	s.tick(context.Background(), Job{
-		Name:           NameTrafficSync,
+		Name:           "traffic-sync",
 		WithoutOverlap: true,
 		Run:            func(context.Context) error { atomic.AddInt64(&calls, 1); return nil },
 	})
@@ -252,9 +252,9 @@ func TestStd02RunRecordsKeepLatestFive(t *testing.T) {
 	ctx := context.Background()
 
 	for i := 0; i < 8; i++ {
-		s.tick(ctx, Job{Name: NameTrafficSync, Run: func(context.Context) error { return nil }})
+		s.tick(ctx, Job{Name: "traffic-sync", Run: func(context.Context) error { return nil }})
 	}
-	if n := countRows(t, db, "SELECT COUNT(*) FROM scheduled_task_runs WHERE command = ?", NameTrafficSync); n != 5 {
+	if n := countRows(t, db, "SELECT COUNT(*) FROM scheduled_task_runs WHERE command = ?", "traffic-sync"); n != 5 {
 		t.Fatalf("运行记录 = %d 条，期望只留 5 条", n)
 	}
 	// 别的命令不受影响（每命令独立计数）。
@@ -383,7 +383,7 @@ func TestStd02ConditionCheckerWithSQLLookups(t *testing.T) {
 	ctx := context.Background()
 	chk := ConditionChecker(&SQLLookups{DB: db})
 
-	for _, name := range []string{NameTrafficSync, NameBanCheck, NameDataRetention} {
+	for _, name := range []string{"traffic-sync", NameBanCheck, NameDataRetention} {
 		ok, err := chk(ctx, name)
 		if err != nil || !ok {
 			t.Errorf("%s 无条件任务必须恒 true（不能被状态页隐藏），实际 %v/%v", name, ok, err)

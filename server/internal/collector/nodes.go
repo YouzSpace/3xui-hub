@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 
-	"controlhub-server/internal/driver/threexui"
 	"controlhub-server/internal/driver/xray"
 )
 
@@ -41,13 +40,9 @@ type nodeRow struct {
 	Mem sql.NullFloat64
 }
 
-// isXray 对应 Node::isXray(): `($driver_type ?? '3x-ui') === 'xray'`。
+// isXray 报告节点是否走裸内核。3x-ui 兼容层移除后，空 driver_type 也按 xray 处理。
 func (n nodeRow) isXray() bool {
-	t := n.DriverType
-	if t == "" {
-		t = "3x-ui"
-	}
-	return t == "xray"
+	return n.DriverType == "" || n.DriverType == "xray"
 }
 
 const nodeColumns = "id, name, host, port, scheme, web_base_path, username, password, api_key, " +
@@ -67,7 +62,7 @@ func scanNode(sc interface{ Scan(...any) error }) (nodeRow, error) {
 	}
 	n.Enabled = enabled != 0
 	n.VerifySSL = verify != 0
-	n.DriverType = "3x-ui"
+	n.DriverType = "xray"
 	if driverTypeOrNull.Valid && driverTypeOrNull.String != "" {
 		n.DriverType = driverTypeOrNull.String
 	}
@@ -105,27 +100,6 @@ func (c *Collector) enabledNodes(ctx context.Context) ([]nodeRow, error) {
 		out = append(out, n)
 	}
 	return out, rows.Err()
-}
-
-// threeXUiClient 由节点行构造 3x-ui 客户端（严格解密 password / api_key）。
-func (c *Collector) threeXUiClient(n nodeRow) (*threexui.Client, error) {
-	row := threexui.NodeRow{
-		Scheme:      n.Scheme,
-		Host:        n.Host,
-		Port:        int(n.Port),
-		WebBasePath: n.WebBasePath,
-		Username:    n.Username,
-		VerifySSL:   n.VerifySSL,
-	}
-	if n.Password.Valid {
-		v := n.Password.String
-		row.PasswordCipher = &v
-	}
-	if n.APIKey.Valid {
-		v := n.APIKey.String
-		row.APIKeyCipher = &v
-	}
-	return threexui.NewForNode(row, c.key)
 }
 
 // xrayDriver 由节点行构造 xray 驱动（数据来源走本包实现的 xraySource）。
@@ -363,20 +337,16 @@ func errUnsupportedDriver(driverType string) error {
 	return fmt.Errorf("Unsupported node driver: %s", driverType)
 }
 
-// NodeDriver 是启用节点的驱动句柄（供 P8a 用户域下发复用，避免 handler 层自己构造驱动）。
+// NodeDriver 是启用节点的驱动句柄（供用户域下发复用，避免 handler 层自己构造驱动）。
 type NodeDriver struct {
 	NodeID int64
-	// Status 是节点最近一次健康检查的状态（online / offline / 空）。
-	// 下发前据此跳过离线的 3x-ui 节点：对离线节点发 HTTP 只能干等超时。
-	Status string
-	ThreeX *threexui.Client // 非空 = 3x-ui 节点（driver_type 空也归 3x-ui）
-	Xray   *xray.Driver     // 非空 = xray 节点
+	Xray   *xray.Driver // 非空 = xray 节点
 }
 
-// NodeDrivers 返回全部启用节点的驱动句柄（3x-ui 直连客户端 / xray 指令驱动）。
+// NodeDrivers 返回全部启用节点的 xray 驱动句柄。
 //
-// 供 cmd/server 组装 UserPanelOps（建号/重置/开关/删号遍历节点下发）复用；
-// 各驱动内部已带好解密凭据（3x-ui）与 Source/Enqueuer（xray）。
+// 供 cmd/server 组装 UserPanelOps（建号/开关/删号遍历节点下发）复用；
+// 驱动内部已带好 Source/Enqueuer。
 func (c *Collector) NodeDrivers(ctx context.Context) ([]NodeDriver, error) {
 	nodes, err := c.enabledNodes(ctx)
 	if err != nil {
@@ -384,26 +354,9 @@ func (c *Collector) NodeDrivers(ctx context.Context) ([]NodeDriver, error) {
 	}
 	out := make([]NodeDriver, 0, len(nodes))
 	for _, n := range nodes {
-		nd := NodeDriver{NodeID: n.ID, Status: n.Status}
-		if n.isXray() {
-			nd.Xray = c.xrayDriver(n)
-		} else {
-			client, err := c.threeXUiClient(n)
-			if err != nil {
-				return nil, fmt.Errorf("构造节点 #%d 3x-ui 客户端失败: %w", n.ID, err)
-			}
-			nd.ThreeX = client
-		}
-		out = append(out, nd)
+		out = append(out, NodeDriver{NodeID: n.ID, Xray: c.xrayDriver(n)})
 	}
 	return out, nil
-}
-
-// InboundIDs 返回该节点上协议匹配的 3x-ui 入站 ID（对齐 Node::inboundIdsFor）。
-//
-// 供 cmd/server 组装 UserPanelOps 时给 3x-ui 节点取 inboundIds（AddClient/AttachClient 入参）。
-func (c *Collector) InboundIDs(ctx context.Context, nodeID int64, protocol string) ([]int64, error) {
-	return c.inboundIDsFor(ctx, nodeID, protocol)
 }
 
 // NodeHasHysteriaInbound 报告该裸内核节点是否有启用的 hysteria 入站。

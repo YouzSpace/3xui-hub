@@ -10,7 +10,6 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -81,8 +80,6 @@ func (e *UserExtras) WithNodeRebuild(ops admin.UserPanelOps, users admin.AdminUs
 
 // Register 挂补充路由（需在 api.auth 中间件内）。
 func (e *UserExtras) Register(r gin.IRouter) {
-	r.POST("/api/sync-traffic", e.handleSyncTraffic)
-	r.GET("/api/sync-traffic/status", e.handleSyncTrafficStatus)
 	r.GET("/api/invite/me", e.handleInviteMe)
 	r.POST("/api/discount/check", e.handleDiscountCheck)
 	// 用户自助重置订阅（换 token + uuid，旧链接失效；不动登录态）。见 user_reset_subscription.go。
@@ -93,112 +90,6 @@ func (e *UserExtras) Register(r gin.IRouter) {
 	r.POST("/api/redeem", e.handleRedeem)
 	// 邀请返佣：比例 + 累计返佣 + 被邀请人列表（见 affiliate_handlers.go）。
 	r.GET("/api/affiliate", e.handleAffiliate)
-}
-
-// handleSyncTraffic 对齐 ApiUserController::syncTraffic。
-//
-// 走 task.Service.FindOrCreateTrafficSync(nodeIDs, "user", uid, uid)：按用户去重在途
-// 任务，Create 拆 items 后 Dispatch 派发 SyncNodeTrafficJob（meta.user_id 只同步本用户）。
-//
-// ⚠️ 开关 USER_SYNC_TRAFFIC_ENABLED（默认 false=关闭）：用户端「同步流量」入口已于
-// 2026-11-08 隐藏（Dashboard.vue），这里同步把接口堵上，防止有人直接构造请求反复建
-// traffic_sync 任务刷爆队列。管理员端 /admin-api/sync-traffic 不受影响，仍可正常用。
-// 需要恢复时在 .env 加 USER_SYNC_TRAFFIC_ENABLED=true 并重启服务。
-func (e *UserExtras) handleSyncTraffic(c *gin.Context) {
-	if !userSyncTrafficEnabled() {
-		fail(c, "该功能已关闭", 403)
-		return
-	}
-
-	// 支付操作组限流（安全改造 2026-12）：按用户 id / IP 每分 rate_payment_ops_per_minute。
-	// 与 payment.go 的 status/retry/create-reset 共用同一套计数。
-	ctx := c.Request.Context()
-	limits := e.handler.loadRateLimits(ctx)
-	if blocked, err := e.handler.paymentOpsBlocked(ctx, c, limits); err != nil {
-		e.handler.logger.Printf("sync-traffic 限流查询失败: %v", err)
-	} else if blocked {
-		failStatus(c, rateTooOftenMsg, 429, http.StatusTooManyRequests)
-		return
-	}
-	if err := e.handler.recordPaymentOps(ctx, c, limits); err != nil {
-		e.handler.logger.Printf("sync-traffic 记数失败: %v", err)
-	}
-
-	u := currentUser(c)
-
-	nodeIDs, err := e.enabledNodeIDs(c.Request.Context())
-	if err != nil {
-		fail(c, "服务器错误", 500)
-		return
-	}
-
-	uid := int64(u.ID)
-	subjectType := "user"
-	t, created, err := e.async.FindOrCreateTrafficSync(c.Request.Context(), nodeIDs,
-		&subjectType, &uid, &uid)
-	if err != nil {
-		fail(c, "服务器错误", 500)
-		return
-	}
-	msg := "同步任务已提交"
-	if !created {
-		msg = "已有同步任务正在执行"
-	}
-	success(c, jo("task_id", t.ID, "status", t.Status,
-		"queued_nodes", len(nodeIDs), "already_running", !created), msg)
-}
-
-// enabledNodeIDs 取启用的节点 id（PHP Node::where('enabled', true)->pluck('id')）。
-func (e *UserExtras) enabledNodeIDs(ctx context.Context) ([]int64, error) {
-	rows, err := e.db.QueryContext(ctx, "SELECT id FROM nodes WHERE enabled = 1")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	nodeIDs := make([]int64, 0, 16)
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err == nil {
-			nodeIDs = append(nodeIDs, id)
-		}
-	}
-	return nodeIDs, rows.Err()
-}
-
-// handleSyncTrafficStatus 对齐 ApiUserController::syncTaskStatus。
-func (e *UserExtras) handleSyncTrafficStatus(c *gin.Context) {
-	u := currentUser(c)
-
-	var taskID int64
-	var status string
-	err := e.db.QueryRowContext(c.Request.Context(),
-		"SELECT id, status FROM async_tasks WHERE subject_type = 'user' AND subject_id = ? AND type = 'traffic_sync' ORDER BY id DESC LIMIT 1",
-		u.ID).Scan(&taskID, &status)
-	if err == sql.ErrNoRows {
-		success(c, jo("task_id", nil, "status", "none"))
-		return
-	}
-	if err != nil {
-		fail(c, "服务器错误", 500)
-		return
-	}
-
-	success(c, jo("task_id", taskID, "status", status))
-}
-
-// userSyncTrafficEnabled 是「用户端同步流量」功能开关。
-//
-// 默认关闭（false）：环境变量 USER_SYNC_TRAFFIC_ENABLED 只有显式写成 true/1/on
-// 才开放。放在环境变量而不是 site_configs，是为了**不改数据库、不加后台 UI**
-// 就能一键关停 —— 真要开放时改 .env 重启一次即可。
-func userSyncTrafficEnabled() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("USER_SYNC_TRAFFIC_ENABLED"))) {
-	case "1", "true", "on", "yes":
-		return true
-	default:
-		return false
-	}
 }
 
 // handleInviteMe 对齐 ApiDiscountController::myInvite（老 PHP 版逐字段复刻）。

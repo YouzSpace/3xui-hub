@@ -5,11 +5,11 @@ package admin
 
 import (
 	"context"
+	"controlhub-server/internal/driver/xray"
 	"net"
 	"sort"
 	"strconv"
 	"strings"
-	"controlhub-server/internal/driver/xray"
 
 	"github.com/gin-gonic/gin"
 )
@@ -212,17 +212,11 @@ func presentRealityRegistered(n *NodeRecord) bool {
 // 这里同样按入站出现顺序建键，避免多协议节点输出顺序与 PHP 不一致。
 func presentNodeInbounds(n *NodeRecord) *jsObj {
 	grouped := jo()
-	if n.IsXray() {
-		for _, ib := range n.XrayInbounds {
-			if !ib.Enabled {
-				continue
-			}
-			nodeAppendInboundID(grouped, ib.Protocol, ib.ID)
+	for _, ib := range n.XrayInbounds {
+		if !ib.Enabled {
+			continue
 		}
-		return grouped
-	}
-	for _, ib := range n.Inbounds {
-		nodeAppendInboundID(grouped, ib.Protocol, ib.InboundID)
+		nodeAppendInboundID(grouped, ib.Protocol, ib.ID)
 	}
 	return grouped
 }
@@ -241,7 +235,7 @@ func nodeAppendInboundID(grouped *jsObj, protocol string, id any) {
 
 func nodeDriverTypeOfRecord(n *NodeRecord) string {
 	if n.DriverType == "" {
-		return "3x-ui"
+		return "xray"
 	}
 	return n.DriverType
 }
@@ -439,7 +433,7 @@ func (d *NodeDomain) validateNode(c *gin.Context, input map[string]any, forUpdat
 	}
 
 	v := newNodeValidator(ctxOf(c), input)
-	v.field("driver_type", "sometimes", "in:3x-ui,xray")
+	v.field("driver_type", "sometimes", "in:xray")
 	v.field("name", nameRule, "string", "max:120")
 	v.field("host", hostRule, "string", "max:200")
 	// issue #88：IPv6 入口地址（可选）。裸地址或域名，长度上限与 host 一致。
@@ -478,7 +472,7 @@ func (d *NodeDomain) validateNode(c *gin.Context, input map[string]any, forUpdat
 }
 
 // changesInitConfiguration 对齐 changesInitConfiguration()：连接信息或入站是否变化。
-func (d *NodeDomain) changesInitConfiguration(n *NodeRecord, input map[string]any, inboundsPresent bool, inbounds map[string][]int64) bool {
+func (d *NodeDomain) changesInitConfiguration(n *NodeRecord, input map[string]any) bool {
 	for _, field := range []string{"host", "port", "scheme", "web_base_path", "username", "password", "api_key", "verify_ssl"} {
 		val, present := input[field]
 		if !present {
@@ -508,23 +502,6 @@ func (d *NodeDomain) changesInitConfiguration(n *NodeRecord, input map[string]an
 		}
 	}
 
-	if !inboundsPresent {
-		return false
-	}
-	// 遍历「节点上实际有的协议 ∪ 表单里提交的协议」，不能写死 vless/trojan：
-	// 否则只改 hy2 等新协议入站时判不出配置变化，保存被当成「无改动」。
-	protos := map[string]bool{}
-	for _, ni := range n.Inbounds {
-		protos[ni.Protocol] = true
-	}
-	for proto := range inbounds {
-		protos[proto] = true
-	}
-	for proto := range protos {
-		if !int64SetsEqual(nodeInboundIDs(n, proto), inbounds[proto]) {
-			return true
-		}
-	}
 	return false
 }
 
@@ -581,18 +558,6 @@ func phpTruthyValue(v any) bool {
 	return nodeTruthy(v) || phpNumericPasses(v) && phpNumberOf(v) != 0
 }
 
-// nodeInboundIDs 取节点某协议已挂的入站（升序）。
-func nodeInboundIDs(n *NodeRecord, proto string) []int64 {
-	out := []int64{}
-	for _, ib := range n.Inbounds {
-		if ib.Protocol == proto {
-			out = append(out, ib.InboundID)
-		}
-	}
-	sortInt64s(out)
-	return out
-}
-
 // sortInt64s 升序排序（PHP sort() 对整数数组）。
 func sortInt64s(v []int64) {
 	for i := 1; i < len(v); i++ {
@@ -621,12 +586,12 @@ func int64SetsEqual(a, b []int64) bool {
 
 // ---- 表单取值 ----
 
-// nodeDriverTypeOf 取表单里的 driver_type（缺省 '3x-ui'）。
+// nodeDriverTypeOf 取表单里的 driver_type（缺省 'xray'）。
 func nodeDriverTypeOf(input map[string]any) string {
 	if s, ok := inputString(input["driver_type"]); ok && s != "" {
 		return s
 	}
-	return "3x-ui"
+	return "xray"
 }
 
 // nodeStringField 取字符串字段（缺失 → 空串）。
