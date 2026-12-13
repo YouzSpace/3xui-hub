@@ -160,7 +160,51 @@ func bootstrap() (*httpx.App, *sql.DB, error) {
 		return nil, nil, err
 	}
 
+	// 3x-ui 面板兼容层已下线：库里若还留着面板节点，它们不会有任何采集/下发行为
+	// （驱动、订阅、对账全部只认裸内核）。启动时明确报出来，别让人以为是节点掉线。
+	if err := reportUnsupportedNodes(db); err != nil {
+		log.Printf("[startup] 检查历史 3x-ui 节点失败: %v", err)
+	}
+
 	return httpx.NewApp(db, cfg), db, nil
+}
+
+// reportUnsupportedNodes 在启动日志里点名「不是 xray 驱动的历史节点」。
+//
+// 只告警、不阻断启动、不改数据：老实例升级后这些节点仍在库里，管理员需要自己决定
+// 是迁移成裸内核节点还是删掉。静默忽略会让「节点列表里有一台永远离线」无从解释。
+func reportUnsupportedNodes(db *sql.DB) error {
+	rows, err := db.Query(
+		"SELECT id, name, COALESCE(driver_type, '') FROM nodes WHERE driver_type IS NULL OR driver_type <> 'xray' ORDER BY id")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	var count int
+	for rows.Next() {
+		var (
+			id     int64
+			name   string
+			driver string
+		)
+		if err := rows.Scan(&id, &name, &driver); err != nil {
+			return err
+		}
+		if driver == "" {
+			driver = "(空)"
+		}
+		log.Printf("[startup] 节点 #%d %q 的 driver_type=%s：3x-ui 面板兼容已下线，"+
+			"该节点不会被采集/下发，请迁移为裸内核节点或删除", id, name, driver)
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if count > 0 {
+		log.Printf("[startup] 共 %d 个非 xray 节点不受支持（仅告警，不影响启动）", count)
+	}
+	return nil
 }
 
 // newRouter 构建 gin 引擎并注册路由。单独拆出来便于单测/健康检查复用。
