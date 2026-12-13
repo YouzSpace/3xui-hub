@@ -107,6 +107,13 @@ func newRegion05Schema(t *testing.T, schema string) *sql.DB {
 			PRIMARY KEY (user_id, node_id),
 			KEY idx_node (node_id)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+		`CREATE TABLE node_group_legacy (
+			node_id bigint unsigned NOT NULL,
+			user_id bigint unsigned NOT NULL,
+			created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (node_id, user_id),
+			KEY idx_user (user_id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 		`CREATE TABLE users (
 			id bigint unsigned NOT NULL AUTO_INCREMENT,
 			plan_id bigint unsigned DEFAULT NULL,
@@ -208,19 +215,30 @@ func dispatchRegion05(t *testing.T, db *sql.DB, userID uint64) (int64, []int64) 
 	return pending, ids
 }
 
-// 用例 1：用户没有任何绑定 → 保持老行为，3 个 enabled 节点各派一个。
+// 用例 1：均衡组默认不下发 —— 用户没有任何绑定、也不在存量名单时，一个都不派。
+// 一旦进入存量名单（升级保护的老用户），仍按原可见性派 3 个 enabled 节点。
 // 同时给另一个用户造绑定，证明「无绑定」是按当前用户判的，不是全表有没有绑定。
-func TestRegion05DispatchUnboundUserGetsAllEnabledNodes(t *testing.T) {
+func TestRegion05DispatchUnboundUserGetsNothingUnlessLegacy(t *testing.T) {
 	db := newRegion05Schema(t, "ch_region05_all")
 	seedRegion05(t, db)
 
 	const userID = 1001
-	// 干扰数据：另一个用户绑了 1 个节点，不能影响 userID 的全量派发。
+	// 干扰数据：另一个用户绑了 1 个节点，不能影响 userID 的判定。
 	bindRegion05(t, db, 2002, 1)
 
+	// ① 无绑定、无存量 → 0（均衡组默认不下发；新用户由建号链路 scheduler.Assign 绑 1 台后才有）。
+	if count, ids := dispatchRegion05(t, db, userID); count != 0 {
+		t.Fatalf("无绑定用户应派发 0 个 job（均衡组默认不下发），实际 %d 个（节点 %v）", count, ids)
+	}
+
+	// ② 放进存量名单（升级保护的老用户）→ 3 个 enabled 节点（enabled=0 的 4 不派）。
+	if _, err := db.Exec("INSERT INTO node_group_legacy (node_id, user_id) VALUES (1, ?), (2, ?), (3, ?), (4, ?)",
+		userID, userID, userID, userID); err != nil {
+		t.Fatalf("写存量名单失败: %v", err)
+	}
 	count, ids := dispatchRegion05(t, db, userID)
 	if count != 3 {
-		t.Fatalf("无绑定用户应派发 3 个 job，实际 %d 个（节点 %v）", count, ids)
+		t.Fatalf("存量名单用户应派发 3 个 job，实际 %d 个（节点 %v）", count, ids)
 	}
 	want := []int64{1, 2, 3}
 	if len(ids) != len(want) {

@@ -147,6 +147,13 @@ func newStd02SubDB(t *testing.T, caseName string) (*sql.DB, string) {
 			PRIMARY KEY (user_id, node_id),
 			KEY idx_node (node_id)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+		`CREATE TABLE IF NOT EXISTS node_group_legacy (
+			node_id bigint unsigned NOT NULL,
+			user_id bigint unsigned NOT NULL,
+			created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (node_id, user_id),
+			KEY idx_user (user_id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	} {
 		if _, err := db.Exec(ddl); err != nil && !isDuplicateDDLError(err) {
 			t.Fatalf("补列失败（%s）: %v", ddl, err)
@@ -158,7 +165,6 @@ func newStd02SubDB(t *testing.T, caseName string) (*sql.DB, string) {
 	}
 	return db, schema
 }
-
 
 // isDuplicateDDLError 判断「列/表/索引已存在」这类幂等补列可忽略的错误。
 func isDuplicateDDLError(err error) bool {
@@ -220,38 +226,40 @@ func TestStd02SubBoundUserOnlySeesOwnNode(t *testing.T) {
 	svc.Now = func() time.Time { return time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC) }
 	svc.Logf = func(string, ...any) {}
 
-	for _, c := range []struct {
-		token      string
-		wantHost   string
-		bannedHost string
-	}{
-		{"tok-user1", "jp.example.com", "us.example.com"},
-		{"tok-user2", "us.example.com", ""},
-	} {
-		user, err := repo.UserByToken(ctx, c.token)
-		if err != nil || user == nil {
-			t.Fatalf("查用户 %s 失败: %v", c.token, err)
-		}
-		body, err := svc.Generate(ctx, user, FormatClash)
-		if err != nil {
-			t.Fatalf("%s 生成订阅失败: %v", c.token, err)
-		}
-		if !strings.Contains(body, c.wantHost) {
-			t.Errorf("%s 的订阅里没有自己的节点 %s:\n%s", c.token, c.wantHost, body)
-		}
-		if c.bannedHost != "" && strings.Contains(body, c.bannedHost) {
-			t.Errorf("%s 的订阅里出现了别人的节点 %s（绑定过滤失效）:\n%s", c.token, c.bannedHost, body)
-		}
+	// 用户 1 只绑日本节点 → 只看到自己的 jp，看不到别人的 us（绑定过滤）。
+	user1, err := repo.UserByToken(ctx, "tok-user1")
+	if err != nil || user1 == nil {
+		t.Fatalf("查用户 tok-user1 失败: %v", err)
+	}
+	body1, err := svc.Generate(ctx, user1, FormatClash)
+	if err != nil {
+		t.Fatalf("tok-user1 生成订阅失败: %v", err)
+	}
+	if !strings.Contains(body1, "jp.example.com") {
+		t.Errorf("tok-user1 的订阅里没有自己的节点 jp.example.com:\n%s", body1)
+	}
+	if strings.Contains(body1, "us.example.com") {
+		t.Errorf("tok-user1 的订阅里出现了别人的节点 us.example.com（绑定过滤失效）:\n%s", body1)
 	}
 
-	// 用户 2 无绑定 → 老行为：两台都可见。
+	// 用户 2 无绑定、也不在存量名单 → 新模型：均衡组默认不下发，两台都不给。
 	user2, _ := repo.UserByToken(ctx, "tok-user2")
 	body2, err := svc.Generate(ctx, user2, FormatClash)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(body2, "jp.example.com") {
-		t.Error("无绑定用户应能看到全部节点（升级后老行为不变）")
+	if strings.Contains(body2, "jp.example.com") || strings.Contains(body2, "us.example.com") {
+		t.Errorf("无绑定且无存量用户不应看到均衡组节点:\n%s", body2)
+	}
+
+	// 把用户 2 放进存量名单（升级保护的老用户）→ 两台都恢复可见。
+	subMustExec(t, db, "INSERT INTO node_group_legacy (node_id, user_id) VALUES (10, 2), (20, 2)")
+	body2, err = svc.Generate(ctx, user2, FormatClash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body2, "jp.example.com") || !strings.Contains(body2, "us.example.com") {
+		t.Errorf("存量名单里的老用户应能看到两台节点:\n%s", body2)
 	}
 }
 
@@ -268,6 +276,8 @@ func TestStd02SubOfflineNodeExcluded(t *testing.T) {
 	addXrayNode(t, db, 10, "在线节点", "online.example.com", 1)
 	addXrayNode(t, db, 20, "离线节点", "offline.example.com", 2)
 	subMustExec(t, db, "UPDATE nodes SET status = 'offline' WHERE id = 20")
+	// 用户绑到两台（含离线那台）；离线节点必须被过滤掉，只剩在线节点。
+	subMustExec(t, db, "INSERT INTO user_nodes (user_id, node_id) VALUES (1, 10), (1, 20)")
 
 	repo := NewSQLRepository(db, nil)
 	nodes, err := repo.SubscribableNodes(ctx, "vless", 1)

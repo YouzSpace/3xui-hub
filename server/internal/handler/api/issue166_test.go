@@ -43,6 +43,8 @@ func seedIssue166(t *testing.T, db *sql.DB) {
 			(20, 10, 'us-static', 'vless', 443, 1, 2),
 			(21, 11, 'hk-vless', 'vless', 443, 1, NULL)`,
 		`INSERT INTO users (id, plan_id) VALUES (200, 1), (201, 2)`,
+		// 均衡组默认不下发：普通用户 200 需绑定到 10/11 才看得到默认组节点（模拟建号已分配）。
+		`INSERT INTO user_nodes (user_id, node_id) VALUES (200, 10), (200, 11)`,
 		`INSERT INTO plans (id, name, include_local, plan_grants) VALUES
 			(1, 'HK Standard', 1, NULL),
 			(2, '美国静态', 1, '{"regions":[2],"nodes":[],"inbounds":[]}')`,
