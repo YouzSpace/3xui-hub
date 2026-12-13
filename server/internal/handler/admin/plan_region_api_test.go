@@ -148,7 +148,7 @@ func plan15Call(t *testing.T, engine *gin.Engine, method, path, body string) pla
 	}
 	rec := httptest.NewRecorder()
 	engine.ServeHTTP(rec, req)
-		var resp plan15Response
+	var resp plan15Response
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("%s %s 响应不是合法 JSON: %v（body=%s）", method, path, err, rec.Body.String())
 	}
@@ -203,7 +203,7 @@ func TestPlan15CreateWithRegionIDs(t *testing.T) {
 	plan15RequireRegionIDs(t, created.RegionIDs, 1, 3)
 
 	raw := plan15RawRegionIDs(t, db, created.ID)
-	if !raw.Valid || raw.String != "[1, 3]" {
+	if !plan15RawRegionIDsEqual(t, raw, 1, 3) {
 		t.Fatalf("库里 region_ids = %q（valid=%v），期望 [1, 3]", raw.String, raw.Valid)
 	}
 
@@ -271,7 +271,7 @@ func TestPlan15UpdateRegionIDsOnlyWhenProvided(t *testing.T) {
 	if upd.Code != 0 {
 		t.Fatalf("改价格失败: code=%d msg=%s", upd.Code, upd.Msg)
 	}
-	if raw := plan15RawRegionIDs(t, db, created.ID); !raw.Valid || raw.String != "[1, 2]" {
+	if raw := plan15RawRegionIDs(t, db, created.ID); !plan15RawRegionIDsEqual(t, raw, 1, 2) {
 		t.Fatalf("只改价格不该动地区，库里 region_ids = %q（valid=%v）", raw.String, raw.Valid)
 	}
 
@@ -333,4 +333,26 @@ func TestPlan15RejectsUnknownRegion(t *testing.T) {
 	if n != 0 {
 		t.Fatalf("校验失败不该落库，实际 plans 有 %d 行", n)
 	}
+}
+
+// plan15RawRegionIDsEqual 按解析后的整数序列比较 region_ids：
+// MariaDB 存紧凑串 "[1,3]"，MySQL 8 归一成 "[1, 3]"，不比字面空格。
+func plan15RawRegionIDsEqual(t *testing.T, raw sql.NullString, want ...int64) bool {
+	t.Helper()
+	if !raw.Valid {
+		return false
+	}
+	var got []int64
+	if err := json.Unmarshal([]byte(raw.String), &got); err != nil {
+		return false
+	}
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
 }
