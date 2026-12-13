@@ -259,12 +259,12 @@ install_nginx() {
 }
 
 # 安装 Go 工具链（源码编译路径用，需与 server/go.mod 的 go 指令对齐，
-# 否则老机器上的旧 toolchain 会直接报 needs go >= 1.26.11）。优先国内镜像，失败退回官方。
-GO_VERSION="1.26.11"
+# 否则老机器上的旧 toolchain 会直接报 needs go >= 1.26.12）。优先国内镜像，失败退回官方。
+GO_VERSION="1.26.12"
 
 # 比较两个 Go 版本号：$1 >= $2 返回 0，否则返回 1。纯函数，不读任何环境。
-# 入参允许带前导 v（go version 输出或手写都行），缺位的段不补（1.26 与 1.26.11 比较时
-# 短的一方按 0 补齐，即 1.26.0 < 1.26.11）。非数字段一律视为 0，避免旧格式输出
+# 入参允许带前导 v（go version 输出或手写都行），缺位的段不补（1.26 与 1.26.12 比较时
+# 短的一方按 0 补齐，即 1.26.0 < 1.26.12）。非数字段一律视为 0，避免旧格式输出
 #（带 devel / rc / beta 后缀的行）让比较器崩掉。
 # 不用 sort -V：busybox / 老 coreutils 不保证有，install.sh 又要能跑在最小镜像上。
 go_version_ge() {
@@ -291,7 +291,7 @@ go_version_ge() {
 install_go() {
     # 已有 go：只有版本够新才复用；旧版本必须继续往下走安装流程，
     # 覆盖 /usr/local/go 并更新 PATH —— 老用户升级时不能因为机器上「有没有 go」
-    # 就跳过，否则 go.mod 要求 1.26.11、机器上是旧版本，编译必然失败。
+    # 就跳过，否则 go.mod 要求 1.26.12、机器上是旧版本，编译必然失败。
     if command -v go &>/dev/null; then
         GO_VER=$(go version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
         if go_version_ge "$GO_VER" "$GO_VERSION"; then
@@ -325,8 +325,8 @@ install_go() {
     # 升级 GO_VERSION 时必须同步更新这里，否则安装会 fail-closed。
     local GO_SHA
     case "$GO_ARCH" in
-        amd64) GO_SHA="9849f4e04ee35303714e34fbc3ac8ab44ea3e448a95aa182f91e3b9b79c710ec" ;;
-        arm64) GO_SHA="6c2f29b458b5add0835f18b776f69c8881a6d88428f1484a6da55755e620757e" ;;
+        amd64) GO_SHA="625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f" ;;
+        arm64) GO_SHA="f9d17b1a3568a74cf5ff519f43de64dd6b90460fb0fc875324b3df8aba991428" ;;
         *) error_exit "不支持的 Go 架构: $GO_ARCH" ;;
     esac
     local GO_URLS=(
@@ -464,7 +464,7 @@ build_go() {
     fi
     # 用 PATH 上的 go：install_go 校验的就是它（可能是 /usr/local/go，也可能是机器上
     # 已有的达标版本）。写死 /usr/local/go/bin/go 会绕过校验，PATH 上版本够新而
-    # /usr/local/go 是旧版时，编译照样报 requires go >= 1.26.11。
+    # /usr/local/go 是旧版时，编译照样报 requires go >= 1.26.12。
     # -tags=embed：把上面构建好的前端产物打进二进制（缺这个 tag 就是「没有界面」的面板）
     ( cd "$SRC/server" && CGO_ENABLED=0 go build -tags=embed -o "${CURRENT_LINK}/controlhub-server" ./cmd/server ) \
         2>&1 | tee -a "$LOG_FILE"

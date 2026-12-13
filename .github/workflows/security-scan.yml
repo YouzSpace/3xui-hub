@@ -36,7 +36,7 @@ jobs:
         uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1
         with:
           repo-checkout: false # 上面已 checkout
-          go-version-input: '1.26.11'
+          go-version-input: '1.26.12'
           work-dir: ${{ matrix.module }}
           go-package: ./...
           cache-dependency-path: ${{ matrix.module }}/go.sum
@@ -147,7 +147,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version: '1.26.11'
+          go-version: '1.26.12'
           cache-dependency-path: ${{ matrix.module }}/go.sum
 
       - name: 扫描 ${{ matrix.module }}
