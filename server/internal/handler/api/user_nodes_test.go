@@ -138,7 +138,11 @@ func TestNodesWithPlanUnchanged(t *testing.T) {
 		configs: map[string]string{},
 		plan:    &Plan{ID: 7, Name: "标准版", IncludeLocal: true},
 		onlineNodes: []Node{
-			{ID: 1, Name: "香港01", Host: "1.1.1.1", Port: 8443, Status: "online", Latency: 30},
+			{
+				ID: 1, Name: "香港01", Host: "1.1.1.1", Port: 8443, Status: "online", Latency: 30,
+				DriverType:   "xray",
+				XrayInbounds: []XrayInbound{{ID: 1, Protocol: "vless", Port: 8443, Enabled: true}},
+			},
 		},
 	}
 	user := &User{ID: 9, Protocol: "vless", PlanID: sql.NullInt64{Int64: 7, Valid: true}}

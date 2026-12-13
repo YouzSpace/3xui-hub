@@ -222,15 +222,15 @@ func nodesFilterFixture(t *testing.T, db *sql.DB) {
 		}
 		if _, err := db.Exec(
 			`INSERT INTO nodes (id, name, host, port, enabled, status, driver_type, latency, dispatch_mode, region_id)
-			 VALUES (?, ?, ?, 443, ?, ?, '3x-ui', 20, 'inherit', ?)`,
+			 VALUES (?, ?, ?, 443, ?, ?, 'xray', 20, 'inherit', ?)`,
 			nodeID, fmt.Sprintf("节点%02d", nodeID), fmt.Sprintf("10.0.0.%d", nodeID), row.enabled, row.status, region,
 		); err != nil {
 			t.Fatalf("插入节点 %d 失败: %v", nodeID, err)
 		}
 		if row.inbound {
 			if _, err := db.Exec(
-				`INSERT INTO node_inbounds (node_id, protocol, inbound_id) VALUES (?, 'vless', ?)`,
-				nodeID, 1000+nodeID,
+				`INSERT INTO xray_inbounds (node_id, tag, protocol, port, enabled) VALUES (?, ?, 'vless', 443, 1)`,
+				nodeID, fmt.Sprintf("in-%d", nodeID),
 			); err != nil {
 				t.Fatalf("插入节点 %d 入站失败: %v", nodeID, err)
 			}

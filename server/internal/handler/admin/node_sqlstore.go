@@ -537,8 +537,11 @@ func (s *nodeSQLStore) DeleteNode(ctx context.Context, in NodeDeleteInput) error
 	if err != nil {
 		return fmt.Errorf("读取解绑条数失败: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM node_group_legacy WHERE node_id = ?", in.ID); err != nil {
-		return fmt.Errorf("清理节点存量名单失败: %w", err)
+	// 存量名单表由 ensureSchema 补建；极老库/测试库可能没有，缺表直接跳过。
+	if txTableExists(ctx, tx, "node_group_legacy") {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM node_group_legacy WHERE node_id = ?", in.ID); err != nil {
+			return fmt.Errorf("清理节点存量名单失败: %w", err)
+		}
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM nodes WHERE id = ?", in.ID); err != nil {
 		return err
