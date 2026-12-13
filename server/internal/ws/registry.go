@@ -116,10 +116,19 @@ func newConn(c *websocket.Conn, nodeID int64, now time.Time) *Conn {
 	return &Conn{ws: c, node: nodeID, lastSeen: now}
 }
 
+// connWriteWait 是单条下行消息的写超时。
+//
+// gorilla 在 Upgrade 后会把底层 net.Conn 的 deadline 清空（server.go 的
+// SetDeadline(time.Time{})），节点侧 TCP 缓冲写满时 WriteMessage 会永久阻塞，
+// 并且一直持有 writeMu —— 随后心跳、指令推送、以及 Run 的 select 循环全部停摆，
+// 其它调 Send 的 goroutine 也永久排队。给每次写设上限，超时就断开这条连接重连。
+const connWriteWait = 10 * time.Second
+
 // Send 写一条下行消息（并发安全；连接已关则静默丢弃 —— 与 PHP 的 try-catch 吞异常一致）。
 func (c *Conn) Send(payload []byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	_ = c.ws.SetWriteDeadline(time.Now().Add(connWriteWait))
 	return c.ws.WriteMessage(websocket.TextMessage, payload)
 }
 

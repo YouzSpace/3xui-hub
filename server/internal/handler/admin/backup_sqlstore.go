@@ -75,6 +75,11 @@ func (s *backupSQLStore) MergeFromDatabase(ctx context.Context, sourceDB string)
 			rows.Close()
 			return err
 		}
+		// 先把源表读进内存再处理：MySQL 驱动不允许在同一个连接上「结果集没读完就发下一条查询」
+		// （ErrBusyBuffer → driver: bad connection，最终 Commit 报 invalid connection）。
+		// 原来直接在 rows.Next() 循环里 tx.QueryRowContext / tx.ExecContext，
+		// 增量合并导入 100% 失败且临时库被回滚，表里一行都合并不进来。
+		var dataRows [][]any
 		for rows.Next() {
 			vals := make([]any, len(cols))
 			ptrs := make([]any, len(cols))
@@ -85,6 +90,27 @@ func (s *backupSQLStore) MergeFromDatabase(ctx context.Context, sourceDB string)
 				rows.Close()
 				return err
 			}
+			// 深拷贝：database/sql 会复用 vals 背后的缓冲，不复制的话
+			// 所有行会指向同一块内存，最后一行覆盖前面的值。
+			cp := make([]any, len(vals))
+			for i, v := range vals {
+				if b, ok := v.([]byte); ok {
+					nb := make([]byte, len(b))
+					copy(nb, b)
+					cp[i] = nb
+				} else {
+					cp[i] = v
+				}
+			}
+			dataRows = append(dataRows, cp)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close() // 关键：先关结果集，后续才能在同一事务上发新查询
+
+		for _, vals := range dataRows {
 			// 判重
 			where := make([]string, 0, len(spec.On))
 			args := make([]any, 0, len(spec.On))
@@ -150,11 +176,6 @@ func (s *backupSQLStore) MergeFromDatabase(ctx context.Context, sourceDB string)
 				return err
 			}
 		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return err
-		}
-		rows.Close()
 	}
 	return tx.Commit()
 }

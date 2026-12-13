@@ -179,22 +179,40 @@ func (q *mailQueue) worker() {
 		case <-q.ctx.Done():
 			return
 		case job := <-q.jobs:
-			// 取出即出队：本批排队 -1、转「正在发」。限速等待期间也算在 sending 里，
-			// 这样 queued+sending 始终等于「还没发完的封数」，不会因为等待出现数字缺口。
-			q.addBatchPending(job.BatchID, -1)
-			q.markBatchSending(job.BatchID)
-			if wait := q.rateWait(job); wait > 0 {
-				q.sleep(wait)
-			}
-			atomic.StoreInt32(&q.running, 1)
-			q.deliver(job)
-			atomic.StoreInt32(&q.running, 0)
-			q.clearBatchSending()
+			q.runJob(job)
+			// 取一件出来处理完，再按间隔等下一件。
 			if d := q.currentInterval(); d > 0 {
 				q.sleep(d)
 			}
 		}
 	}
+}
+
+// runJob 处理一件投递，并用 recover 兜住 panic。
+//
+// 为什么必须兜：本队列是单 worker（见文件头的设计说明）。deliver 内部要跑模板渲染、
+// SMTP 握手、库写入，任何一处 panic 都会让唯一的 worker 永久消失；此后 Enqueue
+// 在 channel 缓冲（256）写满时会永久阻塞，群发接口的 HTTP 请求连同 goroutine 一起挂住。
+// 同时用 defer 保证 running / batchSending 两个状态位一定复位，否则进度条永远停在「正在发」。
+func (q *mailQueue) runJob(job MailJob) {
+	// 取出即出队：本批排队 -1、转「正在发」。限速等待期间也算在 sending 里，
+	// 这样 queued+sending 始终等于「还没发完的封数」，不会因为等待出现数字缺口。
+	q.addBatchPending(job.BatchID, -1)
+	q.markBatchSending(job.BatchID)
+	defer q.clearBatchSending()
+	defer func() {
+		if r := recover(); r != nil {
+			if q.logger != nil {
+				q.logger.Printf("邮件投递 panic（已恢复，worker 继续）: %v", r)
+			}
+		}
+	}()
+	if wait := q.rateWait(job); wait > 0 {
+		q.sleep(wait)
+	}
+	atomic.StoreInt32(&q.running, 1)
+	defer atomic.StoreInt32(&q.running, 0)
+	q.deliver(job)
 }
 
 // rateWait 算出「还要等多久才轮到这封」：EnqueuedAt + DelaySeconds - 现在。

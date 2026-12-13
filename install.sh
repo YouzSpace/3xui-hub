@@ -1599,7 +1599,13 @@ main() {
     ensure_cloudflare_realip_install
 
     # 兜底 nginx server：未配过的域名断开（不暴露面板）；没证书的机器自动跳过
-    "${HUB_BIN_DIR}/3hub" fix-nginx >/dev/null 2>&1 || true
+    # 这步失败必须让用户看见：吞掉的话会显示「安装完成」但访问 404，且日志无线索。
+    local FIX_OUT
+    if ! FIX_OUT=$("${HUB_BIN_DIR}/3hub" fix-nginx 2>&1); then
+        warn "nginx 兜底配置未生效（fix-nginx 失败），站点可能无法访问。"
+        echo "$FIX_OUT" | tail -20
+        warn "排查后可手动重跑：${HUB_BIN_DIR}/3hub fix-nginx"
+    fi
 
 
     # 备份目录（数据库每日 03:30 定时备份的落盘位置）

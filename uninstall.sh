@@ -44,13 +44,34 @@ error()   { echo -e "${RED}[ERROR]${NC} $1"; }    # 错误
 # 路径常量（与 install.sh 写入的路径完全一致）
 # 这些是安装脚本部署时生成的文件/目录，卸载时按图索骥逐一清理
 # ------------------------------------------------------------
-INSTALL_DIR="/www/wwwroot/3xui-hub"        # 项目根目录（git clone 的位置）
+# ------------------------------------------------------------
+# 安装根目录：新版 install.sh 装到 /opt/controlhub（见 install.sh 的 ROOT_DIR），
+# 老部署在 /www/wwwroot/3xui-hub。原来这里写死旧路径 —— 在装到 /opt 的机器上跑
+# 卸载时，旧路径删不到，但 systemd unit / CLI / 数据库照删：用户看到「卸载成功」，
+# 实际数据被 DROP、代码还在。这里按实际存在的目录判断。
+# ------------------------------------------------------------
+if [ -n "${CONTROLHUB_ROOT:-}" ]; then
+    INSTALL_DIR="$CONTROLHUB_ROOT"
+elif [ -f "/opt/controlhub/shared/.env" ] || [ -d "/opt/controlhub/releases" ]; then
+    INSTALL_DIR="/opt/controlhub"
+else
+    INSTALL_DIR="/www/wwwroot/3xui-hub"
+fi
 NGINX_CONF="/etc/nginx/conf.d/3xui-hub.conf"  # Nginx 站点配置文件
 HUB_BIN="/usr/local/bin/3hub"              # 3hub 管理命令（install.sh 里 cp 过去的）
 HUB_DOMAIN_BIN="/usr/local/bin/3hub-domain" # 多域名助手（install.sh 的 install_domain_support 装的）
 COMPOSER_BIN="/usr/local/bin/composer"     # Composer 可执行文件
 LOG_FILE="/tmp/3xui-hub-uninstall.log"     # 卸载日志文件路径
-DB_NAME="controlhub"                       # 面板使用的数据库名
+
+# 数据库名：从实例自己的 .env 读，读不到才回落 controlhub。
+# 写死 controlhub 的后果是旁路实例卸载时 DROP 掉主实例的库。
+DB_NAME=""
+for envf in "$INSTALL_DIR/shared/.env" "$INSTALL_DIR/.env"; do
+    if [ -z "$DB_NAME" ] && [ -f "$envf" ]; then
+        DB_NAME=$(grep -m1 '^DB_DATABASE=' "$envf" 2>/dev/null | cut -d= -f2- | tr -d '[:space:]"'"'")
+    fi
+done
+[ -z "$DB_NAME" ] && DB_NAME="controlhub"
 
 # 运行时动态检测的变量（detect_* 函数会填充）
 MODE=""                  # 卸载模式：panel / app / all
@@ -211,13 +232,22 @@ remove_cron() {
 # ------------------------------------------------------------
 remove_queue_services() {
     info "停止面板服务（Go 后端）..."
-    systemctl stop controlhub.service 2>/dev/null || true
-    systemctl disable controlhub.service 2>/dev/null || true
-    rm -f /etc/systemd/system/controlhub.service 2>/dev/null || true
+    # 实例化部署的 unit 名是 controlhub-<instance>.service（见 3hub 的 HUB_SERVICE），
+    # 原来写死 controlhub.service：旁路实例卸载时 stop/disable 打在不存在的 unit 上
+    # （被 || true 吞掉），实例服务仍以 Restart=always 跑，目录却已被删 → 无限重启。
+    local svc="controlhub.service"
+    if [ -f "$INSTALL_DIR/shared/.instance" ]; then
+        local inst
+        inst=$(tr -d '[:space:]' < "$INSTALL_DIR/shared/.instance" 2>/dev/null || true)
+        [ -n "$inst" ] && svc="controlhub-${inst}.service"
+    fi
+    systemctl stop "$svc" 2>/dev/null || true
+    systemctl disable "$svc" 2>/dev/null || true
+    rm -f "/etc/systemd/system/${svc}" 2>/dev/null || true
     systemctl daemon-reload 2>/dev/null || true
     systemctl reset-failed 2>/dev/null || true
-    success "面板服务已清理"
-    log "已清理面板服务"
+    success "面板服务已清理（${svc}）"
+    log "已清理面板服务 ${svc}"
 }
 
 # ------------------------------------------------------------
@@ -225,13 +255,15 @@ remove_queue_services() {
 # /www/wwwroot/3xui-hub 整个删掉，包括 backend、frontend、.git 等
 # ------------------------------------------------------------
 remove_project() {
-    if [ -d "$INSTALL_DIR" ]; then
+    # ${INSTALL_DIR:?} 是硬保护：路径万一为空，rm -rf "" 在 bash 下是 no-op，
+    # 但拼成 "$INSTALL_DIR"/* 这类写法就会清根。
+    if [ -n "${INSTALL_DIR:-}" ] && [ -d "$INSTALL_DIR" ]; then
         info "删除项目目录: $INSTALL_DIR"
-        rm -rf "$INSTALL_DIR"
+        rm -rf "${INSTALL_DIR:?}"
         log "已删除 $INSTALL_DIR"
         success "项目目录已删除"
     else
-        info "项目目录不存在，跳过"
+        warn "项目目录不存在（$INSTALL_DIR），跳过 —— 如果面板其实装在别处，请用 CONTROLHUB_ROOT 指定后重跑"
     fi
 }
 

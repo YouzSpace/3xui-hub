@@ -2090,7 +2090,17 @@ check_agents_after_update() {
     echo -e "${CYAN}检查节点 agent 版本...${NC}"
     local OUT
     # 超时兜底：即使后端自己没守住预算，这一层也不让 update 卡住。
-    OUT=$(cd "$(dirname "$BIN")" && CONFIG_ENV="${ENV_FILE}" \
+    # 环境变量要跟 systemd unit 里的那一组对齐（见 _write_deploy_unit）：
+    # systemd unit 里 Environment= 不会继承给这里的子进程，只传 CONFIG_ENV 会让
+    # 后端按相对路径 ../assets 找 manifest → Manifest() 返回 nil →
+    # --upgrade-agents 直接报「面板 manifest 里没有 agent 版本号」退出，
+    # 节点永远升不了级，而 update 只打一行黄字照常 active。
+    OUT=$(cd "$(dirname "$BIN")" && \
+        CONFIG_ENV="${ENV_FILE}" \
+        NODE_ASSET_ROOT="${ASSET_DIR}" \
+        NODE_GEO_ROOT="${ASSET_DIR}/geo" \
+        GEODATA_DIR="${ASSET_DIR}/geo" \
+        BACKUP_DIR="${BACKUP_DIR}" \
         timeout "${AGENT_CHECK_TIMEOUT:-1200}" "$BIN" --upgrade-agents 2>&1)
     local RC=$?
 
