@@ -40,11 +40,6 @@ type nodeRow struct {
 	Mem sql.NullFloat64
 }
 
-// isXray 报告节点是否走裸内核。3x-ui 兼容层移除后，空 driver_type 也按 xray 处理。
-func (n nodeRow) isXray() bool {
-	return n.DriverType == "" || n.DriverType == "xray"
-}
-
 const nodeColumns = "id, name, host, port, scheme, web_base_path, username, password, api_key, " +
 	"enabled, verify_ssl, driver_type, driver_config, status, latency, traffic_multiplier, last_check_at, cpu, mem"
 
