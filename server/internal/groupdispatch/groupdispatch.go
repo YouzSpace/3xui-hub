@@ -46,9 +46,6 @@ type Scope struct {
 	// **它只管公共线路**（裸机 + 显式 full + 默认组）；严格组永远由勾选决定，不受它影响。
 	// 所以「只卖家宽」= IncludePublic=false + 勾家宽；「面板节点 + 家宽」= 两者都要。
 	IncludePublic bool
-	// AllNodes 表示该用户「全节点下发」（users.dispatch_all=1）：无视组级均衡与严格勾选，
-	// 所有启用节点都可见。后台用户配置里的调试/特殊开关，默认 false（走正常组级判定）。
-	AllNodes bool
 	// StrictRegions 是套餐勾选的完整严格组（region id）。
 	StrictRegions map[int64]bool
 	// StrictNodes 是套餐勾选的整台服务器（node id）。
@@ -140,10 +137,6 @@ func (n NodeCtx) ServesDefaultUsers() bool {
 //	普通套餐（!AnyGrants）= 公共线路（裸机 / full / 默认组组内跟随），受「本地节点」开关控制
 //	严格组但套餐没勾它 → 永远不可见
 func (g *Scope) NodeVisible(n NodeCtx, userBoundToNode, userHasBindingInGroup bool) bool {
-	// 全节点下发：无视组级均衡与严格勾选，所有节点都可见（后台调试开关）。
-	if g.AllNodes {
-		return true
-	}
 	if g.AnyGrants {
 		// ① 整组被勾
 		if n.RegionID != nil && n.RegionStrict && g.StrictRegions[*n.RegionID] {
@@ -191,10 +184,6 @@ func (g *Scope) NodeVisible(n NodeCtx, userBoundToNode, userHasBindingInGroup bo
 // 与 NodeVisible 的分工：节点级可见性已由 NodeVisibilityFilter 在 SQL 层筛过，这里只补
 // 「同一台机器上、属于别的组 / 未被勾选的入站」这一层。有效归属 = COALESCE(入站, 节点)。
 func InboundVisible(grants *Scope, nodeRegion *int64, nodeID int64, inboundRegion *int64, strictMap map[int64]bool, inboundID int64, explicitFull bool) bool {
-	// 全节点下发：所有入站都可见（含严格组、未归组）——与 NodeVisible 的 AllNodes 同口径。
-	if grants.AllNodes {
-		return true
-	}
 	eff := nodeRegion
 	if inboundRegion != nil {
 		eff = inboundRegion
@@ -283,14 +272,12 @@ func LoadScope(ctx context.Context, db *sql.DB, userID uint64) (*Scope, error) {
 	var (
 		raw          sql.NullString
 		includeLocal sql.NullBool
-		dispatchAll  sql.NullBool
 	)
-	// LEFT JOIN：用户没有套餐（plan_id 为空/套餐行不存在）时仍要能读到 dispatch_all。
 	err := db.QueryRowContext(ctx, `
-		SELECT p.plan_grants, p.include_local, u.dispatch_all
+		SELECT p.plan_grants, p.include_local
 		FROM users u
-		LEFT JOIN plans p ON p.id = u.plan_id
-		WHERE u.id = ?`, userID).Scan(&raw, &includeLocal, &dispatchAll)
+		JOIN plans p ON p.id = u.plan_id
+		WHERE u.id = ?`, userID).Scan(&raw, &includeLocal)
 	if err == sql.ErrNoRows {
 		return UnrestrictedScope(), nil
 	}
@@ -302,10 +289,7 @@ func LoadScope(ctx context.Context, db *sql.DB, userID uint64) (*Scope, error) {
 		return nil, perr
 	}
 	// 「本地节点」开关只管公共线路；严格组永远由勾选决定（见 Scope.IncludePublic）。
-	// include_local 缺省视为 true（PHP `?? true`）：无套餐 / 列为 NULL 时保持公共线路可见。
-	scope.IncludePublic = !includeLocal.Valid || includeLocal.Bool
-	// 全节点下发开关（users.dispatch_all）：老库列默认 0 → false，行为不变。
-	scope.AllNodes = dispatchAll.Valid && dispatchAll.Bool
+	scope.IncludePublic = includeLocal.Valid && includeLocal.Bool
 	return scope, nil
 }
 
@@ -395,10 +379,6 @@ func RegionStrict(ctx context.Context, db *sql.DB, regionID int64) (bool, error)
 //
 // 「组内跟随」：本组还没绑过 → 全组可见；绑过 → 只可见绑定的那台。
 func NodeVisibilityFilter(scope *Scope, strictRegions map[int64]bool, userID int64) (string, []any) {
-	// 全节点下发：所有节点可见（enabled/status 由调用方自己加条件）。返回永真的谓词。
-	if scope.AllNodes {
-		return "(1 = 1)", nil
-	}
 	var args []any
 	clauses := make([]string, 0, 6)
 
