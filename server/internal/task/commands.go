@@ -121,19 +121,10 @@ type CommandDeps struct {
 
 // ReconcileSummary 是对账命令需要的最小统计（刻意不引用 collector 的类型，避免包耦合）。
 type ReconcileSummary struct {
-	Nodes, Users, Probed int
-	// ProbeFailed 是探测本身失败（超时/5xx/登录态失效）的条数，与 Unknown（探测到了但读不全）分开。
-	ProbeFailed                int
-	Registered, Fixed, Drift   int
-	DriftFixed                 int // 漂移里被自动修复（写回节点并复核一致）的条数
-	DriftSafe, DriftEarlyCut   int
-	DriftLoose                 int
-	Opened, Closed, Unchanged  int
-	// Attached 是「client 已存在但没挂到该协议全部入站」→ 补挂的条数（入站维度对账）。
-	Attached                   int
-	Unknown, Deferred, Foreign int
-	ForeignNames, OfflineNodes []string
-	SnapshotBy                 string
+	Nodes, Users, Probed      int
+	Unchanged, Unknown, Foreign int
+	ForeignNames, OfflineNodes  []string
+	SnapshotBy                  string
 	// 裸内核（driver_type=xray）对账：读法是 client_list 指令回执，
 	// 修法是 bump config_version（让 agent 重拉全量配置）。见 collector/reconcile_bare.go。
 	//
@@ -142,20 +133,6 @@ type ReconcileSummary struct {
 	// （已禁用的残留）只报告，不触发重拉。
 	BareNodes, BareMismatch, BareBumped, BareDrift, BareStale int
 	ElapsedMs                                                int64
-}
-
-// DriftEarlyCutWarning 是「有用户正被节点提前掐」的告警判定（drift_early_cut>0）。
-//
-// 单独抽成函数是为了让「日志升级 WARN」这件事可被测试断言 —— 否则只能靠 grep 日志，
-// 而日志格式一改测试就静默通过。
-func (s ReconcileSummary) DriftEarlyCutWarning() bool { return s.DriftEarlyCut > 0 }
-
-// ProbeStalled 是「整轮什么都没探到」的空转判定：候选非空、却一条都没探测成功。
-//
-// 这是旧实现 checked=0 空转 143 轮的复现条件 —— probed=0 本身也可能是「全员一致」，
-// 所以必须要求 probe_failed>0 才判空转（没探测失败、也没探测成功 = 面板没有可比对的候选）。
-func (s ReconcileSummary) ProbeStalled() bool {
-	return s.Probed == 0 && s.Users > 0 && s.ProbeFailed > 0
 }
 
 // commandRunner 是 CommandRunner 的真实实现。

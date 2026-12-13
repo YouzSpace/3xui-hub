@@ -34,6 +34,20 @@ const (
 	banReasonQuota = "quota"
 )
 
+// userRow 是判封禁 / 对账 / 月重置共用的用户字段视图（只读投影，不整体落库）。
+type userRow struct {
+	ID                 int64
+	Enabled            bool
+	TrafficDisabledAt  sql.NullTime
+	ExpiredAt          sql.NullTime
+	TrafficLimit       int64
+	TrafficUsed        int64
+	MonthlyTrafficUsed int64
+	MonthlyLimit       int64
+	PlanID             sql.NullInt64
+	Period             bool
+}
+
 // banReasonAt 复刻 BanService::banReason()：返回关闭原因（非空）或 ""（正常）。
 //
 // 判定顺序（到期优先，命中即返回）：

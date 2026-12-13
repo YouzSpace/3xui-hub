@@ -22,31 +22,16 @@ import (
 )
 
 // ReconcileReport 是一轮全量比对的统计（日志口径，字段名固定，改动要同步调用方）。
-//
-// 3x-ui 面板相关字段（Probed/Registered/Drift/...）保留零值仅为兼容既有日志与
-// task 汇总代码；裸内核只看 Bare* 与通用计数。
 type ReconcileReport struct {
-	Nodes         int
-	Users         int
-	Probed        int
-	Registered    int
-	Fixed         int
-	Drift         int
-	DriftFixed    int
-	DriftSafe     int
-	DriftEarlyCut int
-	DriftLoose    int
-	Opened        int
-	Closed        int
-	Attached      int
-	Unchanged     int
-	Unknown       int
-	Deferred      int
-	Foreign       int
-	ForeignNames  []string
-	SnapshotBy    string
-	OfflineNodes  []string
-	ProbeFailed   int
+	Nodes        int
+	Users        int
+	Probed       int
+	Unchanged    int
+	Unknown      int
+	Foreign      int
+	ForeignNames []string
+	SnapshotBy   string
+	OfflineNodes []string
 	// ── 裸内核（driver_type=xray）对账（见 reconcile_bare.go）──
 	BareNodes    int
 	BareMismatch int
@@ -193,12 +178,6 @@ func (c *Collector) ReconcileNodes(ctx context.Context, dry bool, maxWritesPerNo
 				rep.ForeignNames = append(rep.ForeignNames, r.node.Name+":"+email)
 			}
 		}
-		for _, id := range out.NeedOpen {
-			needOpen[id] = true
-		}
-		for _, id := range out.NeedClose {
-			needClose[id] = true
-		}
 	}
 
 	switch {
@@ -232,34 +211,20 @@ func (c *Collector) ReconcileNodes(ctx context.Context, dry bool, maxWritesPerNo
 
 // nodeOutcome 是单台节点一轮比对的产出（并发执行，各节点独立统计，最后由主 goroutine 合并）。
 type nodeOutcome struct {
-	Source        string
-	SampleKeys    []string
-	Probed        int
-	ProbeFailed   int
-	Registered    int
-	Fixed         int
-	Drift         int
-	DriftFixed    int
-	DriftSafe     int
-	DriftEarlyCut int
-	DriftLoose    int
-	Opened        int
-	Closed        int
-	Attached      int
-	Unchanged     int
-	Unknown       int
-	Deferred      int
-	Foreign       int
-	ForeignNames  []string
-	NeedOpen      []int64
-	NeedClose     []int64
-	BareMismatch  int
-	BareMissing   int
-	BareDisabled  int
-	BareExtra     int
-	BareDrift     int
-	BareStale     int
-	BareBumped    int
+	Source       string
+	SampleKeys   []string
+	Probed       int
+	Unchanged    int
+	Unknown      int
+	Foreign      int
+	ForeignNames []string
+	BareMismatch int
+	BareMissing  int
+	BareDisabled int
+	BareExtra    int
+	BareDrift    int
+	BareStale    int
+	BareBumped   int
 }
 
 func deliveryGraceSeconds() int {

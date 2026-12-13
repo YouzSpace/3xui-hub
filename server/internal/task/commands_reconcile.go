@@ -34,31 +34,17 @@ func (r *commandRunner) runUsersReconcileEnable(ctx context.Context, args map[st
 		prefix = "[dry-run] "
 	}
 	// 结构化计数（一行、固定键名，便于日志检索与面板解析）：
-	//   nodes/users 规模 · probed 有结论数 · probe_failed 探测失败 · fixed/skipped(deferred) 动作
-	//   unknown 未知 · drift 三档（safe/early_cut/loose）· ms 墙钟。
-	r.logf("%snodes=%d users=%d probed=%d probe_failed=%d registered=%d fixed=%d attached=%d skipped=%d "+
-		"unknown=%d drift=%d drift_fixed=%d drift_safe=%d drift_early_cut=%d drift_loose=%d "+
-		"opened=%d closed=%d unchanged=%d foreign=%d snap=%s ms=%d "+
+	//   nodes/users 规模 · probed 有结论数 · unchanged/fixed/unknown 结论分类 ·
+	//   裸内核 bare_*（缺人/该开被关/重拉/字段漂移/残留）· ms 墙钟。
+	r.logf("%snodes=%d users=%d probed=%d unchanged=%d unknown=%d foreign=%d snap=%s ms=%d "+
 		"bare_nodes=%d bare_mismatch=%d bare_bumped=%d bare_drift=%d bare_stale=%d",
-		prefix, sum.Nodes, sum.Users, sum.Probed, sum.ProbeFailed, sum.Registered, sum.Fixed, sum.Attached,
-		sum.Deferred, sum.Unknown, sum.Drift, sum.DriftFixed, sum.DriftSafe, sum.DriftEarlyCut, sum.DriftLoose,
-		sum.Opened, sum.Closed, sum.Unchanged, sum.Foreign, sum.SnapshotBy, sum.ElapsedMs,
+		prefix, sum.Nodes, sum.Users, sum.Probed, sum.Unchanged, sum.Unknown, sum.Foreign,
+		sum.SnapshotBy, sum.ElapsedMs,
 		sum.BareNodes, sum.BareMismatch, sum.BareBumped, sum.BareDrift, sum.BareStale)
-	if sum.DriftFixed > 0 {
-		r.logf("对账漂移已自动修复：%d 条节点的 total/expiry 按面板值写回并复核一致", sum.DriftFixed)
-	}
 	if sum.BareBumped > 0 {
 		// 裸内核的唯一修复手段是重拉配置（agent 随后会重启内核），这条要留痕好对时间线。
 		r.logf("裸内核重拉：%d 台节点因用户集合/开关与面板不一致而 bump config_version"+
 			"（缺人或该开被关 %d 条）", sum.BareBumped, sum.BareMismatch)
-	}
-	if sum.DriftEarlyCutWarning() {
-		r.logf("[WARN] 对账：%d 条漂移会让用户被节点提前掐（节点限额/期限比面板更紧），需人工确认",
-			sum.DriftEarlyCut)
-	}
-	if sum.ProbeStalled() {
-		r.logf("[WARN] 对账空转：本轮 probed=0（probe_failed=%d users=%d），节点侧一条都没读到",
-			sum.ProbeFailed, sum.Users)
 	}
 	if len(sum.ForeignNames) > 0 {
 		r.logf("  非本站 client（只报告，未动手）: %s", strings.Join(sum.ForeignNames, ", "))
