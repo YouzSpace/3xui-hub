@@ -18,11 +18,11 @@ import (
 func (r *commandRunner) runXrayRealityAudit(ctx context.Context, args map[string]string) error {
 	nodeFilter := int64(0)
 	if v, ok := args["--node"]; ok {
-		fmt.Sscanf(v, "%d", &nodeFilter)
+		_, _ = fmt.Sscanf(v, "%d", &nodeFilter)
 	}
 	waitSec := 20.0
 	if v, ok := args["--wait"]; ok {
-		fmt.Sscanf(v, "%g", &waitSec)
+		_, _ = fmt.Sscanf(v, "%g", &waitSec)
 	}
 
 	// 查启用的 xray 节点

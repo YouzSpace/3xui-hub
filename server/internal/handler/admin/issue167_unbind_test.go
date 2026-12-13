@@ -430,7 +430,7 @@ func TestIssue167RegionInKeepsBindings(t *testing.T) {
 	}
 
 	// 节点不存在 → sql.ErrNoRows（HTTP 层据此回 404，而不是悄悄成功）。
-	if _, err := store.(nodeRegionUnbinder).NodeSetRegionAndUnbind(context.Background(), 99999, nil); err != sql.ErrNoRows {
+	if _, err := store.(nodeRegionUnbinder).NodeSetRegionAndUnbind(context.Background(), 99999, nil); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("不存在的节点应返回 sql.ErrNoRows，实际 %v", err)
 	}
 }

@@ -19,6 +19,7 @@ package httpx
 
 import (
 	"database/sql"
+	"errors"
 	"net/http"
 	"os"
 	"strconv"
@@ -184,7 +185,7 @@ func (a *App) AdminAuth(logf func(string, ...any)) gin.HandlerFunc {
 		)
 		err = a.DB.QueryRowContext(c.Request.Context(),
 			"SELECT id, username FROM admins WHERE id = ?", adminID).Scan(&got, &username)
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			a.session.Del(id)
 			adminFail(c, "未登录", 401)
 			c.Abort()

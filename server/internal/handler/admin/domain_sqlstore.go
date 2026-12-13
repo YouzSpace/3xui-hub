@@ -7,6 +7,7 @@ package admin
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 )
 
@@ -157,7 +158,7 @@ func (s *domainSQLStore) DeleteDomain(ctx context.Context, id uint64) (*DomainRo
 			}
 			n.IsPrimary = true
 			next = n
-		} else if err != sql.ErrNoRows {
+		} else if !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
 	}

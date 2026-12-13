@@ -11,6 +11,7 @@
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -262,7 +263,7 @@ func (d *MailDomain) mailTest(c *gin.Context) {
 		id := uint64(inputInt(val))
 		acc, err := d.store.SMTPAccountByID(ctxOf(c), id)
 		if err != nil {
-			if err == sql.ErrNoRows {
+			if errors.Is(err, sql.ErrNoRows) {
 				d.fail(c, "SMTP 账号不存在", 404)
 				return
 			}

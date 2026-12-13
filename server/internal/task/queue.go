@@ -313,51 +313,49 @@ func (q *Queue) execute(ctx context.Context, job JobPayload) {
 		job.Deadline = time.Now().Add(q.jobTimeout)
 	}
 
-	var lastErr error
-	for attempt := job.Attempt; ; attempt++ {
-		if ctx.Err() != nil {
-			return
-		}
-		if !time.Now().Before(job.Deadline) {
-			q.logf("[queue] %s task=%d item=%s 整链超时（>%s），放弃重试",
-				job.Kind, job.TaskID, job.ItemKey, q.jobTimeout)
-			summary := "任务执行超时"
-			// 首轮循环进入这里时还没执行过任何一次，lastErr 天然为 nil；
-			// 第二轮及以后才会带上上一次的具体错误。静态分析只看单轮迭代，会判成恒假。
-			if lastErr != nil { //nolint:govet // nilness 误报：跨迭代才可能非 nil
-				summary = "任务执行超时：" + lastErr.Error()
-			}
-			q.failItem(ctx, job, summary)
-			return
-		}
-
-		lastErr = q.runAttempt(ctx, job, h)
-		if lastErr == nil {
-			return
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		if attempt >= q.retries {
-			break
-		}
-
-		delay := q.backoff[minInt(attempt, len(q.backoff)-1)]
-		remain := time.Until(job.Deadline)
-		if delay >= remain {
-			// 剩余时间不够再等一轮：直接收终态，别空等到超时。
-			q.logf("[queue] %s task=%d item=%s 剩余 %s 不足以退避 %s，直接判失败：%v",
-				job.Kind, job.TaskID, job.ItemKey, remain.Round(time.Second), delay, lastErr)
-			break
-		}
-		q.logf("[queue] %s task=%d item=%s 第 %d 次失败，%s 后重试：%v",
-			job.Kind, job.TaskID, job.ItemKey, attempt+1, delay, lastErr)
-		job.Attempt = attempt + 1
-		q.scheduleRetry(ctx, job, delay)
-		return // worker 立即回池：退避期间不占着队列
+	// 这里故意不写成循环：每次 attempt 失败后要么收终态（break），要么
+	// scheduleRetry 重新入队并立刻归还 worker（退避期间不占队列）。既然一轮迭代
+	// 必然以 return/收尾结束，用 for 只会让静态分析判成「循环无条件终止」。
+	attempt := job.Attempt
+	if ctx.Err() != nil {
+		return
 	}
-	q.logf("[queue] %s task=%d item=%s 重试耗尽：%v", job.Kind, job.TaskID, job.ItemKey, lastErr)
-	q.failItem(ctx, job, lastErr.Error())
+	if !time.Now().Before(job.Deadline) {
+		q.logf("[queue] %s task=%d item=%s 整链超时（>%s），放弃重试",
+			job.Kind, job.TaskID, job.ItemKey, q.jobTimeout)
+		q.failItem(ctx, job, "任务执行超时")
+		return
+	}
+
+	lastErr := q.runAttempt(ctx, job, h)
+	if lastErr == nil {
+		return
+	}
+	if ctx.Err() != nil {
+		return
+	}
+
+	// 终态收尾抽成闭包：两个分支（重试次数耗尽 / 剩余时间不够退避）走同一段。
+	abandon := func() {
+		q.logf("[queue] %s task=%d item=%s 重试耗尽：%v", job.Kind, job.TaskID, job.ItemKey, lastErr)
+		q.failItem(ctx, job, lastErr.Error())
+	}
+	if attempt >= q.retries {
+		abandon()
+		return
+	}
+	delay := q.backoff[minInt(attempt, len(q.backoff)-1)]
+	if remain := time.Until(job.Deadline); delay >= remain {
+		// 剩余时间不够再等一轮：直接收终态，别空等到超时。
+		q.logf("[queue] %s task=%d item=%s 剩余 %s 不足以退避 %s，直接判失败：%v",
+			job.Kind, job.TaskID, job.ItemKey, remain.Round(time.Second), delay, lastErr)
+		abandon()
+		return
+	}
+	q.logf("[queue] %s task=%d item=%s 第 %d 次失败，%s 后重试：%v",
+		job.Kind, job.TaskID, job.ItemKey, attempt+1, delay, lastErr)
+	job.Attempt = attempt + 1
+	q.scheduleRetry(ctx, job, delay) // worker 立即回池：退避期间不占着队列
 }
 
 // runAttempt 跑一次 handler：登记在途、套单元 deadline、到点脱身。

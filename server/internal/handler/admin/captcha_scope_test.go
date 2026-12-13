@@ -45,9 +45,6 @@ import (
 type memDB struct {
 	mu  sync.Mutex
 	cfg map[string]string
-	// hasPrimary=false 表示 domains 表里没有可用主域名。
-	hasPrimary    bool
-	primaryDomain string
 	// queryErr 非空时 site_configs 查询报错。
 	queryErr error
 	// beginErr 非空时 BeginTx 报错。

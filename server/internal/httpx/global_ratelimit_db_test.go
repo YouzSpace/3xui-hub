@@ -170,8 +170,10 @@ func TestGlobalRateLimiterDBErrorKeepsValues(t *testing.T) {
 	l.RefreshFromConfig(context.Background())
 
 	// 每分钟上限仍是 2：第 3 次被拒（若错误处理把参数清零反而会全放行）。
-	if !l.Allow("6.6.6.6") || !l.Allow("6.6.6.6") {
-		t.Fatal("上限 2 的前两次应放行")
+	for i := 0; i < 2; i++ {
+		if !l.Allow("6.6.6.6") {
+			t.Fatalf("上限 2 的第 %d 次应放行", i+1)
+		}
 	}
 	if l.Allow("6.6.6.6") {
 		t.Fatal("读库失败应保留原参数（每分钟 2），第 3 次必须被拒")

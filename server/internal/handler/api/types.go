@@ -11,6 +11,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"database/sql"
 	"time"
 )
@@ -237,6 +238,6 @@ func NewDomainError(msg string) error { return &domainError{msg: msg} }
 
 // IsDomainError 判定是否业务层 DomainException。
 func IsDomainError(err error) bool {
-	_, ok := err.(*domainError)
-	return ok
+	var de *domainError
+	return errors.As(err, &de)
 }

@@ -10,6 +10,7 @@ package admin
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -939,9 +940,5 @@ func asUserDomainError(err error, target **userDomainError) bool {
 	if err == nil {
 		return false
 	}
-	if e, ok := err.(*userDomainError); ok {
-		*target = e
-		return true
-	}
-	return false
+	return errors.As(err, target)
 }

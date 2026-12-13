@@ -296,13 +296,13 @@ func NewMailDomain(d MailDeps) *MailDomain {
 
 // MailQueue 暴露邮件队列（单 goroutine 串行），供 commandRunner 的定时通知邮件
 // （mail:notify-scan / mail:schedule-scan）复用同一队列，避免各自起 worker 并发发信。
-func (m *MailDomain) MailQueue() MailQueue { return m.queue }
+func (d *MailDomain) MailQueue() MailQueue { return d.queue }
 
 // QueueStats 报告邮件队列实时水位（实现 MailQueueCounter，供系统监控页显示）。
 //
 // 队列不是 goroutine 实现（测试注入的 mock）时返回零值 + false，调用方可回退到库表口径。
-func (m *MailDomain) QueueStats() (MailQueueStats, bool) {
-	if stater, ok := m.queue.(MailQueueStater); ok {
+func (d *MailDomain) QueueStats() (MailQueueStats, bool) {
+	if stater, ok := d.queue.(MailQueueStater); ok {
 		return stater.Stats(), true
 	}
 	return MailQueueStats{}, false

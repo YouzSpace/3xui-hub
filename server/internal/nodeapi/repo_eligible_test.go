@@ -247,14 +247,6 @@ func eligibleIDs(t *testing.T, r *Repo, node Node) []int64 {
 	return ids
 }
 
-// nodeIn 构造一个 inherit（默认）节点：下发是否按绑定切片由「本节点有没有绑定」决定。
-func nodeIn(id int64) Node { return Node{ID: id} }
-
-// nodeMode 构造一个指定分发模式的节点。
-func nodeMode(id int64, mode string) Node { return Node{ID: id, DispatchMode: mode} }
-
-func int64p(v int64) *int64 { return &v }
-
 func assertIDs(t *testing.T, label string, got, want []int64) {
 	t.Helper()
 	if len(got) != len(want) {

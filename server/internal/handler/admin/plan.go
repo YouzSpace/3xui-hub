@@ -104,9 +104,7 @@ type PlanStore interface {
 // present 对齐 PlanController::present。
 func presentPlan(p *PlanRow) *jsObj {
 	ids := make([]int64, 0, len(p.ThirdPartySubIDs))
-	for _, v := range p.ThirdPartySubIDs {
-		ids = append(ids, v)
-	}
+	ids = append(ids, p.ThirdPartySubIDs...)
 	// (float) $p->price —— PHP decimal cast 读出字符串再转 float。
 	price := phpFloatOf(p.Price)
 	reset := phpFloatOf(p.ResetPrice)

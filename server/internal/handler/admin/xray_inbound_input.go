@@ -187,7 +187,8 @@ func (d *NodeDomain) buildInboundInput(c *gin.Context, node *NodeRecord, input m
 		in.SalamanderPasswordSet = true
 	}
 
-	if network == "ws" {
+	switch network {
+	case "ws":
 		// PHP: array_filter(['path'=>..., 'host'=>...], fn($v) => $v !== '')
 		// → path 恒在，host 为空时被删掉。
 		ws := jo()
@@ -200,9 +201,9 @@ func (d *NodeDomain) buildInboundInput(c *gin.Context, node *NodeRecord, input m
 			ws.put("host", host)
 		}
 		stream.put("wsSettings", ws)
-	} else if network == "xhttp" {
+	case "xhttp":
 		stream.put("xhttpSettings", xhttpSettings(input))
-	} else if network == "httpupgrade" {
+	case "httpupgrade":
 		hu := jo()
 		path := nodeStringField(input, "httpupgrade_path")
 		if path == "" {
@@ -779,7 +780,7 @@ func isHexASCII(s string) bool {
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
 			return false
 		}
 	}

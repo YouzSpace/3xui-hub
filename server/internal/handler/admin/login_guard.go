@@ -340,40 +340,40 @@ const loginGuardCacheTTL = 60 * time.Second
 // 缓存失效有两条途径：到期（60 秒），或 httpx 的进程内配置版本号变化
 // —— 后者由 PUT /admin-api/rate-limits 保存后推进，使改动立即生效
 // （A3/A4 共用同一个版本号，见 httpx.BumpRateConfigVersion）。
-func (a *AdminAuthRoutes) refreshFromConfig(ctx context.Context) {
-	if a.auth == nil {
+func (h *AdminAuthRoutes) refreshFromConfig(ctx context.Context) {
+	if h.auth == nil {
 		return
 	}
 	version := httpx.RateConfigVersion()
 
-	a.cfgMu.Lock()
-	if a.cfgFetched && a.cfgVersion == version && a.now().Sub(a.cfgAt) < loginGuardCacheTTL {
-		a.cfgMu.Unlock()
+	h.cfgMu.Lock()
+	if h.cfgFetched && h.cfgVersion == version && h.now().Sub(h.cfgAt) < loginGuardCacheTTL {
+		h.cfgMu.Unlock()
 		return
 	}
-	loader := a.rateConfigLoader
-	a.cfgMu.Unlock()
+	loader := h.rateConfigLoader
+	h.cfgMu.Unlock()
 
 	if loader == nil {
 		// 未接线（单测/精简部署）：只记一次「已就绪」，避免每请求重进。
-		a.cfgMu.Lock()
-		a.cfgFetched, a.cfgAt, a.cfgVersion = true, a.now(), version
-		a.cfgMu.Unlock()
+		h.cfgMu.Lock()
+		h.cfgFetched, h.cfgAt, h.cfgVersion = true, h.now(), version
+		h.cfgMu.Unlock()
 		return
 	}
 
 	values, err := loader(ctx)
 	if err != nil {
 		// 读库失败：继续用现有值（不要因为一次抖动把限流清零），60 秒后再试。
-		a.cfgMu.Lock()
-		a.cfgFetched, a.cfgAt = true, a.now()
-		a.cfgMu.Unlock()
+		h.cfgMu.Lock()
+		h.cfgFetched, h.cfgAt = true, h.now()
+		h.cfgMu.Unlock()
 		return
 	}
-	a.cfgMu.Lock()
-	a.auth.applyLoginConfig(values)
-	a.cfgFetched, a.cfgAt, a.cfgVersion = true, a.now(), version
-	a.cfgMu.Unlock()
+	h.cfgMu.Lock()
+	h.auth.applyLoginConfig(values)
+	h.cfgFetched, h.cfgAt, h.cfgVersion = true, h.now(), version
+	h.cfgMu.Unlock()
 }
 
 // loadLoginRateConfig 是 rateConfigLoader 的生产实现：读 loginCfgKeys。

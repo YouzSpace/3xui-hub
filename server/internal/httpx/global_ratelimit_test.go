@@ -69,8 +69,12 @@ func TestGlobalRateLimiterWindowResets(t *testing.T) {
 		PerMinute: 2, MaxIPs: 10,
 		Now: func() time.Time { return now },
 	})
-	if !l.Allow("3.3.3.3") || !l.Allow("3.3.3.3") {
-		t.Fatal("前两次应放行")
+	// 前两次都要放行：Allow 带副作用（各扣一次配额），必须逐个调用而不能合并成
+	// `!a || !a` 那种同式写法 —— 读起来像恒等式，实际靠副作用才成立。
+	for i := 0; i < 2; i++ {
+		if !l.Allow("3.3.3.3") {
+			t.Fatalf("第 %d 次应放行", i+1)
+		}
 	}
 	if l.Allow("3.3.3.3") {
 		t.Fatal("第 3 次应超阈值")

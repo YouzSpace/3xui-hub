@@ -442,7 +442,9 @@ func (h *Handler) Push(c *gin.Context) {
 
 	// 显式上限拦截（PHP 在 validate 之前对**原始输入** count($rawStats) 判断，
 	// 关联数组与列表都算，所以这里两种容器都要看）。
-	if statsVal, ok := body.(Object).Get("stats"); ok {
+	// body 不是 Object 时断言失败；Object 是 slice，nil 上 Get 返回 (nil,false)，安全。
+	pushObj, _ := body.(Object)
+	if statsVal, ok := pushObj.Get("stats"); ok {
 		if n, countable := countContainer(statsVal); countable && n > MaxStatsPerPush {
 			writePHPJSON(c, http.StatusUnprocessableEntity, Object{
 				{Key: "code", Value: 42201},

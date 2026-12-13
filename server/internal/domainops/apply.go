@@ -128,13 +128,13 @@ func ReloadNginx() error {
 	bin, err := exec.LookPath("nginx")
 	if err != nil {
 		if systemctlErr != nil {
-			return fmt.Errorf("systemctl reload nginx 失败且未找到 nginx 可执行文件: %v: %w", systemctlErr, err)
+			return fmt.Errorf("systemctl reload nginx 失败且未找到 nginx 可执行文件: %w: %w", systemctlErr, err)
 		}
 		return fmt.Errorf("未找到 nginx 可执行文件，无法 reload: %w", err)
 	}
 	if out, err := exec.Command(bin, "-s", "reload").CombinedOutput(); err != nil {
 		if systemctlErr != nil {
-			return fmt.Errorf("systemctl reload 与 nginx -s reload 均失败: %v / %w: %s", systemctlErr, err, tail(out, 300))
+			return fmt.Errorf("systemctl reload 与 nginx -s reload 均失败: %w / %w: %s", systemctlErr, err, tail(out, 300))
 		}
 		return fmt.Errorf("nginx -s reload 失败: %w: %s", err, tail(out, 300))
 	}

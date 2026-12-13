@@ -309,7 +309,7 @@ func (h *Handler) handleProtocol(c *gin.Context) {
 		respondValidation(c, v)
 		return
 	}
-	protocol := input["protocol"].(string)
+	protocol, _ := input["protocol"].(string) // 缺失时为空串，校验会拦
 	user := currentUser(c)
 
 	if h.protocolSwitch == nil {

@@ -65,7 +65,7 @@ func (r *rateLimiter) tooManyAttempts(ctx context.Context, key string, max int) 
 	}
 	n, convErr := cacheInt(attempts)
 	if convErr != nil || n < int64(max) {
-		return false, nil
+		return false, nil //nolint:nilerr
 	}
 	// 次数到了但窗口已过期 → Laravel 会 resetAttempts 并放行。
 	_, timerOK, err := r.cache.Get(ctx, key+":timer")

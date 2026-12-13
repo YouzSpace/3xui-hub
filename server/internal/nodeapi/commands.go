@@ -3,6 +3,7 @@ package nodeapi
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -272,7 +273,7 @@ func (r *Repo) applyAck(ctx context.Context, nodeID int64, row AckResult) (bool,
 	err := r.DB.QueryRowContext(ctx,
 		"SELECT action, status FROM node_api_commands WHERE id = ? AND node_id = ?",
 		row.ID, nodeID).Scan(&action, &current)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {

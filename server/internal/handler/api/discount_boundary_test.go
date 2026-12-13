@@ -45,8 +45,8 @@ func TestValidateExpiryUsesNotAfter(t *testing.T) {
 	exp := time.Date(2026, 11, 12, 18, 25, 0, 0, time.UTC)
 	now := exp // 恰好到点
 
-	// 正确口径：过期 = !exp.After(now)
-	if !(!exp.After(now)) {
+	// 正确口径：过期 = !exp.After(now)；到点时 After 为 false，所以不该进这里。
+	if exp.After(now) {
 		t.Fatalf("到点应判过期（!After 口径）")
 	}
 	// 反证：旧口径 Before 在此刻会判「未过期」，正是要避免的裂缝

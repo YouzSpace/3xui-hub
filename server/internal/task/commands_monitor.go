@@ -22,7 +22,7 @@ func (r *commandRunner) runMonitorRollup(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // 提交成功后 Rollback 必然返回 ErrTxDone，忽略
 
 	// 取过期样本，按 (node_id, sampled_at) 升序
 	rows, err := tx.QueryContext(ctx,

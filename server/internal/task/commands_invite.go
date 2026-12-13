@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -76,7 +77,7 @@ func (r *commandRunner) refreshOneInvite(ctx context.Context, codeID, userID int
 	if err != nil {
 		return false, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // 提交成功后 Rollback 必然返回 ErrTxDone，忽略
 
 	// 锁行重读
 	var status string
@@ -84,7 +85,7 @@ func (r *commandRunner) refreshOneInvite(ctx context.Context, codeID, userID int
 	err = tx.QueryRowContext(ctx,
 		"SELECT status, next_refresh_at FROM discount_codes WHERE id = ? FOR UPDATE", codeID).
 		Scan(&status, &nextRefresh)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
@@ -102,10 +103,10 @@ func (r *commandRunner) refreshOneInvite(ctx context.Context, codeID, userID int
 	// 锁用户行，保证「同一用户最多一张 active 邀请码」；顺带判用户是否还在。
 	var liveUserID int64
 	err = tx.QueryRowContext(ctx, "SELECT id FROM users WHERE id = ? FOR UPDATE", userID).Scan(&liveUserID)
-	if err != nil && err != sql.ErrNoRows {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		// 用户已注销：不发新码、不删行（锁定/返佣可能还引用），置 refreshed 后下轮自动跳过。
 		if _, err := tx.ExecContext(ctx,
 			"UPDATE discount_codes SET status = 'refreshed', refreshed_at = ?, updated_at = ? WHERE id = ?",

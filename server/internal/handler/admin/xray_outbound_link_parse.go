@@ -65,13 +65,14 @@ func parseVMessLink(link string) (*jsObj, error) {
 	tls := strings.ToLower(nodeScalarString(valueOrNil(d, "tls"))) == "tls"
 
 	stream := jo("network", net, "security", tlsOrNone(tls))
-	if net == "ws" {
+	switch net {
+	case "ws":
 		ws := jo("path", stringOr(nodeScalarString(valueOrNil(d, "path")), "/"))
 		if host := nodeScalarString(valueOrNil(d, "host")); host != "" {
 			ws.put("headers", jo("Host", host))
 		}
 		stream.put("wsSettings", ws)
-	} else if net == "xhttp" {
+	case "xhttp":
 		xhttp := jo("path", stringOr(nodeScalarString(valueOrNil(d, "path")), "/"))
 		if host := nodeScalarString(valueOrNil(d, "host")); host != "" {
 			xhttp.put("host", host)
@@ -142,7 +143,8 @@ func parseDispatchLink(link, protocol string) (*jsObj, error) {
 	network := stringOr(query["type"], "tcp")
 
 	stream := jo("network", network, "security", security)
-	if security == "reality" {
+	switch security {
+	case "reality":
 		reality := jo()
 		if v := query["sni"]; v != "" {
 			reality.put("serverName", v)
@@ -160,7 +162,7 @@ func parseDispatchLink(link, protocol string) (*jsObj, error) {
 			reality.put("spiderX", v)
 		}
 		stream.put("realitySettings", reality)
-	} else if security == "tls" {
+	case "tls":
 		sni := query["sni"]
 		if sni == "" {
 			sni = host

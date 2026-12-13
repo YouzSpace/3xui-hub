@@ -95,7 +95,8 @@ func (o *RealNodeOps) HealthCheck(ctx context.Context, n *NodeRecord) (HealthRes
 	client := o.threeXClient(n)
 	h, err := client.HealthCheck(ctx)
 	if err != nil {
-		return HealthResult{Error: err.Error()}, nil
+		// 探活失败本身就是结果的一部分（前端据此显示红色错误），不当成调用错误。
+		return HealthResult{Error: err.Error()}, nil //nolint:nilerr // 错误已作为数据返回
 	}
 	return HealthResult{
 		OK:        h.OK,
@@ -193,7 +194,8 @@ func (o *RealNodeOps) ThreeXEnsureRelayClient(ctx context.Context, target *NodeR
 	// 4. 回读凭据
 	created, err := client.GetClient(ctx, email)
 	if err != nil || created == nil {
-		return "", nil
+		// 回读失败不影响节点已创建：凭据为空时上层按「无凭据」处理，下次同步会补。
+		return "", nil //nolint:nilerr // 凭据缺失可恢复，不必让整个下发失败
 	}
 	return extractClientCredential(created, protocol), nil
 }

@@ -213,7 +213,7 @@ func schemaFingerprint(t *testing.T, db *sql.DB) string {
 		if err != nil {
 			t.Fatalf("取 nodes.%s 失败: %v", column, err)
 		}
-		b.WriteString(fmt.Sprintf("-- nodes.%s %s null=%s\n", column, dataType, nullable))
+		fmt.Fprintf(&b, "-- nodes.%s %s null=%s\n", column, dataType, nullable)
 	}
 
 	var indexCols string

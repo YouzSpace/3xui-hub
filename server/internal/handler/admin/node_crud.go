@@ -621,7 +621,8 @@ func (d *NodeDomain) probeInbounds(c *gin.Context) {
 			port = "?"
 		}
 		arr, _ := grouped.get(proto)
-		grouped.put(proto, append(arr.(jsArr), jo(
+		list, _ := arr.(jsArr)
+		grouped.put(proto, append(list, jo(
 			"id", jsonInt(in["id"]),
 			"remark", remark,
 			"label", remark+" ("+proto+" :"+port+")",

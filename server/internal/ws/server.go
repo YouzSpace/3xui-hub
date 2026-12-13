@@ -2,6 +2,7 @@ package ws
 
 import (
 	"context"
+	"errors"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -142,7 +143,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// 与 PHP 一致：missing / invalid 两种文案都直接断开。
 		msg := "invalid node secret"
-		if err == nodeapi.ErrMissingSecret {
+		if errors.Is(err, nodeapi.ErrMissingSecret) {
 			msg = "missing node secret"
 		}
 		s.closeWith(c, msg)

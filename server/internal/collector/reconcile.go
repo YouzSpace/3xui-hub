@@ -586,7 +586,7 @@ func (c *Collector) autoFixDrift(ctx context.Context, client *threexui.Client, n
 	email := clientEmail(u.ID)
 	full, err := client.GetClientStrict(ctx, email)
 	if err != nil || full == nil {
-		return fmt.Errorf("修复前读取完整 client 失败: %v", err)
+		return fmt.Errorf("修复前读取完整 client 失败: %w", err)
 	}
 	payload := NormalizeForUpdate(full)
 	payload["email"] = email
@@ -617,7 +617,7 @@ func (c *Collector) autoFixDrift(ctx context.Context, client *threexui.Client, n
 	// 写后复核：确认字段真的落到节点上（不信「HTTP 200 就当成功」）。
 	obj, err := client.GetClientStrict(ctx, email)
 	if err != nil || obj == nil {
-		return fmt.Errorf("修复后复核读取失败: %v", err)
+		return fmt.Errorf("修复后复核读取失败: %w", err)
 	}
 	got := entryFromClientObject(obj)
 	if got.Incomplete || got.TotalGB != u.Limit || got.ExpiryMs != u.ExpiryMs {
@@ -1325,24 +1325,6 @@ func (c *Collector) pendingOrRecentDeliveryUsers(ctx context.Context) (map[int64
 			return nil, err
 		}
 		out[id] = true
-	}
-	return out, rows.Err()
-}
-
-// nodeInboundIDs 取节点启用入站的 id（严格组按「单入站勾选」判用户可见性时用）。
-func (c *Collector) nodeInboundIDs(ctx context.Context, nodeID int64) ([]int64, error) {
-	rows, err := c.db.QueryContext(ctx, "SELECT id FROM xray_inbounds WHERE node_id = ? AND enabled = 1", nodeID)
-	if err != nil {
-		return nil, fmt.Errorf("查询节点入站 id 失败: %w", err)
-	}
-	defer rows.Close()
-	var out []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out = append(out, id)
 	}
 	return out, rows.Err()
 }

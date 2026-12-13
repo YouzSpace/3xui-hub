@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -83,7 +84,7 @@ func (c *DBCache) Get(ctx context.Context, key string) (any, bool, error) {
 	var expiration int64
 	err := c.db.QueryRowContext(ctx,
 		"SELECT value, expiration FROM cache WHERE `key` = ?", full).Scan(&value, &expiration)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}
 	if err != nil {
@@ -171,7 +172,7 @@ func (c *DBCache) Increment(ctx context.Context, key string) (int64, bool, error
 	var expiration int64
 	err = tx.QueryRowContext(ctx,
 		"SELECT value, expiration FROM cache WHERE `key` = ? FOR UPDATE", full).Scan(&value, &expiration)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}
 	if err != nil {

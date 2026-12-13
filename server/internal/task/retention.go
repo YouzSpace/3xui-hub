@@ -20,6 +20,7 @@ package task
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -195,7 +196,7 @@ func (r *commandRunner) purgeByRowCount(ctx context.Context, table, extra string
 	var cutoffID int64
 	err := r.deps.DB.QueryRowContext(ctx,
 		fmt.Sprintf("SELECT id FROM %s%s ORDER BY id DESC LIMIT 1 OFFSET ?", table, where), keep).Scan(&cutoffID)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil // 行数还没超过 keep，无事可做
 	}
 	if err != nil {
@@ -272,7 +273,7 @@ func (r *commandRunner) purgeClientListReceipts(ctx context.Context, keep int, d
 			`SELECT id FROM node_api_commands
 			  WHERE node_id = ? AND action = 'client_list'
 			  ORDER BY id DESC LIMIT 1 OFFSET ?`, nodeID, keep).Scan(&cutoffID)
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			continue // 这个节点还没攒到 keep 条
 		}
 		if err != nil {

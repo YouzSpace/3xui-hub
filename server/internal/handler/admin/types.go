@@ -11,6 +11,7 @@ package admin
 
 import (
 	"database/sql"
+	"errors"
 	"time"
 )
 
@@ -139,4 +140,4 @@ type KV struct {
 
 // Store 是本包对数据库的全部依赖。实现见 sqlstore.go；测试用内存实现。
 // NoRows 判定「查无此行」（供 handler 区分 404 与真实错误）。
-func NoRows(err error) bool { return err == sql.ErrNoRows }
+func NoRows(err error) bool { return errors.Is(err, sql.ErrNoRows) }

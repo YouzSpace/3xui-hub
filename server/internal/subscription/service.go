@@ -573,6 +573,8 @@ func ClientForFormat(format Format) clientmatrix.Client {
 
 // effectiveRegion 是入站的有效地区：入站自己的归属优先，否则跟随节点。
 // 返回 nil 表示「不属于任何地区」—— 这种入站永远不受套餐地区限制（老数据行为）。
+//
+//nolint:unused // 待产品决策：套餐地区限制目前整条链没有接线（见 inboundRegionAllowed 注释）
 func effectiveRegion(inbound XrayInbound, node Node) *int64 {
 	if inbound.RegionID != nil {
 		return inbound.RegionID
@@ -582,11 +584,18 @@ func effectiveRegion(inbound XrayInbound, node Node) *int64 {
 
 // inboundRegionAllowed 判断该入站是否允许出现在订阅里（#入站级分组）。
 //
+// ⚠️ 当前未接线（待产品决策）：订阅路径已改用 internal/groupdispatch 的组级下发模型
+// （见 SubscribableNodes 注释「取代了旧的 nodes.dispatch_mode + planregion 地区过滤」），
+// 而管理端仍能配 plans.region_ids —— 于是「套餐地区限制」成了空壳：能配、不生效。
+// 三种收法：① 在订阅里接回本函数；② 连管理端一起删掉；③ 管理端标注「已由地区分组接管」。
+//
 //   - 套餐不限地区 / 用户没套餐（plan 为 nil 或 RegionRestricted=false）→ 全部允许；
 //   - 限了地区 → 有效地区为 NULL（未归属）或命中套餐地区才允许。
 //
 // 与 planregion.InboundNodeFilter 的 SQL 分支一一对应：SQL 负责把「一个命中入站都没有」
 // 的节点整台筛掉，这里负责把同节点上「没命中的入站」逐条筛掉。
+//
+//nolint:unused // 见上，待产品决策
 func inboundRegionAllowed(inbound XrayInbound, node Node, plan *Plan) bool {
 	if plan == nil || !plan.RegionRestricted {
 		return true

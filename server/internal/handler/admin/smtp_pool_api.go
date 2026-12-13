@@ -15,6 +15,7 @@
 
 import (
 	"database/sql"
+	"errors"
 
 	"github.com/gin-gonic/gin"
 )
@@ -169,7 +170,7 @@ func (d *MailDomain) updateSMTPAccount(c *gin.Context) {
 		return
 	}
 	if _, err := d.store.SMTPAccountByID(ctxOf(c), id); err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			d.notFoundRoute(c)
 			return
 		}
@@ -191,7 +192,7 @@ func (d *MailDomain) updateSMTPAccount(c *gin.Context) {
 
 	acc, err := d.store.UpdateSMTPAccount(ctxOf(c), id, smtpAccountInput(v), d.now().UTC())
 	if err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			d.notFoundRoute(c)
 			return
 		}
@@ -208,7 +209,7 @@ func (d *MailDomain) deleteSMTPAccount(c *gin.Context) {
 		return
 	}
 	if _, err := d.store.SMTPAccountByID(ctxOf(c), id); err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			d.notFoundRoute(c)
 			return
 		}
@@ -243,7 +244,7 @@ func (d *MailDomain) setSMTPAccountStatus(c *gin.Context) {
 	status, _ := inputString(data["status"])
 
 	if _, err := d.store.SMTPAccountByID(ctxOf(c), id); err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			d.notFoundRoute(c)
 			return
 		}
@@ -273,7 +274,7 @@ func (d *MailDomain) resetSMTPAccountToday(c *gin.Context) {
 		return
 	}
 	if _, err := d.store.SMTPAccountByID(ctxOf(c), id); err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			d.notFoundRoute(c)
 			return
 		}
@@ -281,7 +282,7 @@ func (d *MailDomain) resetSMTPAccountToday(c *gin.Context) {
 		return
 	}
 	if err := d.store.ResetSMTPAccountToday(ctxOf(c), id, d.now().UTC()); err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			d.notFoundRoute(c)
 			return
 		}
@@ -305,7 +306,7 @@ func (d *MailDomain) setSMTPAccountDefault(c *gin.Context) {
 	}
 	if id > 0 {
 		if _, err := d.store.SMTPAccountByID(ctxOf(c), id); err != nil {
-			if err == sql.ErrNoRows {
+			if errors.Is(err, sql.ErrNoRows) {
 				d.notFoundRoute(c)
 				return
 			}

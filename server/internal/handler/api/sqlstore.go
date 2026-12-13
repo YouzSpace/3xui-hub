@@ -508,7 +508,7 @@ func parseIntJSONArray(raw sql.NullString) ([]int64, error) {
 	}
 	var vals []any
 	if err := json.Unmarshal([]byte(raw.String), &vals); err != nil {
-		return nil, nil
+		return nil, nil //nolint:nilerr
 	}
 	out := make([]int64, 0, len(vals))
 	for _, v := range vals {

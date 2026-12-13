@@ -615,7 +615,7 @@ func runNodeClientsCleanup(ctx context.Context, db *sql.DB, appKey []byte, svc *
 	snap, err := decodeCleanupSnapshot(job.NodeSnapshot)
 	if err != nil {
 		failJobItem(ctx, svc, job.TaskID, key, "节点连接信息无法解析，远端客户端未清理："+err.Error())
-		return nil
+		return nil //nolint:nilerr // 错误已通过 failJobItem 记入任务项，这里返回 nil 表示不重试
 	}
 	if snap.Host == "" {
 		failJobItem(ctx, svc, job.TaskID, key, "缺少节点连接信息，无法清理远端客户端")
@@ -656,7 +656,7 @@ func runNodeClientsCleanup(ctx context.Context, db *sql.DB, appKey []byte, svc *
 	list, err := client.ListClients(ctx)
 	if err != nil {
 		failJobItem(ctx, svc, job.TaskID, key, "拉取远端客户端列表失败，未做清理："+err.Error())
-		return nil
+		return nil //nolint:nilerr
 	}
 	onPanel := make(map[string]bool, len(list))
 	for _, c := range list {
@@ -670,7 +670,7 @@ func runNodeClientsCleanup(ctx context.Context, db *sql.DB, appKey []byte, svc *
 	targets, err := ourEmailsOnPanel(ctx, db, onPanel)
 	if err != nil {
 		failJobItem(ctx, svc, job.TaskID, key, "查询本地用户失败，未做清理："+err.Error())
-		return nil
+		return nil //nolint:nilerr
 	}
 
 	var failed []string

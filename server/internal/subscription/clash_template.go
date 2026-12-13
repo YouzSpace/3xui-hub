@@ -54,7 +54,7 @@ func ValidateClashTemplate(tmpl string) error {
 	sample = strings.ReplaceAll(sample, "{{app_name}}", "x")
 	var v any
 	if err := yaml.Unmarshal([]byte(sample), &v); err != nil {
-		return fmt.Errorf("YAML 语法错误：%v", err)
+		return fmt.Errorf("YAML 语法错误：%w", err)
 	}
 	return nil
 }

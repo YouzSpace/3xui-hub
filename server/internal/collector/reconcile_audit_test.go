@@ -310,8 +310,8 @@ func newAuditTestCollector(t *testing.T, st *fakeStore, logs *[]string) *Collect
 func newFakePanel(t *testing.T, email string) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/panel/api/inbounds/list":
+		switch r.URL.Path {
+		case "/panel/api/inbounds/list":
 			resp := map[string]any{
 				"success": true,
 				"obj": []any{
@@ -685,8 +685,8 @@ func TestReconcileSkipsUserWithInflightDelivery(t *testing.T) {
 	)
 	// 面板侧 Limit=1000，节点 total=0 → 本会产生 1 条漂移；但该用户有在途下发 → 应跳过。
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/panel/api/inbounds/list":
+		switch r.URL.Path {
+		case "/panel/api/inbounds/list":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"success": true,
 				"obj": []any{map[string]any{

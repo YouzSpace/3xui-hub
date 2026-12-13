@@ -2,6 +2,7 @@ package subscription
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"net/url"
@@ -179,7 +180,8 @@ func (h *Handler) Show(c *gin.Context) {
 
 	body, skipped, genErr := h.renderCached(ctx, token, user, format)
 	if genErr != nil {
-		if bizErr, ok := genErr.(*Error); ok {
+		var bizErr *Error
+		if errors.As(genErr, &bizErr) {
 			h.text(c, "["+strconv.Itoa(bizErr.Code)+"] "+bizErr.Message, bizErr.Code, bizErr.Message)
 			return
 		}

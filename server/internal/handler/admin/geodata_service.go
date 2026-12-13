@@ -119,7 +119,8 @@ func (g *geodataServiceImpl) Status(ctx context.Context) ([]GeodataFile, error) 
 // Update 对齐 PHP update() + updateOne()。
 func (g *geodataServiceImpl) Update(ctx context.Context) ([]GeodataUpdateResult, error) {
 	if err := os.MkdirAll(g.dir, 0755); err != nil {
-		return []GeodataUpdateResult{
+		// 失败原因编码进每条结果的 Status/Message，函数本身不返回 error。
+		return []GeodataUpdateResult{ //nolint:nilerr // 错误已作为数据返回
 			{Name: "geoip.dat", Status: "failed", Message: "创建目录失败: " + g.dir},
 			{Name: "geosite.dat", Status: "failed", Message: "创建目录失败: " + g.dir},
 		}, nil
@@ -240,7 +241,7 @@ func (g *geodataServiceImpl) DispatchToNodes(ctx context.Context) (queued, skipp
 		g.db.QueryRowContext(ctx,
 			`SELECT COUNT(*) FROM node_api_commands
 			 WHERE node_id = ? AND action = 'geodata_sync'
-			   AND status IN ('pending', 'acknowledged')`, nodeID).Scan(&count)
+			   AND status IN ('pending', 'acknowledged')`, nodeID).Scan(&count) //nolint:errcheck // 查不到就按 0 处理，下面的 count>0 已经覆盖
 		if count > 0 {
 			skipped++
 			continue
@@ -286,7 +287,7 @@ func (g *geodataServiceImpl) NodeStatuses(ctx context.Context) ([]GeodataNodeSta
 			`SELECT status, result, updated_at FROM node_api_commands
 			 WHERE node_id = ? AND action = 'geodata_sync'
 			 ORDER BY id DESC LIMIT 1`, n.ID).
-			Scan(&status, &resultStr, &finishedAt)
+			Scan(&status, &resultStr, &finishedAt) //nolint:errcheck // 无记录时保持零值，等价于「从未同步过」
 
 		st := GeodataNodeStatus{
 			NodeID:   n.ID,

@@ -32,7 +32,7 @@ func (r *commandRunner) runMailScheduleScan(ctx context.Context) error {
 	}
 
 	var hour, minute int
-	fmt.Sscanf(cfgTime, "%d:%d", &hour, &minute)
+	_, _ = fmt.Sscanf(cfgTime, "%d:%d", &hour, &minute)
 	sendAt := time.Date(now.Year(), now.Month(), cfgDay, hour, minute, 0, 0, time.UTC)
 
 	if now.Before(sendAt) {
@@ -87,7 +87,7 @@ func (r *commandRunner) runMailScheduleScan(ctx context.Context) error {
 	users, err := r.resolveScheduleRecipients(ctx, cfgJSON)
 	if err != nil || len(users) == 0 {
 		r.logf("MailScheduleJob: 没有符合条件的收件人，跳过本轮")
-		return nil
+		return nil //nolint:nilerr
 	}
 
 	// 去重标记（入队那一刻就落）

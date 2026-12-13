@@ -33,10 +33,6 @@ import (
 )
 
 const (
-	// subResetInterval 是同一用户两次重置之间的最小间隔（site_configs 缺省值）。
-	// 24 小时：正常用户一辈子点不了几次；泄漏事故里也来得及处理。
-	// 运行时以 rate_sub_reset_interval_hours 为准（见 subResetIntervalOf），本常量只作回退。
-	subResetInterval = 24 * time.Hour
 	// subResetCachePrefix 是限频键前缀（与 rate:* 那批共用 cache 表）。
 	subResetCachePrefix = "user:reset-sub:"
 	// subResetRateCode 是限频时的业务码（前端据此提示「太频繁」而不是「失败」）。

@@ -12,6 +12,7 @@ package admin
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -393,12 +394,12 @@ func (s *sqlStore) DiscountByIDOrCode(ctx context.Context, raw string) (*Discoun
 		if err == nil && d != nil {
 			return d, nil
 		}
-		if err != nil && err != sql.ErrNoRows {
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
 	}
 	d, err = s.discountWhere1(ctx, "c.code = ?", phpStrToUpper(phpTrimSpaceOnly(raw)))
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	return d, err
@@ -585,7 +586,7 @@ func (s *sqlStore) FolderByName(ctx context.Context, name string) (*Folder, erro
 	err := s.db.QueryRowContext(ctx,
 		"SELECT id, name FROM discount_code_folders WHERE name = ? ORDER BY id LIMIT 1", name).
 		Scan(&f.ID, &f.Name)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {

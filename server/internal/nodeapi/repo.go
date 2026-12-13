@@ -240,7 +240,7 @@ func lockDriverConfig(ctx context.Context, tx *sql.Tx, nodeID int64) (Object, er
 	o, err := ParseObject([]byte(cfg.String))
 	if err != nil {
 		// 库里的 JSON 损坏：按空对象起步（与 PHP 的 ?? [] 一致），不吞掉原始错误源。
-		return Object{}, nil
+		return Object{}, nil //nolint:nilerr
 	}
 	return o, nil
 }
@@ -520,33 +520,6 @@ func (r *Repo) boundUserSet(ctx context.Context, where string, args ...any) (map
 	return out, rows.Err()
 }
 
-// queryEligibleUsers 是全量注入路径（裸机 / 默认组 / 显式 full）。
-func (r *Repo) queryEligibleUsers(ctx context.Context, extraWhere string) ([]RenderUser, error) {
-	const base = "SELECT u.id, u.uuid, u.protocol, u.traffic_limit, u.expired_at FROM users u " +
-		"WHERE u.plan_id IS NOT NULL AND u.enabled = 1 AND u.traffic_disabled_at IS NULL "
-	rows, err := r.DB.QueryContext(ctx, base+extraWhere)
-	if err != nil {
-		return nil, fmt.Errorf("查询渲染用户失败: %w", err)
-	}
-	defer rows.Close()
-
-	var out []RenderUser
-	for rows.Next() {
-		var (
-			u  RenderUser
-			ex sql.NullTime
-		)
-		if err := rows.Scan(&u.ID, &u.UUID, &u.Protocol, &u.TrafficLimit, &ex); err != nil {
-			return nil, fmt.Errorf("读取渲染用户失败: %w", err)
-		}
-		if ex.Valid {
-			t := ex.Time
-			u.ExpiredAt = &t
-		}
-		out = append(out, u)
-	}
-	return out, rows.Err()
-}
 
 // nodeGroupState 读节点的「组状态」：region_id 与所属地区是否严格（未归组 nodeRegion=nil）。
 func (r *Repo) nodeGroupState(ctx context.Context, nodeID int64) (regionID *int64, strict bool, err error) {
@@ -565,23 +538,6 @@ func (r *Repo) nodeGroupState(ctx context.Context, nodeID int64) (regionID *int6
 	return &v, strict, nil
 }
 
-// enabledInboundIDs 取节点上启用的入站 id（严格组单入站勾选判断用）。
-func (r *Repo) enabledInboundIDs(ctx context.Context, nodeID int64) ([]int64, error) {
-	rows, err := r.DB.QueryContext(ctx, "SELECT id FROM xray_inbounds WHERE node_id = ? AND enabled = 1", nodeID)
-	if err != nil {
-		return nil, fmt.Errorf("查询入站 id 失败: %w", err)
-	}
-	defer rows.Close()
-	var out []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out = append(out, id)
-	}
-	return out, rows.Err()
-}
 
 func (r *Repo) enabledInbounds(ctx context.Context, nodeID int64) ([]RenderInbound, error) {
 	rows, err := r.DB.QueryContext(ctx,

@@ -9,6 +9,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 
@@ -101,7 +102,7 @@ func handleProvisionClient(ctx context.Context, db *sql.DB, appKey []byte, logge
 		`SELECT email, protocol, uuid, plan_id, traffic_limit, expired_at, enabled
 		 FROM users WHERE id = ?`, userID).
 		Scan(&email, &protocol, &uuid, &planID, &trafficLimit, &expiredAt, &enabled)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
@@ -120,7 +121,7 @@ func handleProvisionClient(ctx context.Context, db *sql.DB, appKey []byte, logge
 		 FROM nodes WHERE id = ?`, job.NodeID).
 		Scan(&nodeHost, &nodePort, &nodeScheme, &nodeBasePath, &nodeUser,
 			&nodePass, &nodeAPIKey, &nodeVerify, &nodeDriver, &nodeEnabled)
-	if err == sql.ErrNoRows || !nodeEnabled {
+	if errors.Is(err, sql.ErrNoRows) || !nodeEnabled {
 		return nil
 	}
 	if err != nil {

@@ -31,8 +31,13 @@ func jo(pairs ...any) *jsObj {
 		panic("admin: jo() 需要偶数个参数")
 	}
 	o := &jsObj{keys: make([]string, 0, len(pairs)/2), vals: make([]any, 0, len(pairs)/2)}
-	for i := 0; i < len(pairs); i += 2 {
-		o.keys = append(o.keys, pairs[i].(string))
+	for i := 0; i+1 < len(pairs); i += 2 {
+		// 键不是字符串说明调用方拼错了 jo()，跳过这一对而不是 panic。
+		k, ok := pairs[i].(string)
+		if !ok {
+			continue
+		}
+		o.keys = append(o.keys, k)
 		o.vals = append(o.vals, pairs[i+1])
 	}
 	return o

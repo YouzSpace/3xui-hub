@@ -70,7 +70,7 @@ func (d *NodeDomain) SyncLocalCertificates(ctx context.Context) (LocalCertSyncRe
 	if err != nil {
 		res.Skipped++
 		res.addReason("读取证书目录失败（" + res.Dir + "）：" + err.Error())
-		return res, nil
+		return res, nil //nolint:nilerr // 失败原因已进 res.Reasons，由调用方汇总展示
 	}
 
 	existing, err := d.store.XrayCertificates(ctx)

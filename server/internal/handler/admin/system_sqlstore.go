@@ -7,6 +7,7 @@ package admin
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"time"
 )
@@ -155,7 +156,7 @@ func (s *systemSQLStore) ScheduledTaskRunLast(ctx context.Context, command strin
 	r, err := scanScheduledRun(s.db.QueryRowContext(ctx,
 		`SELECT command, status, error, duration_ms, ran_at
 		 FROM scheduled_task_runs WHERE command = ? ORDER BY id DESC LIMIT 1`, command))
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	return r, err
@@ -227,7 +228,7 @@ func (s *systemSQLStore) WorkerHeartbeat(ctx context.Context) (*time.Time, error
 	var raw sql.NullString
 	err := s.db.QueryRowContext(ctx,
 		"SELECT value FROM cache WHERE `key` = ?", "controlhub:worker-heartbeat").Scan(&raw)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {

@@ -51,11 +51,11 @@ func goldenData() *Data {
 		},
 		Inbounds: []Inbound{
 			{
-				ID:      1,
-				Tag:     "vless-reality",
+				ID:       1,
+				Tag:      "vless-reality",
 				Protocol: "vless",
-				Port:    443,
-				Listen:  "",
+				Port:     443,
+				Listen:   "",
 				Settings: json.RawMessage(`{"decryption":"none","fallbacks":[]}`),
 				StreamSettings: json.RawMessage(`{
 					"network":"tcp",
@@ -94,19 +94,19 @@ func goldenData() *Data {
 				}`),
 			},
 			{
-				ID:       4,
-				Tag:      "hy2",
-				Protocol: "hysteria",
-				Port:     2096,
-				Settings: json.RawMessage(`{"version":2}`),
+				ID:             4,
+				Tag:            "hy2",
+				Protocol:       "hysteria",
+				Port:           2096,
+				Settings:       json.RawMessage(`{"version":2}`),
 				StreamSettings: json.RawMessage(`{}`),
 			},
 			{
-				ID:       5,
-				Tag:      "ss2022",
-				Protocol: "shadowsocks",
-				Port:     8388,
-				Settings: json.RawMessage(`{"method":"2022-blake3-aes-128-gcm"}`),
+				ID:             5,
+				Tag:            "ss2022",
+				Protocol:       "shadowsocks",
+				Port:           8388,
+				Settings:       json.RawMessage(`{"method":"2022-blake3-aes-128-gcm"}`),
 				StreamSettings: json.RawMessage(`{}`),
 			},
 		},
@@ -139,7 +139,7 @@ func TestGoldenRenderJSON(t *testing.T) {
 		}
 	}
 	// 顺序：inbounds 在 routing 之后（PHP 数组顺序）。
-	if !(strings.Index(got, `"routing":`) < strings.Index(got, `"inbounds":`)) {
+	if strings.Index(got, `"routing":`) >= strings.Index(got, `"inbounds":`) {
 		t.Errorf("顶层键顺序变了：routing 应在 inbounds 之前")
 	}
 

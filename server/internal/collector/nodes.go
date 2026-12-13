@@ -3,6 +3,7 @@ package collector
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -78,7 +79,7 @@ func scanNode(sc interface{ Scan(...any) error }) (nodeRow, error) {
 func (c *Collector) loadNode(ctx context.Context, id int64) (*nodeRow, error) {
 	row := c.db.QueryRowContext(ctx, "SELECT "+nodeColumns+" FROM nodes WHERE id = ?", id)
 	n, err := scanNode(row)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
@@ -164,7 +165,7 @@ func (s *xraySource) UserByID(ctx context.Context, id int64) (*xray.UserRecord, 
 	err := s.c.db.QueryRowContext(ctx,
 		"SELECT id, uuid, protocol, plan_id, enabled, traffic_limit, expired_at FROM users WHERE id = ?", id).
 		Scan(&u.ID, &u.UUID, &u.Protocol, &planID, &enabled, &u.TrafficLimit, &expired)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
@@ -265,7 +266,7 @@ func (s *xraySource) TrafficSnapshot(ctx context.Context, userID, nodeID int64) 
 	err := s.c.db.QueryRowContext(ctx,
 		"SELECT upload, download FROM traffic_snapshots WHERE user_id = ? AND node_id = ? ORDER BY id DESC LIMIT 1",
 		userID, nodeID).Scan(&up, &down)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return 0, 0, false, nil
 	}
 	if err != nil {
@@ -359,8 +360,9 @@ func parseClientEmail(email string) (int64, bool) {
 }
 
 // errUnsupportedDriver 对齐 NodeDriverFactory 的 `Unsupported node driver: {type}`。
+// 故意保持大写 U：这句文案要与 PHP 实现逐字符一致，前端按原文匹配。
 func errUnsupportedDriver(driverType string) error {
-	return fmt.Errorf("Unsupported node driver: %s", driverType)
+	return fmt.Errorf("Unsupported node driver: %s", driverType) //nolint:staticcheck // 见上，需与 PHP 文案一致
 }
 
 // NodeDriver 是启用节点的驱动句柄（供 P8a 用户域下发复用，避免 handler 层自己构造驱动）。

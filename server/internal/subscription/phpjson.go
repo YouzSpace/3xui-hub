@@ -32,7 +32,11 @@ type phpKV struct {
 func obj(kv ...any) phpMap {
 	m := make(phpMap, 0, len(kv)/2)
 	for i := 0; i+1 < len(kv); i += 2 {
-		m = append(m, phpKV{Key: kv[i].(string), Value: kv[i+1]})
+		k, ok := kv[i].(string)
+		if !ok {
+			continue // 键不是字符串说明调用方拼错，跳过这一对而不是 panic
+		}
+		m = append(m, phpKV{Key: k, Value: kv[i+1]})
 	}
 	return m
 }

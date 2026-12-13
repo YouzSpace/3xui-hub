@@ -175,7 +175,7 @@ func (e *UserExtras) handleSyncTrafficStatus(c *gin.Context) {
 	err := e.db.QueryRowContext(c.Request.Context(),
 		"SELECT id, status FROM async_tasks WHERE subject_type = 'user' AND subject_id = ? AND type = 'traffic_sync' ORDER BY id DESC LIMIT 1",
 		u.ID).Scan(&taskID, &status)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		success(c, jo("task_id", nil, "status", "none"))
 		return
 	}
@@ -350,7 +350,7 @@ func (e *UserExtras) ensureInviteCode(ctx context.Context, userID uint64, now ti
 	if err == nil {
 		return existing, nil
 	}
-	if err != sql.ErrNoRows {
+	if !errors.Is(err, sql.ErrNoRows) {
 		return inviteCodeRow{}, err
 	}
 
@@ -358,7 +358,7 @@ func (e *UserExtras) ensureInviteCode(ctx context.Context, userID uint64, now ti
 	if err != nil {
 		return inviteCodeRow{}, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // 提交成功后 Rollback 必然返回 ErrTxDone，忽略
 
 	// 锁 user 行：两个并发请求都查不到 active 码时，串行后到的能看见先到的刚发的码。
 	if _, err := tx.ExecContext(ctx, "SELECT id FROM users WHERE id = ? FOR UPDATE", userID); err != nil {
@@ -373,7 +373,7 @@ func (e *UserExtras) ensureInviteCode(ctx context.Context, userID uint64, now ti
 	if err == nil {
 		return existing, tx.Commit()
 	}
-	if err != sql.ErrNoRows {
+	if !errors.Is(err, sql.ErrNoRows) {
 		return inviteCodeRow{}, err
 	}
 

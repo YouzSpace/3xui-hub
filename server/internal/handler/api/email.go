@@ -79,7 +79,7 @@ func (h *Handler) handleEmailVerifySend(c *gin.Context) {
 		respondValidation(c, v)
 		return
 	}
-	email := input["email"].(string)
+	email, _ := input["email"].(string) // 缺失/非字符串时为空串，后面的校验会拦
 	// 审计：记下操作人的邮箱（匿名接口没有 session，中间件靠这个填 actor_name）
 	c.Set("oplog.actor_name", email)
 
@@ -174,10 +174,10 @@ func (h *Handler) handleEmailVerifyCheck(c *gin.Context) {
 		respondValidation(c, v)
 		return
 	}
-	email := input["email"].(string)
+	email, _ := input["email"].(string) // 缺失/非字符串时为空串，后面的校验会拦
 	// 审计：记下操作人的邮箱（匿名接口没有 session，中间件靠这个填 actor_name）
 	c.Set("oplog.actor_name", email)
-	code := input["code"].(string)
+	code, _ := input["code"].(string) // 缺失时为空串，校验会拦
 
 	ctx := c.Request.Context()
 	ip := clientIP(c)
@@ -226,7 +226,7 @@ func (h *Handler) handlePasswordResetSend(c *gin.Context) {
 		respondValidation(c, v)
 		return
 	}
-	email := input["email"].(string)
+	email, _ := input["email"].(string) // 缺失/非字符串时为空串，后面的校验会拦
 	// 审计：记下操作人的邮箱（匿名接口没有 session，中间件靠这个填 actor_name）
 	c.Set("oplog.actor_name", email)
 
@@ -311,11 +311,11 @@ func (h *Handler) handlePasswordResetReset(c *gin.Context) {
 		respondValidation(c, v)
 		return
 	}
-	email := input["email"].(string)
+	email, _ := input["email"].(string) // 缺失/非字符串时为空串，后面的校验会拦
 	// 审计：记下操作人的邮箱（匿名接口没有 session，中间件靠这个填 actor_name）
 	c.Set("oplog.actor_name", email)
-	code := input["code"].(string)
-	password := input["password"].(string)
+	code, _ := input["code"].(string) // 缺失时为空串，校验会拦
+	password, _ := input["password"].(string) // 缺失时为空串，校验会拦
 
 	ctx := c.Request.Context()
 	ip := clientIP(c)

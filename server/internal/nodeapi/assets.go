@@ -276,7 +276,7 @@ func findAsset(manifest map[string]json.RawMessage, section, key, arch string) *
 		return nil
 	}
 
-	var sectionRaw json.RawMessage = raw
+	var sectionRaw = raw
 	if key != "" {
 		var versions map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &versions); err != nil {

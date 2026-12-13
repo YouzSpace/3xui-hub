@@ -260,7 +260,13 @@ func ttlOrDefault(ttl int) int {
 // defaultTransport 按 verify_ssl 决定是否跳过证书校验
 // （dev 联调可传 false 绕过自签/不完整证书链；生产默认即 false 与 PHP 一致）。
 func defaultTransport(verify bool) http.RoundTripper {
-	tr := http.DefaultTransport.(*http.Transport).Clone()
+	// DefaultTransport 是 *http.Transport；被第三方替换成别的 RoundTripper 时
+	// 断言会失败，这里退回一个默认 Transport 而不是 panic。
+	base, _ := http.DefaultTransport.(*http.Transport)
+	if base == nil {
+		base = &http.Transport{}
+	}
+	tr := base.Clone()
 	if !verify {
 		tr.TLSClientConfig = insecureTLSConfig()
 	}

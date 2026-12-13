@@ -234,7 +234,8 @@ func nodeAppendInboundID(grouped *jsObj, protocol string, id any) {
 		grouped.put(protocol, jsArr{id})
 		return
 	}
-	grouped.put(protocol, append(existing.(jsArr), id))
+	list, _ := existing.(jsArr)
+	grouped.put(protocol, append(list, id))
 }
 
 // ---- 展示用小工具 ----

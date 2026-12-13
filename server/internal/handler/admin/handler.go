@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log"
 	"net/http"
 	"strconv"
@@ -231,7 +232,7 @@ func parseUint(raw string) (uint64, bool) {
 
 // noRowsToNotFound 把 sql.ErrNoRows 映射成 404 路由文案，其余交给调用方。
 func (h *Handler) noRowsToNotFound(c *gin.Context, err error) bool {
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		h.notFoundRoute(c)
 		return true
 	}

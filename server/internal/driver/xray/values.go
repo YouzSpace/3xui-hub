@@ -60,7 +60,7 @@ func toRenderUser(u *UserRecord) User {
 func NodeSecret(cfgRaw []byte, key []byte) (*string, error) {
 	val, err := phpjson.ParseOrdered(cfgRaw)
 	if err != nil {
-		return nil, nil // 坏 JSON 视作没有该字段（PHP 的 $arr['k'] ?? null 同口径）
+		return nil, nil //nolint:nilerr // 坏 JSON 视作没有该字段（PHP 的 $arr['k'] ?? null 同口径）
 	}
 	obj, ok := val.(phpjson.Object)
 	if !ok {

@@ -746,7 +746,13 @@ func (s *PaymentService) afterPaid(ctx context.Context, order *Order) error {
 		return nil
 	}
 	plan, perr := s.store.PlanForPayment(ctx, uint64(order.PlanID.Int64))
-	if perr != nil || plan == nil {
+	if perr != nil {
+		// 读库失败不能当成「套餐不存在」：那样用户付了钱什么都没开通，
+		// 日志里只留一句「套餐不存在」，排查时无从下手。
+		s.logf("完成订单: 读取套餐失败 order_no=%s plan_id=%d err=%v", order.OrderNo, order.PlanID.Int64, perr)
+		return perr
+	}
+	if plan == nil {
 		s.logf("完成订单: 套餐不存在 order_no=%s plan_id=%d", order.OrderNo, order.PlanID.Int64)
 		return nil
 	}
@@ -914,7 +920,12 @@ func (s *PaymentService) completeResetOrder(ctx context.Context, order *Order, t
 		return nil
 	}
 	plan, perr := s.store.PlanForPayment(ctx, uint64(order.PlanID.Int64))
-	if perr != nil || plan == nil {
+	if perr != nil {
+		// 同 CompleteOrder：读库失败必须报出去，否则「付了钱没重置流量」无声无息。
+		s.logf("重置流量: 读取套餐失败 order_no=%s plan_id=%d err=%v", order.OrderNo, order.PlanID.Int64, perr)
+		return perr
+	}
+	if plan == nil {
 		return nil
 	}
 
@@ -970,7 +981,7 @@ func (s *PaymentService) rewardInviter(ctx context.Context, order *Order) error 
 	}
 	code, err := s.store.DiscountCodeByID(ctx, order.DiscountCodeID.Int64)
 	if err != nil || code == nil || code.Source != "invite" {
-		return nil
+		return nil //nolint:nilerr
 	}
 	if !code.UserID.Valid {
 		return nil

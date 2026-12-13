@@ -139,7 +139,7 @@ func (s *mailSQLStore) MailUserByLogin(ctx context.Context, query string) (*Mail
 		"SELECT "+mailUserColumns+" FROM users u LEFT JOIN plans p ON p.id = u.plan_id "+
 			"WHERE u.email = ? OR u.id = ? LIMIT 1", query, id)
 	u, err := scanMailUser(row)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	return u, err

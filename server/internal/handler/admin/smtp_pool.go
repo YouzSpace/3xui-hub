@@ -11,6 +11,7 @@ package admin
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -130,7 +131,7 @@ func (d *MailDomain) SendViaPool(ctx context.Context, to, subject, htmlBody stri
 func (d *MailDomain) SendViaAccount(ctx context.Context, accountID uint64, to, subject, htmlBody string) error {
 	acc, err := d.store.SMTPAccountByID(ctx, accountID)
 	if err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("SMTP 账号 %d 不存在", accountID)
 		}
 		return fmt.Errorf("查询 SMTP 账号 %d 失败: %w", accountID, err)

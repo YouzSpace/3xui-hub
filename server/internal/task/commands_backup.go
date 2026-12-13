@@ -82,7 +82,7 @@ func (r *commandRunner) runBackupRun(ctx context.Context) error {
 	if err := cmd.Start(); err != nil {
 		gzWriter.Close()
 		removeIfExists(target)
-		return fmt.Errorf("备份失败（mysqldump 启动失败）：%v", err)
+		return fmt.Errorf("备份失败（mysqldump 启动失败）：%w", err)
 	}
 
 	// 流式拷贝 stdout → gzip
@@ -107,7 +107,7 @@ func (r *commandRunner) runBackupRun(ctx context.Context) error {
 		if len(summary) > 2000 {
 			summary = summary[:2000]
 		}
-		return fmt.Errorf("备份失败（mysqldump 退出）：%v\n%s", waitErr, summary)
+		return fmt.Errorf("备份失败（mysqldump 退出）：%w\n%s", waitErr, summary)
 	}
 
 	// 按文件名倒序保留最新 keep 份

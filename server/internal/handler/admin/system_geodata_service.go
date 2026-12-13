@@ -143,7 +143,8 @@ func (s *FileGeodataService) NodeStatuses(ctx context.Context) ([]GeodataNodeSta
 // Update 对齐 GeodataService::update()（逐文件条件请求 + 原子替换）。
 func (s *FileGeodataService) Update(ctx context.Context) ([]GeodataUpdateResult, error) {
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
-		return []GeodataUpdateResult{
+		// 失败原因编码进每条结果的 Status/Message，函数本身不返回 error。
+		return []GeodataUpdateResult{ //nolint:nilerr // 错误已作为数据返回
 			{Name: "geoip.dat", Status: "failed", Message: "创建目录失败: " + s.dir},
 			{Name: "geosite.dat", Status: "failed", Message: "创建目录失败: " + s.dir},
 		}, nil

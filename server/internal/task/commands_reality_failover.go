@@ -114,10 +114,6 @@ type realityFailoverOutcome struct {
 	Reason string
 }
 
-// switched 判断本次评估是否改动了目标。
-func (o realityFailoverOutcome) switched() bool {
-	return o.Action == realityFailoverSwitch || o.Action == realityFailoverFailback
-}
 
 // realityFailoverOrigin 记录入站切换前的原始目标（切回用）。
 type realityFailoverOrigin struct {

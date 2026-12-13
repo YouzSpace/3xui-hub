@@ -64,7 +64,7 @@ func (p *WebRootProvider) challengeFile(token string) (string, error) {
 		return "", fmt.Errorf("ACME token 为空")
 	}
 	for _, r := range token {
-		if !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+		if (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' && r != '_' {
 			return "", fmt.Errorf("ACME token 含非法字符: %q", token)
 		}
 	}

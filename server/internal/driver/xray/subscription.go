@@ -230,14 +230,6 @@ func jsonField(m any, path ...string) any {
 // jsonFieldString 等价于 PHP 的 `(string)($arr['a']['b'] ?? ”)`。
 func jsonFieldString(m any, path ...string) string { return phpval.String(jsonField(m, path...)) }
 
-// jsonFieldArray 取嵌套数组；不是数组时返回 nil。
-func jsonFieldArray(m any, path ...string) []any {
-	v := jsonField(m, path...)
-	if arr, ok := v.(phpjson.Array); ok {
-		return arr
-	}
-	return nil
-}
 
 // toAnySlice 把 JSON 数组转成 []any（非数组 → nil）。
 func toAnySlice(v any) []any {

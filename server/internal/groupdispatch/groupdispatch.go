@@ -78,18 +78,18 @@ func newScope() *Scope {
 func UnrestrictedScope() *Scope { return newScope() }
 
 // grant 记录一条严格勾选（ParseGrants 内部用；id<=0 视为无效忽略）。
-func (s *Scope) grant(kind string, id int64) {
+func (g *Scope) grant(kind string, id int64) {
 	if id <= 0 {
 		return
 	}
-	s.AnyGrants = true
+	g.AnyGrants = true
 	switch kind {
 	case KindRegion:
-		s.StrictRegions[id] = true
+		g.StrictRegions[id] = true
 	case KindNode:
-		s.StrictNodes[id] = true
+		g.StrictNodes[id] = true
 	case KindInbound:
-		s.StrictInbounds[id] = true
+		g.StrictInbounds[id] = true
 	}
 }
 
@@ -342,7 +342,7 @@ func ParseGrants(text string) (*Scope, error) {
 	}
 	if err := json.Unmarshal([]byte(text), &raw); err != nil {
 		// 脏数据按不受限处理，不让一个坏 JSON 把用户节点全弄没。
-		return newScope(), nil
+		return newScope(), nil //nolint:nilerr
 	}
 	for _, id := range raw.Regions {
 		s.grant(KindRegion, id)

@@ -74,26 +74,6 @@ func xhttpSettings(input map[string]any) *jsObj {
 	return jo()
 }
 
-// parseHeaderLines 对齐 parseHeaderLines()："Key: Value" 行文本 → header map。
-func parseHeaderLines(text string) *jsObj {
-	out := jo()
-	for _, line := range splitLines(text) {
-		line = strings.TrimSpace(line)
-		if line == "" || !strings.Contains(line, ":") {
-			continue
-		}
-		idx := strings.Index(line, ":")
-		k := strings.TrimSpace(line[:idx])
-		if k == "" {
-			continue
-		}
-		out.put(k, strings.TrimSpace(line[idx+1:]))
-	}
-	if len(out.keys) == 0 {
-		return nil
-	}
-	return out
-}
 
 // headerLinesFrom 对齐 headerLinesFrom()：header map → "Key: Value" 行文本（值数组取首个）。
 func headerLinesFrom(raw any) string {
@@ -117,14 +97,5 @@ func headerLinesFrom(raw any) string {
 	return strings.Join(lines, "\n")
 }
 
-// splitLines 复刻 preg_split('/\r\n|\r|\n/', $text)。
-func splitLines(text string) []string {
-	if text == "" {
-		return []string{""}
-	}
-	normalized := strings.ReplaceAll(text, "\r\n", "\n")
-	normalized = strings.ReplaceAll(normalized, "\r", "\n")
-	return strings.Split(normalized, "\n")
-}
 
 // ---- 展示 ----

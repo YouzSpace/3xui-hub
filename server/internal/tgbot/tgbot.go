@@ -135,7 +135,7 @@ func (c *Client) do(ctx context.Context, method string, body []byte, contentType
 		return fmt.Errorf("读取 Telegram 响应失败: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("Telegram API HTTP %d: %s", resp.StatusCode, truncate(string(data), 300))
+		return fmt.Errorf("Telegram API HTTP %d: %s", resp.StatusCode, truncate(string(data), 300)) //nolint:staticcheck // Telegram 是专有名词，不大写反而错
 	}
 	if out == nil {
 		return nil

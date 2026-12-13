@@ -96,7 +96,7 @@ func main() {
 	// 管理端 API 前缀重写（安全改造 · 任务 C）：必须包在 gin 外层 —— gin 的路由匹配
 	// 早于全局中间件，只在 r.Use 里改 URL.Path 不会重新匹配（详见 httpx 包注释）。
 	// 每次请求现读 GetAdminPath()，保存新路径后立即生效。
-	var handler http.Handler = httpx.AdminPathHTTPMiddleware(router, writeAPI404Raw)
+	var handler = httpx.AdminPathHTTPMiddleware(router, writeAPI404Raw)
 	srv := &http.Server{
 		Handler:           handler,
 		Addr:              addr,

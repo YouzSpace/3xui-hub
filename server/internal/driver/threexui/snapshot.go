@@ -257,12 +257,8 @@ func readInboundID(inbound map[string]any) int64 {
 // settings.clients 只在 clientStats 没给出该字段时补齐。
 func clientObjectsOfInbound(inbound map[string]any) []map[string]any {
 	var out []map[string]any
-	for _, item := range asObjectList(inbound["clientStats"]) {
-		out = append(out, item)
-	}
-	for _, item := range asObjectList(settingsClients(inbound["settings"])) {
-		out = append(out, item)
-	}
+	out = append(out, asObjectList(inbound["clientStats"])...)
+	out = append(out, asObjectList(settingsClients(inbound["settings"]))...)
 	return out
 }
 

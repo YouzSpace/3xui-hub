@@ -629,9 +629,10 @@ func (d *NodeDomain) buildOutboundStream(c *gin.Context, node *NodeRecord, proto
 		}
 	}
 	mergeSegment(prototrans.BuildOutbound(network, transportFriendlyInput(input)))
-	if security == "tls" {
+	switch security {
+	case "tls":
 		mergeSegment(protosec.TLS(nodeStringField(input, "tls_server_name"), protocol == "hysteria", outboundTLSExtra(input)))
-	} else if security == "reality" {
+	case "reality":
 		mergeSegment(protosec.Reality(
 			nodeStringField(input, "reality_server_name"),
 			nodeStringField(input, "reality_public_key"),

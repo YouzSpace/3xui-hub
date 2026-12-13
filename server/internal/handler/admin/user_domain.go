@@ -403,9 +403,7 @@ func jsonIntList(raw *string) []int64 {
 		return nil
 	}
 	out := make([]int64, 0, len(list))
-	for _, v := range list {
-		out = append(out, v)
-	}
+	out = append(out, list...)
 	return out
 }
 

@@ -771,7 +771,8 @@ func renderOutbounds(d *RenderData, key []byte) (Array, error) {
 	}
 	prepend := Array{}
 	for _, ob := range prependRaw {
-		tag := outboundTag(ob.(Object))
+		obj, _ := ob.(Object) // 非对象出站直接当空 tag 处理，不 panic
+		tag := outboundTag(obj)
 		if tag == "" || seen[tag] {
 			continue
 		}
@@ -780,7 +781,8 @@ func renderOutbounds(d *RenderData, key []byte) (Array, error) {
 	}
 	appendList := Array{}
 	for _, ob := range appendRaw {
-		tag := outboundTag(ob.(Object))
+		obj, _ := ob.(Object) // 非对象出站直接当空 tag 处理，不 panic
+		tag := outboundTag(obj)
 		if tag == "" || seen[tag] {
 			continue
 		}

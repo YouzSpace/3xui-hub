@@ -92,7 +92,7 @@ func (c *Collector) loadUser(ctx context.Context, userID int64) (*userRow, error
 			"FROM users u LEFT JOIN plans p ON p.id = u.plan_id WHERE u.id = ?", userID).
 		Scan(&u.ID, &enabled, &u.TrafficDisabledAt, &u.ExpiredAt, &u.TrafficLimit,
 			&u.TrafficUsed, &u.MonthlyTrafficUsed, &u.MonthlyLimit, &u.PlanID, &ptype)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
@@ -216,7 +216,7 @@ func (c *Collector) toggleClient(ctx context.Context, userID int64, enable, book
 		protocol string
 	)
 	err := c.db.QueryRowContext(ctx, "SELECT protocol FROM users WHERE id = ?", userID).Scan(&protocol)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return out, fmt.Errorf("用户 #%d 不存在", userID)
 	}
 	if err != nil {
