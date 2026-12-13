@@ -1,0 +1,73 @@
+name: CodeQL
+
+# GitHub 官方 SAST。与 govulncheck 的分工：
+#   govulncheck = 依赖里已知的 CVE（有公开编号的漏洞）
+#   CodeQL      = 自己写的代码里的漏洞模式（注入、路径穿越、弱加密、SSRF…）
+# 两者互补，不能替代。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # 每周一 03:00（UTC）复查：规则库每周更新，老代码可能被新规则命中
+    - cron: '0 19 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: CodeQL · ${{ matrix.language }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      security-events: write   # 上传 SARIF 结果到 Security 页
+      actions: read
+      contents: read
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: go
+            build-mode: manual
+          - language: javascript-typescript
+            build-mode: none
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        if: matrix.language == 'go'
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.11'
+          cache-dependency-path: |
+            server/go.sum
+            agent/go.sum
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-and-quality
+
+      # Go 必须真的编译一次，CodeQL 才能拿到完整的类型信息。
+      # 两个独立 module 各编一次（在 server/ 跑 ./... 扫不到 agent/）。
+      - name: Build Go modules
+        if: matrix.language == 'go'
+        run: |
+          set -e
+          echo "── server ──"
+          (cd server && go build ./...)
+          echo "── agent ──"
+          (cd agent && go build ./...)
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:${{ matrix.language }}

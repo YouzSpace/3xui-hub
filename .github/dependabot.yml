@@ -1,0 +1,79 @@
+# 依赖自动更新 / Automated dependency updates
+#
+# 目的：Go module、npm 包、GitHub Actions 的已知漏洞与过期版本由机器定期提 PR，
+# 不再靠人想起来才升级。
+#
+# 注意：Go 有两个独立 module（server/ 与 agent/），必须分开配，
+# 根目录同时配一份才能覆盖仓库根的 GitHub Actions。
+
+version: 2
+
+updates:
+  # ── server/ Go module ──
+  - package-ecosystem: gomod
+    directory: /server
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps(server)"
+    labels:
+      - dependencies
+      - go
+    groups:
+      # 补丁与次要版本合并成一个 PR，避免每周刷屏
+      go-minor-patch:
+        applies-to: version-updates
+        update-types:
+          - minor
+          - patch
+
+  # ── agent/ Go module（独立 module，别漏）──
+  - package-ecosystem: gomod
+    directory: /agent
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps(agent)"
+    labels:
+      - dependencies
+      - go
+    groups:
+      go-minor-patch:
+        applies-to: version-updates
+        update-types:
+          - minor
+          - patch
+
+  # ── frontend npm ──
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps(frontend)"
+    labels:
+      - dependencies
+      - javascript
+    groups:
+      npm-minor-patch:
+        applies-to: version-updates
+        update-types:
+          - minor
+          - patch
+
+  # ── GitHub Actions 自身 ──
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: "deps(ci)"
+    labels:
+      - dependencies
+      - ci

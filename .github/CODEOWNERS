@@ -1,0 +1,43 @@
+# 代码归属 / Code owners
+#
+# 作用：命中以下路径的 PR 会自动请求对应 owner 评审，配合分支保护的
+# 「Require review from Code Owners」生效。
+#
+# 单维护者仓库，owner 统一为 @YouzSpace；分路径列出是为了让 PR 页面上
+# 能一眼看出「这次改的是哪一块」，而不是所有改动一视同仁。
+
+# 默认：所有文件
+*                                   @YouzSpace
+
+# 后端与数据库结构（改这里要跑老库升级验证）
+/server/                            @YouzSpace
+/server/cmd/server/schema.go        @YouzSpace
+/server/internal/handler/           @YouzSpace
+/server/internal/driver/            @YouzSpace
+/server/internal/groupdispatch/     @YouzSpace
+/server/schema/                     @YouzSpace
+
+# 节点 agent（独立 Go module）
+/agent/                             @YouzSpace
+
+# 安装 / 升级 / 卸载脚本（直接决定用户能不能装、能不能升）
+/3hub                               @YouzSpace
+/install.sh                         @YouzSpace
+/uninstall.sh                       @YouzSpace
+/assets/node-install.sh             @YouzSpace
+/assets/node-agent.sh               @YouzSpace
+/docker/                            @YouzSpace
+
+# 前端
+/frontend/src/                      @YouzSpace
+
+# CI / 发布 / 安全配置
+/.github/                           @YouzSpace
+/.goreleaser.yaml                   @YouzSpace
+/Makefile                           @YouzSpace
+
+# 安全与合规文档
+/SECURITY.md                        @YouzSpace
+/NGINX-SECURITY.md                  @YouzSpace
+/LICENSE                            @YouzSpace
+/THIRD-PARTY.md                     @YouzSpace

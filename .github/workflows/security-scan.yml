@@ -31,7 +31,7 @@ jobs:
         module: [server, agent]
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # 用 release.yml 同一个 Go 版本扫，报告才代表用户实际跑的二进制
       - name: 扫描 ${{ matrix.module }}
@@ -48,9 +48,124 @@ jobs:
 
       - name: 上传报告
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: govulncheck-${{ matrix.module }}
           path: govulncheck-${{ matrix.module }}.txt
           if-no-files-found: warn
           retention-days: 30
+
+  # shell 脚本从未被任何工具扫过（3hub 2,992 行 + install.sh 1,612 行 + 其余）。
+  # 这些脚本决定用户能不能装上、能不能升级，比 Go 代码更贴近用户故障。
+  # 存量可能有告警，先报告不拦路；清零后去掉 continue-on-error。
+  shellcheck:
+    name: shellcheck · 安装与升级脚本
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: shellcheck
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          # ubuntu-latest 预装 shellcheck，无需额外安装
+          shellcheck --version
+          shellcheck \
+            --severity=error \
+            --format=gcc \
+            3hub install.sh uninstall.sh \
+            assets/node-install.sh assets/node-agent.sh \
+            docker/entrypoint.sh \
+            2>&1 | tee shellcheck-report.txt
+          echo "SHELLCHECK_EXIT=${PIPESTATUS[0]}"
+
+      # bash -n 是硬门：语法错误直接拦，不与 shellcheck 的告警混在一起
+      - name: bash 语法门（硬门，不 continue-on-error）
+        run: |
+          set -e
+          for f in 3hub install.sh uninstall.sh assets/node-install.sh assets/node-agent.sh docker/entrypoint.sh; do
+            echo "── $f ──"
+            bash -n "$f"
+          done
+          echo "全部脚本语法通过"
+
+      - name: 上传报告
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: shellcheck-report
+          path: shellcheck-report.txt
+          if-no-files-found: warn
+          retention-days: 30
+
+  # 密钥泄漏：提交历史里出现 token / 私钥 / 密码时告警。
+  # 这类泄漏一旦公开就无法回收（只能换密钥），所以即使不拦路也要每周扫。
+  gitleaks:
+    name: gitleaks · 密钥泄漏
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # 扫全历史，不是只看最后一次提交
+
+      - name: 安装 gitleaks
+        run: |
+          set -e
+          VER=$(curl -s https://api.github.com/repos/gitleaks/gitleaks/releases/latest | grep -oP '"tag_name": "v\K[^"]+')
+          curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/v${VER}/gitleaks_${VER}_linux_x64.tar.gz" | tar -xz -C /usr/local/bin gitleaks
+          gitleaks version
+
+      - name: 扫描
+        continue-on-error: true
+        run: |
+          gitleaks detect --source . --no-banner --report-format sarif --report-path gitleaks-report.sarif -v || true
+          gitleaks detect --source . --no-banner --report-format json --report-path gitleaks-report.json || true
+
+      - name: 上传报告
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gitleaks-report
+          path: |
+            gitleaks-report.sarif
+            gitleaks-report.json
+          if-no-files-found: warn
+          retention-days: 30
+
+  # Go 安全模式扫描：硬编码凭据、路径穿越、弱随机、SQL 拼接、命令注入。
+  # 与 CodeQL 重叠但规则更贴 Go 生态，两边跑取并集。
+  gosec:
+    name: gosec · ${{ matrix.module }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [server, agent]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.11'
+          cache-dependency-path: ${{ matrix.module }}/go.sum
+
+      - name: 扫描 ${{ matrix.module }}
+        continue-on-error: true
+        run: |
+          go install github.com/securego/gosec/v2/cmd/gosec@latest
+          cd ${{ matrix.module }}
+          "$(go env GOPATH)/bin/gosec" -no-fail -fmt sarif -out gosec-${{ matrix.module }}.sarif ./... 2>&1 | tail -40
+
+      - name: 上传报告
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gosec-${{ matrix.module }}
+          path: ${{ matrix.module }}/gosec-${{ matrix.module }}.sarif
+          if-no-files-found: warn
+          retention-days: 30
+
