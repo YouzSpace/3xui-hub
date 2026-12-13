@@ -64,6 +64,9 @@ SESSION_DRIVER=database
 SESSION_LIFETIME=120
 EOF
 fi
+# 收紧 .env 权限：无条件执行，修复旧容器遗留的 0644（内含 APP_KEY）。
+# 放在 if 块外保证幂等：无论本次是否新建都会重设为 600。
+chmod 600 "$ENV_FILE" 2>/dev/null || true
 
 # ── 建表 + 默认管理员（Go 直连 MySQL，不跑 Laravel migrate）──
 TABLE_COUNT=$(mysql -u root -N -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='controlhub'" 2>/dev/null || echo 0)

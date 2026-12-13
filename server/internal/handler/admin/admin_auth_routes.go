@@ -10,6 +10,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha1"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/base32"
 	"encoding/binary"
@@ -56,6 +57,12 @@ type AdminAuthRoutes struct {
 	cfgFetched bool
 	cfgAt      time.Time
 	cfgVersion uint64
+
+	// totpMu 保护 totpLastStep：记录每个管理员最近一次用于登录的 TOTP 时间步，
+	// 用来拒绝同一验证码的重放（RFC 6238 §5.2 允许服务端只用一次）。
+	// 懒初始化，单测直接构造 AdminAuthRoutes 也安全。
+	totpMu       sync.Mutex
+	totpLastStep map[uint64]int64
 }
 
 // adminCredentials 是登录校验要用到的管理员凭据快照。
@@ -141,14 +148,13 @@ func (h *AdminAuthRoutes) Login(c *gin.Context) {
 	// 账号/IP 维度的锁排在查库之前：锁定期内连正确密码也拒，也不做任何凭据比对
 	// （爆破方拿不到「密码对了」这个信号，账号是否存在同样不泄露）。
 	// 全站维度不在此列：它只把失败响应升为 429，正确密码仍走完整校验（M11）。
-	// 先判后记：第 N+1 次请求被判限，本次不再计入 IP 窗口（否则窗口会被自己越推越满）。
-	// 开关关闭时 blocked 恒放行（仍会 recordAttempt / recordFailure 记账与审计）。
-	if locked, retryAfter := h.auth.blocked(ip, body.Username); locked {
+	// 先判后记：beginAttempt 在同一次加锁内完成「判锁 + 计入 IP 分钟窗口」，
+	// 第 N+1 次请求被判限时本次不再计入窗口（否则窗口会被自己越推越满）。
+	// 开关关闭时 blockedLocked 恒放行（仍会 recordFailure 记账与审计）。
+	if locked, retryAfter := h.auth.beginAttempt(ip, body.Username); locked {
 		h.failLocked(c, retryAfter)
 		return
 	}
-	// 每次放行的登录尝试都计入 IP 的分钟窗口（成功失败都算，见 recordAttempt）。
-	h.auth.recordAttempt(ip)
 
 	// 人机验证：放在查库之前，没过就不碰凭据（省一次 bcrypt，也不给爆破方任何信号）。
 	// 未启用时 turnstileGate 直接返回 true，老部署行为不变。
@@ -178,7 +184,13 @@ func (h *AdminAuthRoutes) Login(c *gin.Context) {
 			h.loginFailure(c, ip, body.Username, "请输入验证码")
 			return
 		}
-		if !verifyTOTP(h.decryptTOTPSecret(creds.Google2FASecret.String), body.OTP, h.now()) {
+		ok, step := verifyTOTPStep(h.decryptTOTPSecret(creds.Google2FASecret.String), body.OTP, h.now())
+		if !ok {
+			h.loginFailure(c, ip, body.Username, "验证码错误")
+			return
+		}
+		// 防重放：同一时间步（或更早的窗口）的验证码只能成功一次。
+		if !h.claimTOTPStep(creds.ID, step) {
 			h.loginFailure(c, ip, body.Username, "验证码错误")
 			return
 		}
@@ -644,23 +656,46 @@ func (h *AdminAuthRoutes) fail(c *gin.Context, msg string, code int) {
 
 // verifyTOTP 验证 TOTP 验证码（RFC 6238，30 秒窗口，±1 容差）。
 func verifyTOTP(secret, code string, now time.Time) bool {
+	ok, _ := verifyTOTPStep(secret, code, now)
+	return ok
+}
+
+// verifyTOTPStep 与 verifyTOTP 同口径，但额外返回命中的时间步（counter），
+// 供登录流程做防重放。比较走 subtle.ConstantTimeCompare，避免按字符提前返回。
+func verifyTOTPStep(secret, code string, now time.Time) (bool, int64) {
 	if len(code) != 6 {
-		return false
+		return false, 0
 	}
 	secret = strings.ToUpper(strings.ReplaceAll(secret, " ", ""))
 	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(secret)
 	if err != nil {
-		return false
+		return false, 0
 	}
 
 	timestamp := now.Unix()
+	want := []byte(code)
 	for _, offset := range []int64{-1, 0, 1} {
 		counter := (timestamp + offset*30) / 30
-		if totpCode(key, counter) == code {
-			return true
+		if subtle.ConstantTimeCompare([]byte(totpCode(key, counter)), want) == 1 {
+			return true, counter
 		}
 	}
-	return false
+	return false, 0
+}
+
+// claimTOTPStep 记录管理员已用过的时间步。同一时间步或更早的步只能成功一次：
+// 返回 false 表示验证码已被用过（重放）。
+func (h *AdminAuthRoutes) claimTOTPStep(adminID uint64, step int64) bool {
+	h.totpMu.Lock()
+	defer h.totpMu.Unlock()
+	if h.totpLastStep == nil {
+		h.totpLastStep = make(map[uint64]int64)
+	}
+	if last, ok := h.totpLastStep[adminID]; ok && step <= last {
+		return false
+	}
+	h.totpLastStep[adminID] = step
+	return true
 }
 
 // totpCode 生成 TOTP 验证码（HMAC-SHA1，6 位）。

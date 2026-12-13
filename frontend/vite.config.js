@@ -75,7 +75,9 @@ export default defineConfig({
       },
       '/admin-api': {
         target: 'http://127.0.0.1:8080',
-        changeOrigin: true,
+        // 保留浏览器原始 Host：后端 AdminAuth 按 Host 校验 Origin/Referer 同源（CSRF）。
+        // 若改成 changeOrigin: true，Host 会被改写成 127.0.0.1:8080，本地开发全部 403。
+        changeOrigin: false,
         timeout: 120000,
       },
       '/storage': {

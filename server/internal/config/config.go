@@ -63,6 +63,9 @@ func (d DBConfig) DSN() string {
 type SessionConfig struct {
 	Driver   string
 	Lifetime time.Duration
+	// BindIP 为 true 时会话绑死首次登录 IP：后续请求 IP 变化即删会话并要求重新登录
+	// （SESSION_BIND_IP=1）。默认关闭，只记日志 —— 手机漫游/多出口切换很常见。
+	BindIP bool
 }
 
 // Load 从指定 .env 路径加载配置。
@@ -104,6 +107,7 @@ func Load(envPath string) (*Config, error) {
 			Driver: envOr("SESSION_DRIVER", "database"),
 			// Laravel SESSION_LIFETIME 单位是分钟。
 			Lifetime: time.Duration(envInt("SESSION_LIFETIME", 120)) * time.Minute,
+			BindIP:   envBool("SESSION_BIND_IP", false),
 		},
 		BcryptRounds: envInt("BCRYPT_ROUNDS", 12),
 	}

@@ -6,12 +6,16 @@ package httpx
 // 代码测试也照样绿 —— 那就证明不了「接线」存在。
 
 import (
+	"context"
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -78,8 +82,24 @@ func newSessionRig(t *testing.T, lifetime time.Duration) *sessionTestRig {
 	t.Helper()
 	db := adminSessionTestDB(t, "ua")
 	cfg := &config.Config{Session: config.SessionConfig{Lifetime: lifetime}}
-	app := NewApp(db, cfg)
+	return newSessionRigWithApp(NewApp(db, cfg))
+}
 
+// newSessionRigFake 不连真库：AdminAuth 只需要读 admins 的 id/username 以及
+// must_change_password，这里用一个最小假驱动顶上，让会话行为用例在无 MySQL 的
+// 环境也能真跑（而不是 Skip）。
+func newSessionRigFake(t *testing.T, cfg *config.Config) *sessionTestRig {
+	t.Helper()
+	if cfg == nil {
+		cfg = &config.Config{}
+	}
+	if cfg.Session.Lifetime <= 0 {
+		cfg.Session.Lifetime = 2 * time.Hour
+	}
+	return newSessionRigWithApp(NewApp(openSessionFakeDB(t), cfg))
+}
+
+func newSessionRigWithApp(app *App) *sessionTestRig {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	r.POST("/login", func(c *gin.Context) {
@@ -90,6 +110,62 @@ func newSessionRig(t *testing.T, lifetime time.Duration) *sessionTestRig {
 		c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "ok"})
 	})
 	return &sessionTestRig{app: app, r: r}
+}
+
+// ---- 最小假库：只认 AdminAuth 需要的两条 SELECT ----
+
+const sessionFakeDriverName = "httpxSessionFake"
+
+var sessionFakeOnce sync.Once
+
+func openSessionFakeDB(t *testing.T) *sql.DB {
+	t.Helper()
+	sessionFakeOnce.Do(func() { sql.Register(sessionFakeDriverName, sessionFakeDriver{}) })
+	db, err := sql.Open(sessionFakeDriverName, "fake")
+	if err != nil {
+		t.Fatalf("打开假库失败: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+type sessionFakeDriver struct{}
+
+func (sessionFakeDriver) Open(string) (driver.Conn, error) { return sessionFakeConn{}, nil }
+
+type sessionFakeConn struct{}
+
+func (sessionFakeConn) Prepare(string) (driver.Stmt, error) {
+	return nil, fmt.Errorf("假驱动只支持 QueryContext")
+}
+func (sessionFakeConn) Close() error              { return nil }
+func (sessionFakeConn) Begin() (driver.Tx, error) { return nil, fmt.Errorf("假驱动不支持事务") }
+
+func (sessionFakeConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
+	switch {
+	case strings.Contains(query, "SELECT id, username FROM admins"):
+		return &sessionFakeRows{cols: []string{"id", "username"}, rows: [][]driver.Value{{int64(1), "zoe"}}}, nil
+	case strings.Contains(query, "SELECT must_change_password FROM admins"):
+		return &sessionFakeRows{cols: []string{"must_change_password"}, rows: [][]driver.Value{{false}}}, nil
+	}
+	return nil, fmt.Errorf("假库未识别的查询: %s", query)
+}
+
+type sessionFakeRows struct {
+	cols []string
+	rows [][]driver.Value
+	i    int
+}
+
+func (r *sessionFakeRows) Columns() []string { return r.cols }
+func (r *sessionFakeRows) Close() error      { return nil }
+func (r *sessionFakeRows) Next(dest []driver.Value) error {
+	if r.i >= len(r.rows) {
+		return io.EOF
+	}
+	copy(dest, r.rows[r.i])
+	r.i++
+	return nil
 }
 
 func (rig *sessionTestRig) login(t *testing.T, ua, ip string) *http.Cookie {
@@ -173,5 +249,53 @@ func TestAdminAuthExpiresSession(t *testing.T) {
 	// 过期后 store 里也不该留着
 	if n := rig.app.session.Len(); n != 0 {
 		t.Fatalf("过期会话应被删除，当前仍有 %d 条", n)
+	}
+}
+
+// 默认（SESSION_BIND_IP=0）IP 变化只记日志、放行 —— 手机漫游不能天天掉线。
+func TestAdminAuthAllowsIPChangeByDefault(t *testing.T) {
+	rig := newSessionRigFake(t, nil)
+	cookie := rig.login(t, "UA-Edge-Android", "203.0.113.9")
+
+	if got := rig.probe(cookie, "UA-Edge-Android", "198.51.100.7"); got != http.StatusOK {
+		t.Fatalf("默认配置下 IP 变化应放行，实际 %d", got)
+	}
+}
+
+// SESSION_BIND_IP=1：换 IP = 会话作废（删会话 + 401），与 UA 分支同口径。
+func TestAdminAuthBindsIPWhenEnabled(t *testing.T) {
+	rig := newSessionRigFake(t, &config.Config{
+		Session: config.SessionConfig{Lifetime: 2 * time.Hour, BindIP: true},
+	})
+	cookie := rig.login(t, "UA-Edge-Android", "203.0.113.9")
+
+	if got := rig.probe(cookie, "UA-Edge-Android", "203.0.113.9"); got != http.StatusOK {
+		t.Fatalf("同 IP 应放行，实际 %d", got)
+	}
+	if got := rig.probe(cookie, "UA-Edge-Android", "198.51.100.7"); got != http.StatusUnauthorized {
+		t.Fatalf("BindIP 开启时换 IP 必须 401，实际 %d", got)
+	}
+	// 会话必须已经被删除：换回原 IP 也不能再用。
+	if n := rig.app.session.Len(); n != 0 {
+		t.Fatalf("换 IP 后会话应被删除，当前仍有 %d 条", n)
+	}
+	if got := rig.probe(cookie, "UA-Edge-Android", "203.0.113.9"); got != http.StatusUnauthorized {
+		t.Fatalf("会话已作废，换回原 IP 也须 401，实际 %d", got)
+	}
+}
+
+// 登录时没带 UA 的会话也要参与比对：之后带任何非空 UA 都必须 401。
+func TestAdminAuthRejectsUAChangeFromEmptyUALogin(t *testing.T) {
+	rig := newSessionRigFake(t, nil)
+	cookie := rig.login(t, "", "203.0.113.9")
+
+	if got := rig.probe(cookie, "", "203.0.113.9"); got != http.StatusOK {
+		t.Fatalf("空 UA 登录后同样空 UA 应放行，实际 %d", got)
+	}
+	if got := rig.probe(cookie, "UA-Chrome-Desktop", "203.0.113.9"); got != http.StatusUnauthorized {
+		t.Fatalf("空 UA 会话遇到非空 UA 必须 401，实际 %d", got)
+	}
+	if n := rig.app.session.Len(); n != 0 {
+		t.Fatalf("UA 变化后会话应被删除，当前仍有 %d 条", n)
 	}
 }

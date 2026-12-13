@@ -15,7 +15,9 @@ import (
 // 这样与 PHP 的响应能逐字节对拍，也让前端 devtools 里看到的编码与 PHP 版一致。
 
 // writeJSON 输出 HTTP 200 + 给定 JSON 字节（content-type 与 Laravel JsonResponse 一致）。
+// 一律 no-store：用户端响应含登录态/流量/订单等个人数据，不能被中间缓存留存。
 func writeJSON(c *gin.Context, body []byte) {
+	c.Header("Cache-Control", "no-store")
 	c.Data(http.StatusOK, "application/json; charset=utf-8", body)
 }
 
@@ -49,6 +51,7 @@ func fail(c *gin.Context, msg string, code int) {
 
 // failStatus 少数显式指定 HTTP status 的失败响应（429 限流、email-verify 的 400/500）。
 func failStatus(c *gin.Context, msg string, code, status int) {
+	c.Header("Cache-Control", "no-store")
 	c.Data(status, "application/json; charset=utf-8",
 		phpEncode(jo("code", code, "msg", msg, "data", nil)))
 }

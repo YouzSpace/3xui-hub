@@ -434,3 +434,60 @@ func (r *singleValueRows) Next(dest []driver.Value) error {
 	dest[0] = r.value
 	return nil
 }
+
+// ---- L6：TOTP 时间步与防重放 ----
+
+// verifyTOTPStep 必须返回命中的时间步，且保持 ±1 窗口容差（含上一步）。
+func TestVerifyTOTPStepReportsMatchedStep(t *testing.T) {
+	const secret = "JBSWY3DPEHPK3PXP"
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(secret)
+	if err != nil {
+		t.Fatalf("secret 解码失败: %v", err)
+	}
+	current := now.Unix() / 30
+
+	t.Run("当前时间步", func(t *testing.T) {
+		ok, step := verifyTOTPStep(secret, totpCode(key, current), now)
+		if !ok || step != current {
+			t.Fatalf("当前码应命中 step=%d，实际 ok=%v step=%d", current, ok, step)
+		}
+	})
+	t.Run("上一时间步容差", func(t *testing.T) {
+		ok, step := verifyTOTPStep(secret, totpCode(key, current-1), now)
+		if !ok || step != current-1 {
+			t.Fatalf("上一步的码应命中 step=%d，实际 ok=%v step=%d", current-1, ok, step)
+		}
+	})
+	t.Run("错误码", func(t *testing.T) {
+		if ok, _ := verifyTOTPStep(secret, "000000", now); ok {
+			t.Fatal("错误验证码不应通过")
+		}
+	})
+	t.Run("薄包装 verifyTOTP 同口径", func(t *testing.T) {
+		if !verifyTOTP(secret, totpCode(key, current), now) {
+			t.Fatal("verifyTOTP 应接受当前码")
+		}
+	})
+}
+
+// claimTOTPStep：同一时间步只能成功一次，更早的时间步一律拒绝，不同管理员互不影响。
+func TestClaimTOTPStepRejectsReplay(t *testing.T) {
+	h := &AdminAuthRoutes{}
+
+	if !h.claimTOTPStep(7, 100) {
+		t.Fatal("首次使用时间步 100 应允许")
+	}
+	if h.claimTOTPStep(7, 100) {
+		t.Fatal("同一时间步 100 的重放必须拒绝")
+	}
+	if h.claimTOTPStep(7, 99) {
+		t.Fatal("更早的时间步 99 必须拒绝")
+	}
+	if !h.claimTOTPStep(7, 101) {
+		t.Fatal("更新的时间步 101 应允许")
+	}
+	if !h.claimTOTPStep(8, 100) {
+		t.Fatal("时间步记录应按管理员隔离")
+	}
+}

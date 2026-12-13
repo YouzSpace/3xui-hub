@@ -4,7 +4,7 @@ go 1.26.12
 
 require (
 	github.com/go-acme/lego/v4 v4.35.2
-	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
+	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4 // 与 server 同版本：固定 v1.5.3 之后的不可变 commit
 	golang.org/x/sys v0.50.0
 )
 

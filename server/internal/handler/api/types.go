@@ -57,9 +57,9 @@ type Plan struct {
 	Price          float64
 	ResetPrice     float64
 	// ResetEnabled 是「允许用户自助重置流量」开关（plans.reset_enabled）。
-	ResetEnabled   bool
-	IncludeLocal   bool
-	ThirdPartyIDs  []int64 // third_party_sub_ids（JSON 数组；空 = 不含第三方）
+	ResetEnabled  bool
+	IncludeLocal  bool
+	ThirdPartyIDs []int64 // third_party_sub_ids（JSON 数组；空 = 不含第三方）
 }
 
 // Tutorial 是 tutorials 表一行；Category 已按 PHP 口径做过 COALESCE/NULLIF/TRIM。
@@ -178,6 +178,9 @@ type Store interface {
 	CreateAccessToken(ctx context.Context, userID uint64, token string, expires time.Time) error
 	TouchAccessToken(ctx context.Context, id uint64, at time.Time) error
 	DeleteAccessTokensByUser(ctx context.Context, userID uint64) error
+	// DeleteAccessTokensByUserExcept 吊销该用户除 keepToken 外的全部登录态
+	// （重置订阅时保留当前会话，其余会话随旧订阅凭据一起作废）。
+	DeleteAccessTokensByUserExcept(ctx context.Context, userID uint64, keepToken string) error
 
 	SiteConfigMany(ctx context.Context, keys []string) (map[string]string, error)
 

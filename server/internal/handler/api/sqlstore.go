@@ -45,8 +45,13 @@ func (s *sqlStore) UserByID(ctx context.Context, id uint64) (*User, error) {
 	return scanUser(s.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE id = ?`, id))
 }
 
+// UserByToken 按订阅令牌查用户。
+//
+// users.token 是 utf8mb4_unicode_ci（见 schema/schema.sql），裸写 `token = ?`
+// 会让 'ABCDEF' 命中 'abcdef'。用 `BINARY ?` 强制逐字节比较（与
+// internal/subscription/store.go 同口径），且仍走 users_token_unique 唯一索引。
 func (s *sqlStore) UserByToken(ctx context.Context, token string) (*User, error) {
-	return scanUser(s.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE token = ?`, token))
+	return scanUser(s.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE token = BINARY ?`, token))
 }
 
 func (s *sqlStore) UserByEmail(ctx context.Context, email string) (*User, error) {
@@ -165,7 +170,7 @@ func (s *sqlStore) ActivePlans(ctx context.Context) ([]Plan, error) {
 func (s *sqlStore) AccessTokenByToken(ctx context.Context, token string) (*AccessToken, error) {
 	var a AccessToken
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, user_id, token, expires_at FROM access_tokens WHERE token = ?`, token).
+		`SELECT id, user_id, token, expires_at FROM access_tokens WHERE token = BINARY ?`, token).
 		Scan(&a.ID, &a.UserID, &a.Token, &a.ExpiresAt)
 	if err != nil {
 		return nil, err
@@ -190,6 +195,15 @@ func (s *sqlStore) TouchAccessToken(ctx context.Context, id uint64, at time.Time
 
 func (s *sqlStore) DeleteAccessTokensByUser(ctx context.Context, userID uint64) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM access_tokens WHERE user_id = ?`, userID)
+	return err
+}
+
+// DeleteAccessTokensByUserExcept 吊销该用户除 keepToken 之外的全部登录态
+// （重置订阅时保留发起请求的当前会话）。token 是 _ci collation，用 BINARY
+// 保证逐字节比较，不会把大小写不同的 token 误判为同一个。
+func (s *sqlStore) DeleteAccessTokensByUserExcept(ctx context.Context, userID uint64, keepToken string) error {
+	_, err := s.db.ExecContext(ctx,
+		`DELETE FROM access_tokens WHERE user_id = ? AND BINARY token <> ?`, userID, keepToken)
 	return err
 }
 

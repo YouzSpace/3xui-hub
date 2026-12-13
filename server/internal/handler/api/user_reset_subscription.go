@@ -11,18 +11,19 @@ package api
 //   - 只能重置**自己**（用户 id 来自鉴权中间件注入的 user，不接受请求体里的 id）；
 //   - 因此必须**限频**：管理员一天点不了几次，用户自己手滑可以连点。
 //
-// ## 铁律：绝不踢掉当前登录态
+// ## 铁律：只保留当前会话
 //
-// 换的是 users.token + users.uuid（订阅凭据），**不碰 access_tokens 表**
-// （登录态是 access_tokens 里的 bearer token，与 users.token 完全无关）。
-// 效果：
+// 换的是 users.token + users.uuid（订阅凭据）；同时把 access_tokens 里该用户的
+// **其它登录态全部吊销，只保留发起本次请求的 bearer token**。旧订阅链接往往和
+// 旧设备/旧会话一起泄出去，留着旧会话等于没换。效果：
 //   - 用户当前这个浏览器/App **不需要重新登录**，页面继续可用；
+//   - 其它设备/旧会话下一次请求即失效，需要重新登录；
 //   - 但下一次登录（POST /api/login 用旧 token）会失败 —— 因为 users.token 已经换了。
 //
-// 对比：改密码会**故意**调 DeleteAccessTokensByUser 踢掉所有会话，那是「密码泄露」
-// 的正确处置；订阅泄露只换订阅凭据，两件事不能混。
+// 对比：改密码会**故意**调 DeleteAccessTokensByUser 踢掉所有会话（含当前），
+// 那是「密码泄露」的正确处置；订阅泄露只保留当前会话，两件事不能混。
 //
-// ⚠️ 以后改这个文件时：**不要**在这里加删除 access_tokens 的逻辑。
+// ⚠️ 以后改这个文件时：**只保留当前 bearer token**，不要整表删（会把用户自己踢下线）。
 
 import (
 	"context"
@@ -76,13 +77,20 @@ func (e *UserExtras) handleResetSubscription(c *gin.Context) {
 	newToken := "sub_" + randomString(32)
 	newUUID := newUUIDv4()
 
-	// 只改 token 与 uuid。**不写 access_tokens**，所以当前登录态原样保留。
+	// 只改 token 与 uuid。**写库成功后**再吊销其它会话：保留发起本次请求的
+	// bearer token，旧订阅链接通常与旧会话一同泄露，留着等于没换。
 	if _, err := e.db.ExecContext(ctx,
 		"UPDATE users SET token = ?, uuid = ?, updated_at = ? WHERE id = ?",
 		newToken, newUUID, dbTimeLiteral(now), u.ID); err != nil {
 		e.handler.logger.Printf("重置订阅：更新 users 失败 user=%d: %v", u.ID, err)
 		fail(c, "服务器错误", 500)
 		return
+	}
+	if keep := bearerToken(c); keep != "" && e.handler.store != nil {
+		if err := e.handler.store.DeleteAccessTokensByUserExcept(ctx, u.ID, keep); err != nil {
+			// 吊销失败不阻断：订阅凭据已经换完，回滚反而更糟；只记日志。
+			e.handler.logger.Printf("重置订阅：吊销其它会话失败（忽略）user=%d: %v", u.ID, err)
+		}
 	}
 
 	// 记限频（失败不影响本次重置结果，只记一条日志）。

@@ -20,6 +20,9 @@ import { useThemeStore } from '@/stores/theme'
 /** 记录每次 verify() 调用，用来断言「重挂载时补验」 */
 let verifyCalls = 0
 
+/** 记录每次被插入 <head> 的脚本地址，用来断言 Cap 走同源而不是 CDN */
+let appendedScripts = []
+
 class FakeAltcha extends HTMLElement {
   constructor() {
     super()
@@ -38,13 +41,20 @@ class FakeAltcha extends HTMLElement {
   }
 }
 
+/** Cap widget 只需要能被 customElements.get 认到，事件监听是空的也不影响加载断言 */
+class FakeCap extends HTMLElement {}
+
 /** 模拟脚本执行：define 自定义元素后触发 onload */
 function stubScriptLoading() {
   const origAppend = document.head.appendChild.bind(document.head)
   vi.spyOn(document.head, 'appendChild').mockImplementation((node) => {
     if (node.tagName === 'SCRIPT') {
+      appendedScripts.push(String(node.src))
       if (String(node.src).includes('altcha.js') && !window.customElements.get('altcha-widget')) {
         window.customElements.define('altcha-widget', FakeAltcha)
+      }
+      if (String(node.src).includes('cap.min.js') && !window.customElements.get('cap-widget')) {
+        window.customElements.define('cap-widget', FakeCap)
       }
       queueMicrotask(() => node.onload?.())
       return node
@@ -64,6 +74,10 @@ beforeEach(() => {
   setActivePinia(createPinia())
   localStorage.clear()
   verifyCalls = 0
+  appendedScripts = []
+  delete window.CAP_CUSTOM_WASM_URL
+  delete window.CAP_CUSTOM_HASHWX_URL
+  delete window.CAP_PAKO_URL
   stubScriptLoading()
 })
 
@@ -158,6 +172,26 @@ describe('CaptchaWidget.vue · ALTCHA 事件时序', () => {
     await flush()
 
     expect(verifyCalls).toBeGreaterThan(0)
+    wrapper.unmount()
+  })
+})
+
+describe('CaptchaWidget.vue · Cap 自托管', () => {
+  it('cap 从同源 /vendor/ 加载，不再请求 cdn.jsdelivr.net，并预设三个资源地址', async () => {
+    const wrapper = mount(CaptchaWidget, {
+      props: { provider: 'cap', capEndpoint: 'https://cap.example.com/' },
+    })
+    await flush()
+
+    // 脚本走本地 vendor，且没有任何 jsdelivr 请求
+    expect(appendedScripts.some((s) => s.endsWith('/vendor/cap.min.js'))).toBe(true)
+    expect(appendedScripts.some((s) => s.includes('cdn.jsdelivr.net'))).toBe(false)
+
+    // Cap 在用到时才读这三个全局变量，加载前必须已经指向同源文件
+    expect(window.CAP_CUSTOM_WASM_URL).toBe('/vendor/cap_wasm_bg.wasm')
+    expect(window.CAP_CUSTOM_HASHWX_URL).toBe('/vendor/hashwx.wasm')
+    expect(window.CAP_PAKO_URL).toBe('/vendor/pako_inflate.min.js')
+
     wrapper.unmount()
   })
 })

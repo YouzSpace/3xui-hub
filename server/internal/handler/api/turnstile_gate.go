@@ -196,5 +196,7 @@ func (h *Handler) handleALTCHAChallenge(c *gin.Context) {
 	// 这里故意不套 {code, data}：ALTCHA widget 直接吃这个 JSON，
 	// 包一层它解析不出 parameters/signature，界面上只会显示
 	// "Verification failed. Try again later."
+	// 每次挑战都是一次性的，不能被中间缓存复用。
+	c.Header("Cache-Control", "no-store")
 	c.PureJSON(200, challenge) // PureJSON：salt 里的 & 别转成 &
 }

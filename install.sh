@@ -53,7 +53,9 @@ DB_USER="controlhub${INSTANCE:+_${INSTANCE}}"
 NGINX_CONF_NAME="3xui-hub${INSTANCE:+-${INSTANCE}}.conf"
 # 数据库备份目录：与 Go 调度器的 BACKUP_DIR 一致（unit 里显式传入，见 setup_go_service）
 BACKUP_DIR="/var/backups/3xui-hub${INSTANCE:+-${INSTANCE}}"
-LOG_FILE="/tmp/3xui-hub${INSTANCE:+-${INSTANCE}}-install.log"
+# 安装日志走 mktemp：固定路径在 /tmp 可被抢占/软链劫持。保留 3xui-hub*-install*.log
+# 形状（随机段在扩展名前），错误报告与卸载脚本都按这个 glob 找它。
+LOG_FILE="$(mktemp "/tmp/3xui-hub${INSTANCE:+-${INSTANCE}}-install.XXXXXX.log")"
 # 主实例装 /usr/local/bin；旁路实例装在自己的 bin 目录，不覆盖主实例的命令
 if [ -n "$INSTANCE" ]; then
     HUB_BIN_DIR="${HUB_BIN_DIR:-${ROOT_DIR}/bin}"
@@ -345,13 +347,14 @@ install_go() {
         "https://go.dev/dl/${GO_TAR}"
     )
 
-    local downloaded=""
+    local downloaded="" go_pkg
+    go_pkg="$(mktemp "/tmp/${GO_TAR}.XXXXXX")"
     for url in "${GO_URLS[@]}"; do
         info "下载 $url"
-        if curl -fL --connect-timeout 15 --max-time 300 -o "/tmp/${GO_TAR}" "$url" 2>&1 | tee -a "$LOG_FILE"; then
+        if curl -fL --connect-timeout 15 --max-time 300 -o "$go_pkg" "$url" 2>&1 | tee -a "$LOG_FILE"; then
             # PIPESTATUS 兜底：管道里 tee 恒 0，直接 if 会吞掉 curl 的下载失败 → fallback 失效
             if [ "${PIPESTATUS[0]}" -eq 0 ]; then
-                downloaded="/tmp/${GO_TAR}"
+                downloaded="$go_pkg"
                 break
             fi
         fi
@@ -421,7 +424,8 @@ ensure_node() {
         "https://npmmirror.com/mirrors/node/v${NV}/${PKG}"
         "https://nodejs.org/dist/v${NV}/${PKG}"
     )
-    local TMPN="/tmp/${PKG}"
+    local TMPN
+    TMPN="$(mktemp "/tmp/${PKG}.XXXXXX")"
     local got=""
     for u in "${URLS[@]}"; do
         info "下载 $u"
@@ -519,6 +523,18 @@ StartLimitBurst=5
 [Service]
 Type=simple
 User=root
+# 沙箱：即使面板被 RCE，也收窄提权面。保留 User=root（证书/备份要读 /root/.acme.sh），
+# ProtectSystem=true 只读 /usr /boot（/etc 仍需可写以管理 nginx/证书），ProtectHome=read-only
+# 允许读 .acme.sh 但阻止写家目录。
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=true
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
 # current 是软链：升级只换链接，进程下次启动就跑到新版本目录
 WorkingDirectory=${CURRENT_LINK}
 Environment=CONFIG_ENV=${ENV_FILE}
@@ -747,7 +763,8 @@ download_bundle() {
     esac
 
     local pkg="controlhub-${ver}-linux-${arch}.tar.gz"
-    local tmp_pkg="/tmp/${pkg}.$$"
+    local tmp_pkg
+    tmp_pkg="$(mktemp "/tmp/${pkg%.tar.gz}.XXXXXX.tar.gz")"
     local urls=()
     if [ -n "${CONTROLHUB_BUNDLE_URL:-}" ]; then
         urls=("${CONTROLHUB_BUNDLE_URL}")
@@ -777,7 +794,8 @@ download_bundle() {
     # sha256 校验：优先用显式给的校验文件；否则与安装包同一个 Release 的 checksums.txt。
     # 默认 fail-closed：拿不到校验文件、文件里没有本包、或本地算不出哈希，一律中止。
     # 只有显式 CONTROLHUB_ALLOW_UNVERIFIED=1（离线/自建镜像调试）才允许放行。
-    local sum_file="/tmp/.controlhub-checksums.$$" sum_url=""
+    local sum_file sum_url=""
+    sum_file="$(mktemp /tmp/.controlhub-checksums.XXXXXX)"
     if [ -n "${CONTROLHUB_CHECKSUMS_URL:-}" ]; then
         sum_url="${CONTROLHUB_CHECKSUMS_URL}"
     elif [ -z "${CONTROLHUB_BUNDLE_URL:-}" ]; then
@@ -1083,6 +1101,17 @@ setup_nginx() {
             || curl -fsS --connect-timeout 5 --max-time 10 https://api.ipify.org 2>/dev/null \
             || hostname -I 2>/dev/null | awk '{print $1}' || echo "localhost")
     fi
+    # 校验 DOMAIN：它会落进 nginx server_name、APP_URL 和证书路径，带空白/; { } 等会把配置写坏。
+    # 先去掉空白，再只允许字母、数字和 . : _ -（保留 IPv6 的冒号）。
+    DOMAIN=$(printf '%s' "$DOMAIN" | tr -d '[:space:]')
+    if [ -z "$DOMAIN" ]; then
+        error_exit "无法确定面板域名/IP（PANEL_DOMAIN 为空且探测失败），请显式设置 PANEL_DOMAIN"
+    fi
+    case "$DOMAIN" in
+        *[!A-Za-z0-9.:_-]*)
+            error_exit "PANEL_DOMAIN 含非法字符（只允许字母、数字和 . : _ -）: $DOMAIN"
+            ;;
+    esac
     info "使用地址: $DOMAIN"
 
     # 已有证书：PANEL_TLS_CERT/KEY 同时给出 → 直接启用 HTTPS。

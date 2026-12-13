@@ -106,7 +106,7 @@ curl -fsSL https://raw.githubusercontent.com/YouzSpace/3xui-hub/main/install.sh 
 
 ## 常见问题
 
-**安装失败** —— 看日志 `cat /tmp/3xui-hub-install.log`
+**安装失败** —— 看日志 `cat /tmp/3xui-hub*-install*.log`（安装脚本退出时会打印实际文件名）
 
 **流量不同步** —— `3hub sync-status` 看状态，必要时 `3hub sync` 手动触发
 

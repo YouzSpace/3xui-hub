@@ -42,9 +42,9 @@ const headerCSPReportOnly = "Content-Security-Policy-Report-Only"
 //   - script-src 'self' 'unsafe-inline' 'unsafe-eval'：index.html 有内联防闪烁脚本；
 //     面板主页自定义 HTML 走 DOMPurify 清洗后插入，仍可能有内联脚本残留；
 //     Vite 运行时/eval 场景一并放开，避免 Report 噪音淹没真正的违规。
-//   - style-src 'self' 'unsafe-inline' + fonts.googleapis.com：主题变量、内联 style
-//     属性、以及 index.html 直接引用的 Google Fonts 样式表。
-//   - font-src 'self' data: fonts.gstatic.com：字体文件来自 gstatic，data: 用于内联字体。
+//   - style-src 'self' 'unsafe-inline'：主题变量与内联 style 属性。字体不再走
+//     Google Fonts（index.html 已移除远程样式表），因此不需要再放行外部样式源。
+//   - font-src 'self' data:：字体只从同源加载（含自托管字体），data: 用于内联字体。
 //   - img-src 'self' data: blob: https:：data:/blob: 是前端导出二维码/图表用，https: 放
 //     外部图床与 admin 设置页的 api.qrserver.com 二维码；img 本身不执行代码，放开风险低。
 //   - connect-src 'self'：接口全同源，支付跳转是顶层导航（见 navigate-to/超链接，不受 connect-src 约束）。
@@ -56,8 +56,8 @@ const headerCSPReportOnly = "Content-Security-Policy-Report-Only"
 // 注意 frame-src 与 frame-ancestors 是相反方向：前者管「本页能嵌谁」，后者管「谁能嵌本页」。
 const CSPReportOnly = "default-src 'self'; " +
 	"script-src 'self' 'unsafe-inline' 'unsafe-eval'; " +
-	"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
-	"font-src 'self' data: https://fonts.gstatic.com; " +
+	"style-src 'self' 'unsafe-inline'; " +
+	"font-src 'self' data:; " +
 	"img-src 'self' data: blob: https:; " +
 	"connect-src 'self'; " +
 	"frame-src 'none'; " +

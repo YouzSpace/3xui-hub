@@ -15,12 +15,14 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/base32"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1136,4 +1138,86 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(buf[i:])
+}
+
+// ---- L6：登录 2FA 防重放（端到端）----
+
+// 正确密码 + 当前 OTP 第一次 200；同一个码第二次必须 401（不再签发新会话）。
+func TestLoginTOTPReplayRejected(t *testing.T) {
+	const (
+		secret = "JBSWY3DPEHPK3PXP"
+		ip     = "203.0.113.220"
+	)
+	clock := &fakeClock{t: time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)}
+	hash, err := bcrypt.GenerateFromPassword([]byte("pw"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("bcrypt: %v", err)
+	}
+	h := &AdminAuthRoutes{
+		app:  httpx.NewApp(nil, nil),
+		now:  clock.now,
+		auth: newLoginGuard(5, 900*time.Second, clock.now),
+	}
+	h.lookupAdmin = func(_ context.Context, username string) (*adminCredentials, error) {
+		return &adminCredentials{
+			ID: 7, Username: username, PasswordHash: string(hash),
+			Google2FAEnabled: true,
+			Google2FASecret:  sql.NullString{String: secret, Valid: true},
+		}, nil
+	}
+
+	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(secret)
+	if err != nil {
+		t.Fatalf("secret 解码失败: %v", err)
+	}
+	code := totpCode(key, clock.now().Unix()/30)
+
+	if status, body := postLogin(t, h, ip, "admin", "pw", code); status != http.StatusOK || decodeLogin(t, body).Code != 0 {
+		t.Fatalf("首次使用当前 OTP 应登录成功，得到 HTTP %d: %s", status, body)
+	}
+	if status, body := postLogin(t, h, ip, "admin", "pw", code); status != http.StatusUnauthorized ||
+		decodeLogin(t, body).Msg != "验证码错误" {
+		t.Fatalf("同一 OTP 重放必须 401/验证码错误，得到 HTTP %d: %s", status, body)
+	}
+
+	// 下一个时间步的新码仍可登录：防重放不能把账号永久锁死。
+	clock.advance(30 * time.Second)
+	next := totpCode(key, clock.now().Unix()/30)
+	if status, body := postLogin(t, h, ip, "admin", "pw", next); status != http.StatusOK || decodeLogin(t, body).Code != 0 {
+		t.Fatalf("下一个时间步的新码应能登录，得到 HTTP %d: %s", status, body)
+	}
+}
+
+// ---- L7：判锁 + 记账原子化 ----
+
+// 100 个并发请求打同一个 IP（用户名各不相同，避开账号维度），放行数必须严格等于
+// ipPerMinute。若 beginAttempt 退化成「先 blocked 再 recordAttempt」两步，
+// 并发请求会一起看到未到上限而超发，本用例变红。
+func TestBeginAttemptAtomicUnderBurst(t *testing.T) {
+	clock := &fakeClock{t: time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)}
+	g := newLoginGuard(5, 900*time.Second, clock.now)
+
+	const (
+		ip   = "203.0.113.230"
+		reqs = 100
+	)
+	var allowed atomic.Int64
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < reqs; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			if locked, _ := g.beginAttempt(ip, fmt.Sprintf("burst-%d", i)); !locked {
+				allowed.Add(1)
+			}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	if got := int(allowed.Load()); got != g.ipPerMinute {
+		t.Fatalf("并发 %d 次 beginAttempt 应恰好放行 %d 次，实际 %d", reqs, g.ipPerMinute, got)
+	}
 }

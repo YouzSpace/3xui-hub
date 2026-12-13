@@ -535,6 +535,36 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 			})
 			return
 		}
+		// 反枚举：任何 <任意前缀>-api/login 都回与真实登录失败同形状的响应。
+		//
+		// 原来错误前缀落到 NoRoute 回 404、正确前缀由真实 handler 回 401/400，
+		// 攻击者拿字典 POST 就能靠状态码定位真实后台路径（与 login-config 同类问题）。
+		// 现在假前缀按真实 handler 的两条失败分支回应：请求体能解码 → 401 账号或
+		// 密码错误；解码失败 → 400 参数错误。不经过真实 handler，也不计入登录失败
+		// 限流（login_guard 只在 admin.Login 里跑）。
+		//
+		// 只接管 POST：真实登录只有 POST 路由，GET/HEAD 打到真实前缀本来就是 404。
+		// 若这里不限方法，假前缀的 GET 会回 401、真实前缀的 GET 回 404，反而新开一
+		// 条枚举通道。
+		if c.Request.Method == http.MethodPost && isFakeAdminLoginProbe(p) {
+			opLog.RecordProbe(c, 401)
+			// 请求体结构与 AdminAuthRoutes.Login 保持一致：解码口径必须逐字节同形，
+			// 否则「username 传数字」这类边界会让真实端回 400、假端回 401，又成指纹。
+			var body struct {
+				Username       string `json:"username"`
+				Password       string `json:"password"`
+				OTP            string `json:"otp"`
+				TurnstileToken string `json:"turnstile_token"`
+			}
+			if err := c.ShouldBindJSON(&body); err != nil {
+				c.Data(http.StatusBadRequest, "application/json; charset=utf-8",
+					fakeLoginFailBody(http.StatusBadRequest, "参数错误"))
+				return
+			}
+			c.Data(http.StatusUnauthorized, "application/json; charset=utf-8",
+				fakeLoginFailBody(http.StatusUnauthorized, "账号或密码错误"))
+			return
+		}
 		if httpx.IsLegacyAdminAPIPath(p) {
 			opLog.RecordProbe(c, 404)
 			writeAPI404(c)
@@ -594,6 +624,30 @@ func writeAPI404Raw(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusNotFound)
 	_, _ = w.Write([]byte(`{"code":404,"msg":"接口不存在","data":null}`))
+}
+
+// isFakeAdminLoginProbe 报告 path 是否是需要「假装成真实登录端点」的探测路径。
+//
+// 判据是「以 -api/login 结尾、又不是任何真实管理端路径」：
+//   - 旧注册前缀 /admin-api/* 是废弃入口，不能因为反枚举把它"激活"（与 login-config 一致）；
+//   - 当前配置前缀 /<admin>-api/* 是真实入口 —— 中间件改写后通常已变成 /admin-api/*、
+//     进不了 NoRoute，但仍在这里排除，避免改写条件变化时假响应盖到真实端点上。
+//
+// 只判路径，不含 HTTP 方法（方法过滤由调用方做：真实登录只有 POST）。
+func isFakeAdminLoginProbe(path string) bool {
+	if !strings.HasSuffix(path, "-api/login") {
+		return false
+	}
+	return !httpx.IsLegacyAdminAPIPath(path) && !httpx.AdminAPIPathMatch(path)
+}
+
+// fakeLoginFailBody 构造与 admin 包 phpEncode 逐字节一致的登录失败体。
+//
+// 真实 handler 走 phpEncode：键序 code,msg,data，中文字符串转成小写 \uXXXX。
+// QuoteToASCII 生成的转义口径与之相同（BMP 内用 \u），假响应因此不会在编码上
+// 留下「真实/假前缀」的指纹。
+func fakeLoginFailBody(code int, msg string) []byte {
+	return []byte(`{"code":` + strconv.Itoa(code) + `,"msg":` + strconv.QuoteToASCII(msg) + `,"data":null}`)
 }
 
 // loadAdminPath 启动时从 site_configs 读 admin_path 并落到 httpx 的全局状态。

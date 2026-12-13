@@ -1107,14 +1107,14 @@ fetch_backend_binary() {
         fi
         # sha256 校验默认 fail-closed：checksums.txt 取不到 / 没有本条目 / 本地算不出哈希，
         # 一律不安装。只有显式 CONTROLHUB_ALLOW_UNVERIFIED=1（离线调试）才放行。
-        SUM_FILE="/tmp/.controlhub-checksums.$$"
+        SUM_FILE="$(mktemp /tmp/.controlhub-checksums.XXXXXX)"
         EXPECT=""
         ACTUAL=""
         if curl -fsSL --connect-timeout 10 --max-time 60 -o "$SUM_FILE" "$SUM_URL" 2>/dev/null; then
             EXPECT=$(grep -E "controlhub-server-linux-${ARCH}[[:space:]]*$" "$SUM_FILE" 2>/dev/null | awk '{print $1}' | head -1)
             ACTUAL=$(sha256sum "$TMP" 2>/dev/null | awk '{print $1}')
-            rm -f "$SUM_FILE"
         fi
+        rm -f "$SUM_FILE"
         if [ -z "$EXPECT" ] || [ -z "$ACTUAL" ]; then
             if [ "${CONTROLHUB_ALLOW_UNVERIFIED:-0}" != "1" ]; then
                 echo -e "${RED}无法校验二进制（checksums.txt 缺失或没有本条目），已中止${NC}"
@@ -1318,7 +1318,7 @@ download_deploy_bundle() {
     fi
 
     # 自带校验文件时必须取到且一致；本地包无校验文件才跳过（离线验证场景）。
-    sum_file="/tmp/.controlhub-checksums.$$"
+    sum_file="$(mktemp /tmp/.controlhub-checksums.XXXXXX)"
     # 本地文件（离线验证 / 自建镜像）：curl 不认裸路径，用 cp
     if [ -n "$sum_url" ] && { if [ -f "$sum_url" ]; then cp -f "$sum_url" "$sum_file" 2>/dev/null; else curl -fsSL --connect-timeout 10 --max-time 60 -o "$sum_file" "$sum_url" 2>/dev/null; fi; }; then
         expect=$(tr -d '\r' < "$sum_file" 2>/dev/null | awk -v p="$pkg" '$2 == p {print $1}' | head -1)
@@ -1416,6 +1416,18 @@ StartLimitBurst=5
 [Service]
 Type=simple
 User=root
+# 沙箱：即使面板被 RCE，也收窄提权面。保留 User=root（证书/备份要读 /root/.acme.sh），
+# ProtectSystem=true 只读 /usr /boot（/etc 仍需可写以管理 nginx/证书），ProtectHome=read-only
+# 允许读 .acme.sh 但阻止写家目录。
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=true
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
 # current 是软链：升级只换链接，进程下次启动就跑到新版本目录
 WorkingDirectory=${CURRENT_LINK}
 Environment=CONFIG_ENV=${ENV_FILE}
@@ -1544,7 +1556,7 @@ cmd_update() {
     cur=$(deployed_version)
     echo -e "当前版本:  ${GREEN}${cur:-未知}${NC}"
 
-    pkg_file="/tmp/controlhub-bundle.$$.tar.gz"
+    pkg_file="$(mktemp /tmp/controlhub-bundle.XXXXXX.tar.gz)"
     info=$(download_deploy_bundle "$pkg_file") || { rm -f "$pkg_file"; return 1; }
     ver=$(printf '%s\n' "$info" | awk '{print $1}')
     echo -e "目标版本:  ${GREEN}v${ver}${NC}"
@@ -1579,7 +1591,7 @@ cmd_update() {
 
     # 暂存新 3hub：exec 后由新脚本继续（新版的 unit 模板/健康检查才生效）。
     # 放 /tmp 而不是安装根：阶段文件由 phase2 自己删，放 /tmp 即便漏删也不污染安装目录。
-    stage_bin="/tmp/.3hub.stage.$$"
+    stage_bin="$(mktemp /tmp/.3hub.stage.XXXXXX)"
     cp -f "${dest}/3hub" "$stage_bin" || { rm -f "$stage_bin"; return 1; }
     chmod +x "$stage_bin"
 
@@ -1943,6 +1955,16 @@ StartLimitBurst=5
 [Service]
 Type=simple
 User=root
+# 沙箱：即使面板被 RCE，也收窄提权面（保留 User=root：证书/备份要读 /root/.acme.sh）。
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=true
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
 WorkingDirectory=${INSTALL_DIR}/server
 Environment=CONFIG_ENV=${ENV_FILE}
 Environment=LISTEN_ADDR=127.0.0.1:${HUB_PORT}

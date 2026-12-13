@@ -19,7 +19,9 @@ package httpx
 
 import (
 	"database/sql"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -158,23 +160,41 @@ func (a *App) AdminAuth(logf func(string, ...any)) gin.HandlerFunc {
 
 		// UA 完全变化 = 换了客户端（安全审计 6.5）：拒绝并要求重新登录。
 		// 报告实测：token 被偷后可从任意设备无痕复用，服务端完全看不出来。
-		if entry.UA != "" {
-			if ua := c.Request.UserAgent(); ua != entry.UA {
-				a.session.Del(id)
-				logf("管理端会话 UA 变化，已强制下线: admin=%d session=%s ip=%s",
-					adminID, shortSessionID(id), c.ClientIP())
-				adminFail(c, "登录状态已失效，请重新登录", 401)
-				c.Abort()
-				return
-			}
+		// 空 UA 会话同样参与比对：攻击者不能靠「登录时没带 UA」跳过这道校验。
+		if ua := c.Request.UserAgent(); ua != entry.UA {
+			a.session.Del(id)
+			logf("管理端会话 UA 变化，已强制下线: admin=%d session=%s ip=%s",
+				adminID, shortSessionID(id), c.ClientIP())
+			adminFail(c, "登录状态已失效，请重新登录", 401)
+			c.Abort()
+			return
 		}
-		// IP 变化只记日志，不拒 —— 手机漫游 / 多出口切换太常见，拒了会天天掉线。
-		// 要强制绑死 IP 的部署可以看这条日志或加 env 开关。
+		// IP 变化默认只记日志（手机漫游 / 多出口切换太常见，拒了会天天掉线）；
+		// SESSION_BIND_IP=1 时改为强制下线，与 UA 分支同口径（删会话 + 401）。
 		if entry.IP != "" {
 			if ip := c.ClientIP(); ip != entry.IP {
+				if a.Cfg != nil && a.Cfg.Session.BindIP {
+					a.session.Del(id)
+					logf("管理端会话 IP 变化，已强制下线: admin=%d session=%s %s → %s",
+						adminID, shortSessionID(id), entry.IP, ip)
+					adminFail(c, "登录状态已失效，请重新登录", 401)
+					c.Abort()
+					return
+				}
 				logf("管理端会话 IP 变化（放行）: admin=%d session=%s %s → %s",
 					adminID, shortSessionID(id), entry.IP, ip)
 			}
+		}
+
+		// CSRF 同源校验（L17）：浏览器的跨站表单/JSON 请求会带上不同源的 Origin，
+		// 在查库前就拒掉；非浏览器客户端不带 Origin/Referer，保持放行。
+		if !adminSameOrigin(c) {
+			logf("管理端请求来源校验失败: admin=%d method=%s path=%s origin=%q referer=%q host=%q",
+				adminID, c.Request.Method, c.Request.URL.Path,
+				c.Request.Header.Get("Origin"), c.Request.Header.Get("Referer"), c.Request.Host)
+			adminFail(c, "请求来源校验失败", 403)
+			c.Abort()
+			return
 		}
 		a.session.Touch(id, now)
 
@@ -216,6 +236,54 @@ func (a *App) AdminAuth(logf func(string, ...any)) gin.HandlerFunc {
 		c.Set(ctxAdminKey, &AdminIdentity{ID: got, Username: username})
 		c.Next()
 	}
+}
+
+// adminSameOrigin 是管理端写请求的 CSRF 同源兜底（L17）。
+//
+// 规则：
+//   - GET/HEAD/OPTIONS 放行（只读，不产生副作用）；
+//   - 其余方法取 Origin，没有再看 Referer，解析后与请求 Host 的 hostname 比较
+//     （忽略 scheme / 端口，大小写不敏感）；
+//   - 头存在但解析失败、或不同源 → false；两者都没有 → true（curl / 服务端调用）。
+//
+// 只认 c.Request.Host，不采信 X-Forwarded-Host —— 后者可被客户端任意伪造。
+func adminSameOrigin(c *gin.Context) bool {
+	switch c.Request.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return true
+	}
+	if origin := strings.TrimSpace(c.Request.Header.Get("Origin")); origin != "" {
+		return sameOriginHost(origin, c.Request.Host)
+	}
+	if referer := strings.TrimSpace(c.Request.Header.Get("Referer")); referer != "" {
+		return sameOriginHost(referer, c.Request.Host)
+	}
+	return true
+}
+
+// sameOriginHost 判断 raw（Origin/Referer）与请求 Host 的 hostname 是否一致。
+func sameOriginHost(raw, reqHost string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return strings.EqualFold(u.Hostname(), requestHostOnly(reqHost))
+}
+
+// requestHostOnly 去掉 Host 头里的端口与 IPv6 方括号，得到可与 url.Hostname()
+// 比较的裸主机名。
+func requestHostOnly(host string) string {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return ""
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		return strings.Trim(h, "[]")
+	}
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		return strings.Trim(host, "[]")
+	}
+	return host
 }
 
 // allowBeforePasswordChange 判断「必须先改密」的管理员还能访问哪些接口。

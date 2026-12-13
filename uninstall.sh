@@ -107,7 +107,6 @@ UNIT_DROPIN_DIR="${UNIT_FILE}.d"
 # 数据库 / 备份 / 日志：与 install.sh 的命名规则一致
 DB_NAME="controlhub${INSTANCE:+_${INSTANCE}}"
 BACKUP_DIR="/var/backups/3xui-hub${INSTANCE:+-${INSTANCE}}"
-INSTALL_LOG="/tmp/3xui-hub${INSTANCE:+-${INSTANCE}}-install.log"
 LOG_FILE="/tmp/3xui-hub${INSTANCE:+-${INSTANCE}}-uninstall.log"   # 卸载日志（不要与安装日志混用）
 
 # 3hub 管理命令：主实例 /usr/local/bin，旁路实例 <root>/bin
@@ -759,7 +758,8 @@ cleanup_tmp() {
     if [ -z "$INSTANCE" ]; then
         rm -f /etc/3xui-hub/node-queue-instances 2>/dev/null
         rmdir /etc/3xui-hub 2>/dev/null || true
-        rm -f "$INSTALL_LOG" /tmp/3xui-hub-install.log 2>/dev/null   # 安装日志
+        # 安装日志现在是 mktemp 随机名，按前缀 glob 清理（-install*.log 不会误伤 -uninstall.log）
+        rm -f /tmp/3xui-hub*-install*.log 2>/dev/null
     fi
     rm -f /tmp/test1.sql /tmp/test2.sql 2>/dev/null          # 调试时手动跑 mysqldump 留下的
     rm -f /tmp/mysql-apt-config*.deb 2>/dev/null             # MySQL APT 配置包残留

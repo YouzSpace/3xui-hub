@@ -437,13 +437,16 @@ func loginUserKey(name, ip string) string {
 func (g *loginGuard) blocked(ip, username string) (bool, time.Duration) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	return g.blockedLocked(g.now(), ip, username)
+}
 
+// blockedLocked 是 blocked 的主体，调用方必须已持有 g.mu。
+func (g *loginGuard) blockedLocked(now time.Time, ip, username string) (bool, time.Duration) {
 	// 开关关闭 = 跳过全部锁定（含账号/IP/全站）。失败仍由 recordFailure 记录审计。
 	if !g.enabled {
 		return false, 0
 	}
 
-	now := g.now()
 	g.sweepLocked(now)
 
 	var remaining time.Duration
@@ -489,15 +492,18 @@ func (g *loginGuard) blocked(ip, username string) (bool, time.Duration) {
 // 用户名制造失败，也可以混入成功请求；按尝试计数才能给出稳定的上限。
 // 窗口固定 1 分钟，到期整条删除 —— 计数本身不进 cache，进程重启即清空。
 func (g *loginGuard) recordAttempt(ip string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.recordAttemptLocked(ip, g.now())
+}
+
+// recordAttemptLocked 是 recordAttempt 的主体，调用方必须已持有 g.mu。
+func (g *loginGuard) recordAttemptLocked(ip string, now time.Time) {
 	trimmed := strings.TrimSpace(ip)
 	if trimmed == "" || g.ipPerMinute <= 0 {
 		return
 	}
 
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	now := g.now()
 	g.sweepLocked(now)
 
 	key := loginIPKey(trimmed)
@@ -508,6 +514,22 @@ func (g *loginGuard) recordAttempt(ip string) {
 	}
 	e.hits++
 	g.trimLocked(now)
+}
+
+// beginAttempt 在同一个临界区里完成「判锁 + 记账」：先 blockedLocked（开关/清理/
+// 账号/IP 判定），未锁再 recordAttemptLocked。分两步调用时，并发请求可能都在
+// 计数前看到「未到上限」，从而一起放行进到凭据校验；原子化后同一 IP 的放行数
+// 严格不超过 ipPerMinute（并发爆破实测锚点见 TestBeginAttemptAtomicUnderBurst）。
+func (g *loginGuard) beginAttempt(ip, username string) (bool, time.Duration) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	now := g.now()
+	if locked, retryAfter := g.blockedLocked(now, ip, username); locked {
+		return true, retryAfter
+	}
+	g.recordAttemptLocked(ip, now)
+	return false, 0
 }
 
 // recordFailure 给账号维度记一次失败，并推进来源 IP 的失败滑动窗口与全站失败窗口

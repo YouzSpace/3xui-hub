@@ -195,8 +195,15 @@ async function mountCap() {
     fail('cap 缺少服务地址')
     return
   }
+  // 脚本与 wasm / pako 都由面板自身分发（public/vendor/ → 打进二进制）。
+  // Cap 默认会去 jsdelivr 取 cap_wasm_bg.wasm / hashwx.wasm / pako_inflate.min.js，
+  // 国内访问经常连不上；在加载前把三个地址指到同源，才能整套离线自洽。
+  // 这三个变量 cap.min.js 是在用到时才读的，提前设置即可生效。
+  window.CAP_CUSTOM_WASM_URL = '/vendor/cap_wasm_bg.wasm'
+  window.CAP_CUSTOM_HASHWX_URL = '/vendor/hashwx.wasm'
+  window.CAP_PAKO_URL = '/vendor/pako_inflate.min.js'
   await loadWebComponent(
-    'https://cdn.jsdelivr.net/npm/@cap.js/widget',
+    '/vendor/cap.min.js',
     'cap-widget',
     () => fail('cap 脚本加载失败'),
     8000,

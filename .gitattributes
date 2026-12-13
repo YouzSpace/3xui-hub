@@ -11,6 +11,7 @@
 *.woff2 binary
 *.ttf binary
 *.eot binary
+*.wasm binary
 *.zip binary
 *.gz binary
 *.exe binary
