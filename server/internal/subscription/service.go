@@ -491,9 +491,6 @@ func inboundRegionAllowed(inbound XrayInbound, node Node, plan *Plan) bool {
 	return false
 }
 
-// isBearerNode 对应 canFetchConcurrently()：3x-ui 节点 + api_key 非空（Bearer 无状态）。
-func isBearerNode(node Node) bool { return !node.IsXray() && node.APIKey != "" }
-
 // clientEmail 对应 User::clientEmail()。
 func clientEmail(userID int64) string { return "ch_user_" + itoa(userID) }
 
@@ -523,29 +520,6 @@ func sanitizeLinks(raw []string) []string {
 		}
 	}
 	return out
-}
-
-// filterNodeLinks 过滤空串并去重。
-//
-// 曾经按「入站端口」二次过滤（对应 PHP 的 filterNodeLinks），但 3x-ui 的
-// /panel/api/clients/links/<email> 返回的链接本来就只属于该 client 的入站，
-// 而 hy2/hysteria2 链接的端口位置与 vless 不同，按端口匹配会把它们整条丢掉
-// （线上实测：hy2 入站已有 105 个 client，订阅里却一条 hy2 链接都没有）。
-func filterNodeLinks(raw []string) []string {
-	out := make([]string, 0, len(raw))
-	for _, link := range raw {
-		if link == "" {
-			continue
-		}
-		out = appendUnique(out, link)
-	}
-	return out
-}
-
-// PanelInbound 是 3x-ui listInbounds() 的最小投影（id + port）。
-type PanelInbound struct {
-	ID   int64
-	Port int64
 }
 
 // multiplierSuffix 对应 SubscriptionService::multiplierSuffix()：`-1.25x` / `-2x`。

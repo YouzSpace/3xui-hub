@@ -73,11 +73,11 @@ func newIssue141Repo() *issue141Repo {
 		plan:    &Plan{ID: 1, Type: "period", Months: 1, IncludeLocal: true},
 		configs: map[string]string{},
 		nodes: []Node{
-			{ID: 101, Name: "日本 01", Host: "jp.example.com", Port: 443, Scheme: "https",
+			{ID: 101, Name: "日本 01", Host: "jp.example.com", Port: 443,
 				Enabled: true, Status: "online", DriverType: "xray"},
-			{ID: 102, Name: "美国 02", Host: "us.example.com", Port: 8443, Scheme: "https",
+			{ID: 102, Name: "美国 02", Host: "us.example.com", Port: 8443,
 				Enabled: true, Status: "online", DriverType: "xray"},
-			{ID: 103, Name: "新加坡 03", Host: "sg.example.com", Port: 2096, Scheme: "https",
+			{ID: 103, Name: "新加坡 03", Host: "sg.example.com", Port: 2096,
 				Enabled: true, Status: "online", DriverType: "xray"},
 		},
 		inbounds: map[int64][]XrayInbound{
@@ -147,10 +147,6 @@ func (r *issue141Repo) HasEnabledOnlineXrayNodeWithoutHost(context.Context) (boo
 }
 
 func (r *issue141Repo) PanelLinks(context.Context, Node, string) ([]string, error) {
-	return nil, nil
-}
-
-func (r *issue141Repo) PanelInbounds(context.Context, Node) ([]PanelInbound, error) {
 	return nil, nil
 }
 

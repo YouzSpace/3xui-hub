@@ -51,17 +51,11 @@ func newStd02Repo() *std02Repo {
 		plans: map[int64]*Plan{1: {ID: 1, Type: "period", Months: 1, IncludeLocal: true}},
 		nodes: []Node{
 			{
-				ID: 10, Name: "日本 01", Host: "jp.example.com", Port: 443, Scheme: "https",
-				Username: "admin", Password: "p", APIKey: "k", Enabled: true, Status: "online",
+				ID: 20, Name: "美国 01", Host: "us.example.com", Port: 8443,
+				Enabled: true, Status: "online", DriverType: "xray",
 				TrafficMultiplier: &mult,
 			},
-			{
-				ID: 20, Name: "美国 01", Host: "us.example.com", Port: 8443, Scheme: "https",
-				Username: "admin", Password: "p", Enabled: true, Status: "online",
-				DriverType: "xray",
-			},
 		},
-		inboundIDs: map[int64][]int64{10: {1}, 20: nil},
 		xrayInbounds: map[int64][]XrayInbound{
 			20: {
 				{
@@ -175,10 +169,6 @@ func (r *std02Repo) HasEnabledOnlineXrayNodeWithoutHost(context.Context) (bool, 
 
 func (r *std02Repo) PanelLinks(_ context.Context, node Node, _ string) ([]string, error) {
 	return r.panelLinks[node.ID], nil
-}
-
-func (r *std02Repo) PanelInbounds(_ context.Context, node Node) ([]PanelInbound, error) {
-	return nil, nil
 }
 
 // std02Service 造一个时钟固定的服务。

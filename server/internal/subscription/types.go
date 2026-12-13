@@ -71,20 +71,13 @@ func (p *Plan) IsPeriod() bool { return p != nil && p.Type == "period" }
 // IncludesLocal 对应 Plan::includesLocal()：老套餐默认 true。
 func (p *Plan) IncludesLocal() bool { return p == nil || p.IncludeLocal }
 
-// Node 是 nodes 表的一行。Password/APIKey 是**已解密**的明文
-// （PHP 侧由 Eloquent accessor 解密；Go 侧由 repository 用 crypto 解密）。
+// Node 是 nodes 表的一行（3x-ui 兼容层移除后只剩裸内核字段）。
 type Node struct {
 	ID                int64
 	Name              string
 	Host              string
 	Port              int64
-	Scheme            string
-	WebBasePath       string
-	Username          string
-	Password          string
-	APIKey            string
 	Enabled           bool
-	VerifySSL         bool
 	Status            string
 	DriverType        string
 	DriverConfig      string // 原始 JSON 文本
@@ -97,12 +90,9 @@ type Node struct {
 	DispatchMode string
 }
 
-// IsXray 对应 Node::isXray()。
+// IsXray 报告节点是否走裸内核（空 driver_type 也按 xray 处理）。
 func (n Node) IsXray() bool {
-	if n.DriverType == "" {
-		return false
-	}
-	return n.DriverType == "xray"
+	return n.DriverType == "" || n.DriverType == "xray"
 }
 
 // XrayInbound 是 xray_inbounds 表的一行。
