@@ -69,12 +69,12 @@ func (h *Handler) handleWS(c *gin.Context) {
 		return
 	}
 
-	if h.userHub == nil {
-		h.userHub = NewUserHub()
-	}
+	// userHub 由 NewHandler 保证已初始化（见 handler.go），这里不再做懒初始化：
+	// 多连接并发进来时 `if h.userHub == nil { h.userHub = ... }` 是无锁写，数据竞争。
 	uc := &UserConn{UserID: user.ID,
 		ws:   conn,
 		send: make(chan []byte, wsSendBuffer),
+		done: make(chan struct{}),
 		hub:  h.userHub,
 	}
 	h.userHub.register(uc)
@@ -112,10 +112,8 @@ func (c *UserConn) readLoop(ctx context.Context, h *Handler) {
 		}
 		switch in.Type {
 		case "ping":
-			select {
-			case c.send <- mustJSON(WSMessage{Type: WSTypePong, TS: time.Now().UnixMilli()}):
-			default:
-			}
+			// trySend：连接可能已被 Push 断开（done 已关），不能直接写 send。
+			c.trySend(mustJSON(WSMessage{Type: WSTypePong, TS: time.Now().UnixMilli()}))
 		default:
 			// 未知 type 忽略：给后期新增消息类型留出前向兼容空间。
 		}
@@ -132,13 +130,24 @@ func (c *UserConn) writeLoop() {
 
 	for {
 		select {
-		case msg, ok := <-c.send:
-			if !ok {
-				return
-			}
+		case msg := <-c.send:
 			_ = c.ws.SetWriteDeadline(time.Now().Add(wsWriteWait))
 			if err := c.ws.WriteMessage(websocket.TextMessage, msg); err != nil {
 				return
+			}
+		case <-c.done:
+			// 连接已被 unregister/Push 关闭：把 send 里剩余的消息尽快写完再退出，
+			// 让最后一条状态（如重置通知）不被丢掉。
+			for {
+				select {
+				case msg := <-c.send:
+					_ = c.ws.SetWriteDeadline(time.Now().Add(wsWriteWait))
+					if err := c.ws.WriteMessage(websocket.TextMessage, msg); err != nil {
+						return
+					}
+				default:
+					return
+				}
 			}
 		case <-ticker.C:
 			_ = c.ws.SetWriteDeadline(time.Now().Add(wsWriteWait))

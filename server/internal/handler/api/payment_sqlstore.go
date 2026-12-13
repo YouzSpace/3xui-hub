@@ -396,12 +396,26 @@ func (s *PaymentSQLStore) SetOrderPayURL(ctx context.Context, id uint64, payURL 
 	return err
 }
 
-func (s *PaymentSQLStore) MarkOrderPaid(ctx context.Context, id uint64, tradeNo sql.NullString, paidAt time.Time) error {
+// MarkOrderPaid 把 pending 订单置 paid，返回「这次是否真的完成了状态迁移」。
+//
+// WHERE 里带 status = 'pending' 再查 RowsAffected，是并发/重放的最后一道闸：
+// 支付网关重推回调、或两个回调线程同时进来时，只有一个能把 pending 改成 paid，
+// 另一个拿到 (false, nil)。调用方必须据此**跳过**开通套餐 / 加流量等副作用，
+// 否则同一个订单会被兑现两次（用户白拿一份套餐，或流量加两遍）。
+func (s *PaymentSQLStore) MarkOrderPaid(ctx context.Context, id uint64, tradeNo sql.NullString, paidAt time.Time) (bool, error) {
 	// 支付成功即清空缓存的支付链接（已 paid 的订单不再需要对用户暴露旧链接）。
-	_, err := s.db.ExecContext(ctx,
-		`UPDATE orders SET status = 'paid', trade_no = ?, paid_at = ?, pay_url = NULL, updated_at = ? WHERE id = ?`,
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE orders SET status = 'paid', trade_no = ?, paid_at = ?, pay_url = NULL, updated_at = ?
+		 WHERE id = ? AND status = 'pending'`,
 		tradeNo, paidAt.UTC(), paidAt.UTC(), id)
-	return err
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 func (s *PaymentSQLStore) AddResetTraffic(ctx context.Context, userID uint64, addTraffic int64) error {

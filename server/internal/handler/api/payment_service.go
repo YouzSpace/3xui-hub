@@ -664,8 +664,15 @@ func (s *PaymentService) CompleteOrder(ctx context.Context, order *Order, tradeN
 	}
 
 	now := s.now().UTC().Truncate(time.Second)
-	if err := s.store.MarkOrderPaid(ctx, order.ID, tradeNo, now); err != nil {
+	changed, err := s.store.MarkOrderPaid(ctx, order.ID, tradeNo, now)
+	if err != nil {
 		return err
+	}
+	if !changed {
+		// 订单已不是 pending（网关重推 / 并发回调）：副作用绝不能重跑，
+		// 否则用户拿两份套餐、邀请奖励发两次。
+		s.logf("完成订单: 订单已非 pending，跳过副作用 order_no=%s status=%s", order.OrderNo, order.Status)
+		return nil
 	}
 	order.Status = "paid"
 	order.TradeNo = tradeNo
@@ -906,8 +913,14 @@ func (s *PaymentService) completeResetOrder(ctx context.Context, order *Order, t
 	}
 
 	now := s.now().UTC().Truncate(time.Second)
-	if err := s.store.MarkOrderPaid(ctx, order.ID, tradeNo, now); err != nil {
+	changed, err := s.store.MarkOrderPaid(ctx, order.ID, tradeNo, now)
+	if err != nil {
 		return err
+	}
+	if !changed {
+		// 同 CompleteOrder：已被另一次回调兑现，不能再加一遍流量。
+		s.logf("重置订单完成: 订单已非 pending，跳过副作用 order_no=%s status=%s", order.OrderNo, order.Status)
+		return nil
 	}
 	order.Status = "paid"
 

@@ -187,8 +187,9 @@ type PaymentStore interface {
 	UpdateOrderStatus(ctx context.Context, id uint64, status string) error
 	// SetOrderPayURL 把下单拿到的支付链接缓存进 orders.pay_url（续付直接复用，不再打网关）。
 	SetOrderPayURL(ctx context.Context, id uint64, payURL string) error
-	// MarkOrderPaid 置 paid + trade_no + paid_at。
-	MarkOrderPaid(ctx context.Context, id uint64, tradeNo sql.NullString, paidAt time.Time) error
+	// MarkOrderPaid 置 paid + trade_no + paid_at；返回是否真的从 pending 迁移成功
+	// （false = 已被另一次回调兑现，调用方必须跳过开通/加流量等副作用）。
+	MarkOrderPaid(ctx context.Context, id uint64, tradeNo sql.NullString, paidAt time.Time) (bool, error)
 	// AddResetTraffic 加总流量 + 清零月用量（completeResetOrder 的用户侧变更）。
 	AddResetTraffic(ctx context.Context, userID uint64, addTraffic int64) error
 

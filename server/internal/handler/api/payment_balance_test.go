@@ -22,6 +22,8 @@ type fakePaymentStore struct {
 	enableds []bool
 	created  []NewOrderInput
 	payURLs  map[uint64]string // SetOrderPayURL 的记录
+	// markPaidNoop 为 true 时 MarkOrderPaid 返回 false，模拟「订单已被另一次回调兑现」。
+	markPaidNoop bool
 }
 
 // SetOrderPayURL 记录缓存的支付链接（下单后落 orders.pay_url）。
@@ -57,9 +59,11 @@ func (f *fakePaymentStore) SetUserEnabled(_ context.Context, _ uint64, enabled b
 	return nil
 }
 
-func (f *fakePaymentStore) MarkOrderPaid(_ context.Context, id uint64, _ sql.NullString, _ time.Time) error {
+func (f *fakePaymentStore) MarkOrderPaid(_ context.Context, id uint64, _ sql.NullString, _ time.Time) (bool, error) {
 	f.marked = append(f.marked, id)
-	return nil
+	// 默认返回 true（本次真的把 pending 改成了 paid）；需要模拟「已被兑现」的用例
+	// 可以设 f.markPaidNoop = true。
+	return !f.markPaidNoop, nil
 }
 
 func (f *fakePaymentStore) CreateOrder(_ context.Context, in NewOrderInput) (*Order, error) {
@@ -238,5 +242,34 @@ func TestCompleteOrderPlanStillWorks(t *testing.T) {
 	}
 	if len(payStore.applied) != 1 {
 		t.Fatalf("应 applyPlan 1 次，实际 %d", len(payStore.applied))
+	}
+}
+
+// TestCompleteOrderSkipsSideEffectsWhenAlreadyPaid 支付网关重推 / 并发回调：
+// MarkOrderPaid 发现订单已不是 pending（返回 false）时，绝不能重跑开通副作用。
+//
+// 历史 bug：MarkOrderPaid 的 UPDATE 只按 id 匹配，同一订单被回调两次就会
+// applyPlan 两次 —— 用户白拿一份套餐、邀请奖励发两次。
+func TestCompleteOrderSkipsSideEffectsWhenAlreadyPaid(t *testing.T) {
+	payStore := &fakePaymentStore{
+		plan:         testPlan(),
+		user:         &User{ID: 7, Enabled: true},
+		markPaidNoop: true, // 模拟「另一个回调已经把订单置 paid」
+	}
+	svc := newBalancePayService(payStore, newFakeBalanceStore())
+
+	order := &Order{
+		ID: 23, UserID: 7, OrderNo: "20261103100000000023", OrderType: "plan",
+		PlanID: sql.NullInt64{Int64: 3, Valid: true}, Amount: "50.00", Status: "pending",
+	}
+	if err := svc.CompleteOrder(context.Background(), order, sql.NullString{}); err != nil {
+		t.Fatalf("重复回调应静默返回 nil，实际 %v", err)
+	}
+	if len(payStore.applied) != 0 {
+		t.Fatalf("订单已被兑现，不该再 applyPlan，实际调了 %d 次", len(payStore.applied))
+	}
+	if order.Status == "paid" {
+		// 状态没被本线程改写：说明我们确实在 changed=false 时提前返回了。
+		t.Fatal("changed=false 时不应再把本地 order 改成 paid")
 	}
 }

@@ -25,9 +25,33 @@ type UserConn struct {
 	UserID uint64
 	ws     *websocket.Conn
 	// send 缓冲下行消息；满了说明客户端太慢，直接断开（不阻塞业务推送）。
+	//
+	// 这个 channel **永远不会被 close**：Push 与 readLoop 都可能在不同 goroutine 里
+	// 往它写，而 unregister 随时可能关闭连接。一旦 close(send)，正在写的那个
+	// goroutine 就会 send on closed channel panic。关闭信号统一走 done。
 	send chan []byte
+	// done 关闭表示连接已终止（close 的唯一动作）。
+	done chan struct{}
 	hub  *UserHub
 	once sync.Once
+}
+
+// trySend 非阻塞投递一条消息；连接已关闭或缓冲已满返回 false。
+//
+// 因为 send 永不 close，这里不存在 send-on-closed-channel 的路径：
+// 最坏情况是往一个没人再读的 channel 写，被 default 挡掉。
+func (c *UserConn) trySend(payload []byte) bool {
+	select {
+	case <-c.done:
+		return false
+	default:
+	}
+	select {
+	case c.send <- payload:
+		return true
+	default:
+		return false
+	}
 }
 
 // NewUserHub 构造空 hub。
@@ -83,13 +107,12 @@ func (h *UserHub) Push(userID uint64, msg WSMessage) int {
 
 	sent := 0
 	for _, c := range targets {
-		select {
-		case c.send <- payload:
+		if c.trySend(payload) {
 			sent++
-		default:
-			// 发送缓冲已满：客户端读得太慢，断开它（重连后自会补状态）。
-			h.unregister(c)
+			continue
 		}
+		// 缓冲已满或连接已关：断开它（重连后自会补状态）。
+		h.unregister(c)
 	}
 	return sent
 }
@@ -107,9 +130,11 @@ func (h *UserHub) Online() int {
 
 // close 关闭连接（幂等）。c.ws 可能为空：单测里只构造注册表、或握手失败前的半成品
 // 连接都会走到这里，不能让清理路径自己 panic。
+//
+// 只关 done、不关 send：见 UserConn.send 的注释（避免 send on closed channel）。
 func (c *UserConn) close() {
 	c.once.Do(func() {
-		close(c.send)
+		close(c.done)
 		if c.ws != nil {
 			_ = c.ws.Close()
 		}
