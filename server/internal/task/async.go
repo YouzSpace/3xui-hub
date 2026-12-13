@@ -260,7 +260,7 @@ func (s *Service) AddItems(ctx context.Context, taskID int64, itemKeys []string)
 	}
 	if _, err := tx.ExecContext(ctx,
 		"UPDATE async_tasks SET total = (SELECT COUNT(*) FROM async_task_items WHERE task_id = ?), updated_at = ? WHERE id = ?",
-		taskID, now, now); err != nil {
+		taskID, now, taskID); err != nil {
 		return err
 	}
 	return tx.Commit()

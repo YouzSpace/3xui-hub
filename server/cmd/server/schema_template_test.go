@@ -57,13 +57,13 @@ func TestEnsureSchemaXrayTemplatesIdempotent(t *testing.T) {
 		Scan(&columnType, &nullable, &columnDefault); err != nil {
 		t.Fatalf("ensureSchema 没给 nodes 加 is_custom_config 列: %v", err)
 	}
-	if columnType != "tinyint" {
+	if !colTypeEq(columnType, "tinyint") {
 		t.Fatalf("nodes.is_custom_config 类型 = %s，期望 tinyint", columnType)
 	}
 	if nullable != "NO" {
 		t.Fatalf("nodes.is_custom_config 必须 NOT NULL，实际 IS_NULLABLE=%s", nullable)
 	}
-	if columnDefault != "0" {
+	if !colDefaultEq(columnDefault, "0") {
 		t.Fatalf("nodes.is_custom_config 默认值 = %q，期望 0（升级后老节点跟随模板）", columnDefault)
 	}
 	// 老数据默认值必须是 0：升级不改已有节点的行为。
@@ -100,11 +100,11 @@ func TestEnsureSchemaDispatchModeColumns(t *testing.T) {
 	}
 
 	mode := read("nodes", "dispatch_mode")
-	if mode.columnType != "varchar(16)" || mode.nullable != "NO" || mode.def != "inherit" {
+	if !colTypeEq(mode.columnType, "varchar(16)") || mode.nullable != "NO" || !colDefaultEq(mode.def, "inherit") {
 		t.Fatalf("nodes.dispatch_mode = %+v，期望 varchar(16) NOT NULL DEFAULT 'inherit'", mode)
 	}
 	strict := read("regions", "strict")
-	if strict.columnType != "tinyint(1)" || strict.nullable != "NO" || strict.def != "0" {
+	if !colTypeEq(strict.columnType, "tinyint(1)") || strict.nullable != "NO" || !colDefaultEq(strict.def, "0") {
 		t.Fatalf("regions.strict = %+v，期望 tinyint(1) NOT NULL DEFAULT 0", strict)
 	}
 
