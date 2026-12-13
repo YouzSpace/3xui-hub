@@ -2072,7 +2072,10 @@ check_agents_after_update() {
     echo -e "${CYAN}检查节点 agent 版本...${NC}"
     local OUT
     # 超时兜底：即使后端自己没守住预算，这一层也不让 update 卡住。
+    # NODE_ASSET_ROOT 必须与 systemd 单元一致（shared/assets）：子进程不继承 systemd 环境，
+    # 漏传时后端按相对路径找 manifest 落空，误报「manifest 里没有 agent 版本号」。
     OUT=$(cd "$(dirname "$BIN")" && CONFIG_ENV="${ENV_FILE}" \
+        NODE_ASSET_ROOT="${ASSET_DIR:-${SHARED_DIR:-$(dirname "$ENV_FILE")}/assets}" \
         timeout "${AGENT_CHECK_TIMEOUT:-1200}" "$BIN" --upgrade-agents 2>&1)
     local RC=$?
 
