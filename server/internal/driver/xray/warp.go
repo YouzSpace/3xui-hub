@@ -250,26 +250,6 @@ func (s *WarpService) Apply(account *WarpAccount) (Outbound, error) {
 	}, nil
 }
 
-// WarpSettings 是 Apply 的 settings 片段（业务层落库时需要的形态）。
-//
-// 与 PHP 的差异：PHP 把 secretKey 也塞进 settings、落库时再抽出来加密；
-// Go 侧把「settings（可公开） + secretKey（需加密）」分开返回，避免误把明文入库。
-func WarpSettings(account *WarpAccount) (phpjson.Object, string, error) {
-	out, err := NewWarpService().Apply(account)
-	if err != nil {
-		return nil, "", err
-	}
-	parsed, err := phpjson.ParseOrdered(out.Settings)
-	if err != nil {
-		return nil, "", err
-	}
-	obj, ok := parsed.(phpjson.Object)
-	if !ok {
-		return nil, "", errors.New("WARP settings 组装异常")
-	}
-	return obj, account.PrivateKey, nil
-}
-
 // SetLicense 复刻 setLicense()：PUT /reg/{device}/account（WARP+）。
 func (s *WarpService) SetLicense(ctx context.Context, account *WarpAccount, license string) error {
 	if account == nil {

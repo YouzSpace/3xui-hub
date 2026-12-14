@@ -22,12 +22,6 @@ type Environment struct {
 	CertDir string // 证书根目录（不以 / 结尾）
 }
 
-// Detect 按标记目录判断宝塔 / 标准环境，与旧助手 detect_env 一致：
-// 存在 /www/server/panel 或 /www/server/nginx 即视为宝塔。
-func Detect() Environment {
-	return detect(defaultBTPanelMarker, defaultBTNginxMarker)
-}
-
 // DetectFromEnv 与 Detect 相同，但允许用 BT_PANEL_MARKER / BT_NGINX_MARKER /
 // CONF_DIR / CERT_DIR 覆盖，便于本地单测与非常规部署。
 func DetectFromEnv() Environment {

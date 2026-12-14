@@ -46,18 +46,6 @@ type probeResult struct {
 // healthProbe 是「探测一个节点」的抽象（测试可注入假探测）。
 type healthProbe func(ctx context.Context) probeResult
 
-// CheckNode 复刻 HealthCheckService::check()：探测单节点并落库。
-func (c *Collector) CheckNode(ctx context.Context, nodeID int64) (HealthResult, error) {
-	node, err := c.loadNode(ctx, nodeID)
-	if err != nil {
-		return HealthResult{}, err
-	}
-	if node == nil {
-		return HealthResult{}, fmt.Errorf("节点 #%d 不存在", nodeID)
-	}
-	return c.checkNode(ctx, *node)
-}
-
 // checkNode 是 check() 的实现：探测 → 写 status/latency → 采样。
 func (c *Collector) checkNode(ctx context.Context, node nodeRow) (HealthResult, error) {
 	if node.Status == "maintenance" {

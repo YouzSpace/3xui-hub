@@ -457,40 +457,6 @@ func ClientForFormat(format Format) clientmatrix.Client {
 	}
 }
 
-// effectiveRegion 是入站的有效地区：入站自己的归属优先，否则跟随节点。
-// 返回 nil 表示「不属于任何地区」—— 这种入站永远不受套餐地区限制（老数据行为）。
-func effectiveRegion(inbound XrayInbound, node Node) *int64 {
-	if inbound.RegionID != nil {
-		return inbound.RegionID
-	}
-	return node.RegionID
-}
-
-// inboundRegionAllowed 判断该入站是否允许出现在订阅里（#入站级分组）。
-//
-//   - 套餐不限地区 / 用户没套餐（plan 为 nil 或 RegionRestricted=false）→ 全部允许；
-//   - 限了地区 → 有效地区为 NULL（未归属）或命中套餐地区才允许。
-//
-// 与 planregion.InboundNodeFilter 的 SQL 分支一一对应：SQL 负责把「一个命中入站都没有」
-// 的节点整台筛掉，这里负责把同节点上「没命中的入站」逐条筛掉。
-func inboundRegionAllowed(inbound XrayInbound, node Node, plan *Plan) bool {
-	if plan == nil || !plan.RegionRestricted {
-		return true
-	}
-	region := effectiveRegion(inbound, node)
-	if region == nil {
-		// 严格模式：未归组的入站同样不发 —— 与 planregion.InboundNodeFilter 的 SQL
-		// 分支同口径。缺了这行就会出现「节点被 SQL 筛掉、同机未归组入站照样输出」。
-		return !plan.RegionStrict
-	}
-	for _, id := range plan.RegionIDs {
-		if id == *region {
-			return true
-		}
-	}
-	return false
-}
-
 // clientEmail 对应 User::clientEmail()。
 func clientEmail(userID int64) string { return "ch_user_" + itoa(userID) }
 

@@ -8,7 +8,6 @@ package httpx
 
 import (
 	"net/http"
-	"strconv"
 
 	"github.com/gin-gonic/gin"
 )
@@ -43,32 +42,6 @@ type Pagination struct {
 	PerPage     int   `json:"per_page"`
 }
 
-// NewPagination 由请求页码与总数计算分页元信息，并把越界页码夹回最后一页。
-//
-// 对齐 Laravel successPage()：?page=999 时返回最后一页的数据而不是空页，
-// 因此 handler 必须用返回值的 Offset()/Limit() 取值，而不是直接用请求里的 page。
-func NewPagination(page int, total int64) Pagination {
-	lastPage := int((total + PerPage - 1) / PerPage)
-	if lastPage < 1 {
-		lastPage = 1
-	}
-	if page < 1 {
-		page = 1
-	}
-	if page > lastPage {
-		page = lastPage
-	}
-	return Pagination{
-		CurrentPage: page,
-		LastPage:    lastPage,
-		Total:       total,
-		PerPage:     PerPage,
-	}
-}
-
-// Offset 是 LIMIT 子句的偏移量（已按夹取后的页码计算）。
-func (p Pagination) Offset() int { return (p.CurrentPage - 1) * p.PerPage }
-
 // Limit 是 LIMIT 子句的条数。
 func (p Pagination) Limit() int { return p.PerPage }
 
@@ -81,15 +54,4 @@ func Page(c *gin.Context, data any, p Pagination) {
 		"data":       data,
 		"pagination": p,
 	})
-}
-
-// QueryPage 读取 ?page= 参数，缺省/非法值回落到第 1 页（Laravel paginate 的行为）。
-func QueryPage(c *gin.Context) int {
-	page := 1
-	if raw := c.Query("page"); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			page = n
-		}
-	}
-	return page
 }

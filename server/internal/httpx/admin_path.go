@@ -97,10 +97,6 @@ func AdminAPIPrefix() string { return "/" + GetAdminPath() + "-api" }
 // legacyAdminAPIPrefix 是路由表实际注册的前缀，也是重写目标。
 const legacyAdminAPIPrefix = "/admin-api"
 
-// LegacyAdminAPIPrefix 导出注册前缀，供路由组装方（cmd/server）判断 NoRoute 时的
-// 「重写后的管理端路径」。路由表永远按它注册，不随配置变化。
-const LegacyAdminAPIPrefix = legacyAdminAPIPrefix
-
 // AdminAPIPathMatch 判断 p 是否落在当前管理端 API 前缀下（p 与 /x-api 或 /x-api/... 匹配）。
 //
 // 边界按「前缀 + 结尾」或「前缀 + /」判，而不是裸 HasPrefix：

@@ -68,9 +68,6 @@ type Plan struct {
 // IsPeriod 对应 Plan::isPeriod()。
 func (p *Plan) IsPeriod() bool { return p != nil && p.Type == "period" }
 
-// IncludesLocal 对应 Plan::includesLocal()：老套餐默认 true。
-func (p *Plan) IncludesLocal() bool { return p == nil || p.IncludeLocal }
-
 // Node 是 nodes 表的一行（3x-ui 兼容层移除后只剩裸内核字段）。
 type Node struct {
 	ID                int64

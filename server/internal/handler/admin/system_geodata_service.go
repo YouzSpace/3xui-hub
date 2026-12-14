@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -63,20 +62,6 @@ type FileGeodataService struct {
 	client GeodataHTTPDoer
 	now    func() time.Time
 	logger loggerLike
-}
-
-// NewFileGeodataService 构造 geo 数据服务。
-func NewFileGeodataService(dir string, files BackupFileStore, cmds GeodataCommandStore, client GeodataHTTPDoer, now func() time.Time, logger loggerLike) *FileGeodataService {
-	if now == nil {
-		now = time.Now
-	}
-	if logger == nil {
-		logger = log.Default()
-	}
-	if client == nil {
-		client = http.DefaultClient
-	}
-	return &FileGeodataService{dir: dir, files: files, cmds: cmds, client: client, now: now, logger: logger}
 }
 
 func (s *FileGeodataService) filePath(name string) string { return filepath.Join(s.dir, name) }

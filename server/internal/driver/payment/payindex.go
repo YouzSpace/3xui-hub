@@ -92,14 +92,6 @@ const (
 	SignEncodeURLEncode SignEncode = "urlencode"
 )
 
-// SignParams 计算 payindex 签名：过滤空值 + ASCII 升序 + `k=v&k=v` + `&key=` + MD5 大写。
-// 默认按新规则（原始值）拼接；需要老规则（URL 编码）走 signParamsEncoded。
-//
-// 导出是为了让上层（订单对账、离线补单）与测试都能用同一份实现。
-func SignParams(params map[string]string, apiKey string) string {
-	return signParamsEncoded(params, apiKey, SignEncodeRaw)
-}
-
 // signParamsEncoded 按 encode 指定的编码方式算签名（raw / urlencode）。
 func signParamsEncoded(params map[string]string, apiKey string, encode SignEncode) string {
 	if encode == SignEncodeURLEncode {

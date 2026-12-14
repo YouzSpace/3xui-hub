@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"controlhub-server/internal/driver/payment"
 
 	"github.com/gin-gonic/gin"
 )
@@ -635,16 +634,6 @@ func (h *PaymentHandlers) handlePaymentMethods(c *gin.Context) {
 	}
 	success(c, items)
 }
-
-// ---------------------------------------------------------------------------
-// 供其他 handler 复用的接缝（P8/代理商城会用到）
-// ---------------------------------------------------------------------------
-
-// PaymentServiceFrom 返回当前 handler 绑定的支付服务（nil 表示未接支付）。
-func (h *PaymentHandlers) PaymentServiceFrom() *PaymentService { return h.svc }
-
-// Drivers 返回驱动注册中心的协议清单（后台 payments 页面用；P8c 会消费）。
-func Drivers() []payment.Definition { return payment.NewRegistry().Definitions() }
 
 // ---- 小工具 ----
 

@@ -150,17 +150,6 @@ func InboundNodeFilter(ids []int64, strict bool) (string, []any) {
 		" OR COALESCE(xi.region_id, n.region_id) IN " + list + "))", args
 }
 
-// RegionFilter 给「地区查询」追加过滤（regions 的表别名必须叫 r）：
-//
-//	AND r.id IN (?, ...)
-func RegionFilter(ids []int64) (string, []any) {
-	if len(ids) == 0 {
-		return "", nil
-	}
-	list, args := In(ids)
-	return " AND r.id IN " + list, args
-}
-
 // In 生成 SQL 的 IN 列表 "(?,?,...)" 与对应参数，供不走 NodeFilter/RegionFilter
 // 的位置（例如按地区删绑定的 DELETE）复用同一套占位符写法。
 func In(ids []int64) (string, []any) {

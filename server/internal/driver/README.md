@@ -52,9 +52,6 @@ cd server && go test ./internal/driver/... -v
    （转义口径由 `phpjson` 单测锁死，golden 对拍见上表）。
 2. **xray 驱动不持有数据库连接**：所有输入通过 `Source` 接口传入，便于单测；
    落库/行锁/`bumpXrayConfigVersion` 留在业务层（P6/P8b）。
-3. **WARP 的 secretKey**：PHP 把它塞进 outbound settings 再在落库时抽出来加密；
-   Go 的 `WarpSettings()` 把「可公开 settings」与「需加密私钥」分开返回，
-   避免误把明文写进 `secret_key` 列。
 
 ## 已知风险（需要业务层/后续阶段处理）
 

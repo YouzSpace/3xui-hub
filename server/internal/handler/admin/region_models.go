@@ -95,25 +95,6 @@ type RegionPort struct {
 	Enabled  bool
 }
 
-// RegionOverview 是调度看板首屏数据。
-//
-// 口径（与卡片一一对应，不能再混用绑定行数）：
-//   - NodeTotal     节点总数；
-//   - CapacityTotal 有上限节点的容量合计（capacity 为 NULL 的不计）；
-//   - CapacityUsed  这些有上限节点上的绑定席位（不含不限容量节点），与 CapacityTotal 同范围；
-//   - BoundUsers    去重绑定用户数（一人绑多地区只算 1）；
-//   - UnlimitedNodes 无上限（不限容量）的节点数，前端据此说明「N 台未计入使用率」。
-type RegionOverview struct {
-	NodeTotal      int64
-	CapacityTotal  int64
-	CapacityUsed   int64
-	BoundUsers     int64
-	UnlimitedNodes int64
-	Regions        []RegionSummary
-	// UnassignedNodes 是 region_id IS NULL 的节点（不参与地区过滤、全量下发的老节点）。
-	UnassignedNodes []RegionNode
-}
-
 // RegionStore 是地区域对数据库的全部依赖（SQL 见 region_sqlstore.go）。
 //
 // 独立成接口：路由层测试可用内存实现，SQL 语义另有真库用例钉住。

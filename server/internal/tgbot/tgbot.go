@@ -34,27 +34,6 @@ func NewClient(token string, httpc *http.Client) *Client {
 	return &Client{token: token, httpc: httpc}
 }
 
-// BotInfo 是 getMe 的返回。
-type BotInfo struct {
-	Username string `json:"username"`
-	FirstName string `json:"first_name"`
-}
-
-// GetMe 验证 token 并返回 bot 用户名（token 无效时返回错误）。
-func (c *Client) GetMe(ctx context.Context) (*BotInfo, error) {
-	var out struct {
-		OK     bool    `json:"ok"`
-		Result BotInfo `json:"result"`
-	}
-	if err := c.do(ctx, "getMe", nil, "", &out); err != nil {
-		return nil, err
-	}
-	if !out.OK {
-		return nil, fmt.Errorf("getMe 失败")
-	}
-	return &out.Result, nil
-}
-
 // SendMessage 发纯文本消息（chatID 为接收方，个人/群/频道均可）。
 func (c *Client) SendMessage(ctx context.Context, chatID int64, text string) error {
 	payload, err := json.Marshal(map[string]any{
