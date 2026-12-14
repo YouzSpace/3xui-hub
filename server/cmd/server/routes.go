@@ -187,10 +187,9 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 		}
 	}
 
-	// 用户端补充端点（sync-traffic / invite / discount）
-	// sync-traffic 同样接 asyncSvc：用户端也会建 traffic_sync 任务，手搓 INSERT 一样永远 pending。
+	// 用户端补充端点（invite / discount / 余额 / 重置订阅）
 	userExtras := api.NewUserExtras(apiHandler, db, asyncSvc, payStore, paySvc).
-		// 重置订阅后重建节点 client（3x-ui + 裸内核都覆盖）：复用管理员端同一套下发实现。
+		// 重置订阅后重建节点 client（xray 裸内核）：复用管理员端同一套下发实现。
 		WithNodeRebuild(NewUserPanelOps(col, logger), admin.NewAdminUserSQLStore(db))
 	extrasAuth := r.Group("", apiHandler.AuthMiddleware())
 	userExtras.Register(extrasAuth)
@@ -437,9 +436,7 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	systemDomain.Register(adminGroup)
 	systemDomain.RegisterGeodata(adminGroup)
 
-	// 管理端补充端点（monitor / sync-traffic / async-tasks）
-	// sync-traffic 必须接 asyncSvc（已挂 queue）：只有 FindOrCreateTrafficSync 会拆 items
-	// 并派发 SyncNodeTrafficJob，手搓 INSERT 的任务永远 pending。
+	// 管理端补充端点（monitor / async-tasks / app-versions）
 	adminExtras := admin.NewAdminExtras(db, asyncSvc)
 	adminExtras.Register(adminGroup)
 
