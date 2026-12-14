@@ -30,7 +30,7 @@ jobs:
       contents: write # GoReleaser 创建 Release 并上传产物
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || github.ref }}
           fetch-depth: 0 # GoReleaser 要完整历史与 tag 来算版本号
@@ -46,7 +46,7 @@ jobs:
           esac
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: '1.26.11'
           cache-dependency-path: |
@@ -56,7 +56,7 @@ jobs:
       # 前端由 .goreleaser.yaml 的 before.hooks 编译（npm ci && npm run build），
       # 这里只装 Node 并启用 npm 依赖缓存
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: npm
@@ -71,7 +71,7 @@ jobs:
           echo "AGENT_VERSION=$AGENT_VER" >> "$GITHUB_ENV"
 
       - name: GoReleaser
-        uses: goreleaser/goreleaser-action@v6
+        uses: goreleaser/goreleaser-action@v7
         with:
           distribution: goreleaser
           version: '~> v2'
@@ -88,7 +88,7 @@ jobs:
     steps:
       # tag 是游离头，回写必须 checkout 分支（沿用旧流程：写 main）
       - name: Checkout main
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: main
 
