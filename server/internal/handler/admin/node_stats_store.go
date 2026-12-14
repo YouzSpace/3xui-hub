@@ -24,11 +24,11 @@ import (
 // （present 里的 client_count：有套餐 + 启用 + 未被关闭流量）。
 //
 // nodeID > 0 时按节点统计，判据与 nodeapi.eligibleUsers / subscription / api / 对账完全一致
-// （组级下发模型，见 internal/groupdispatch）：
+// （组级下发模型，见 internal/groupdispatch；2026-12-14 起为附加语义）：
 //   - 裸机 / 显式 full → 全量；
 //   - 默认组 → 只算 user_nodes 绑到本节点的用户 + 存量名单里的老用户；
 //   - 严格组 → 只算套餐 plan_grants 勾了整组/整台/该入站的用户。
-//   - 套餐有任意严格勾选 → 只算勾选内容（裸机/默认组不算）。
+//   - 公共线路只由 include_local 决定：勾了严格组的套餐照常算进裸机/默认组（合并口径）。
 //
 // nodeID <= 0 → 不过滤（全局面板口径）。
 func (s *nodeSQLStore) EligibleProtocolCounts(ctx context.Context, nodeID int64) (map[string]int64, error) {
@@ -103,7 +103,7 @@ func (s *nodeSQLStore) countEligibleByNode(ctx context.Context, nodeID int64, wh
 		}
 	}
 
-	query := "SELECT u.id, u.protocol, COALESCE(p.plan_grants, '') FROM users u LEFT JOIN plans p ON p.id = u.plan_id WHERE " + where
+	query := "SELECT u.id, u.protocol, COALESCE(p.plan_grants, ''), COALESCE(p.include_local, 1) FROM users u LEFT JOIN plans p ON p.id = u.plan_id WHERE " + where
 	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
@@ -113,14 +113,17 @@ func (s *nodeSQLStore) countEligibleByNode(ctx context.Context, nodeID int64, wh
 	out := map[string]int64{}
 	for rows.Next() {
 		var (
-			uid    int64
-			proto  sql.NullString
-			grants sql.NullString
+			uid          int64
+			proto        sql.NullString
+			grants       sql.NullString
+			includeLocal sql.NullBool
 		)
-		if err := rows.Scan(&uid, &proto, &grants); err != nil {
+		if err := rows.Scan(&uid, &proto, &grants, &includeLocal); err != nil {
 			return nil, err
 		}
 		scope, _ := groupdispatch.ParseGrants(grants.String)
+		// include_local 只管公共线路（2026-12-14 附加语义），与下发 / 对账同源读出。
+		scope.IncludePublic = includeLocal.Valid && includeLocal.Bool
 		bt, bi := false, false
 		if useBindings {
 			bt, bi = boundToNode[uid], legacyToNode[uid]

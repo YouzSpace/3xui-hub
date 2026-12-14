@@ -356,3 +356,103 @@ func plan15RawRegionIDsEqual(t *testing.T, raw sql.NullString, want ...int64) bo
 	}
 	return true
 }
+
+// ─────────── plan_grants（组级勾选）的保存口径 ───────────
+//
+// 2026-12-14 线上踩坑：前端「都不勾」按约定传 plan_grants:null（清空语义），
+// 后端曾把 null 当「没传」→ 勾选永远取消不掉（西瓜套餐勾了家宽后无法取消，实测）。
+// 三条口径，缺一不可：
+//  1. 显式传 null = 清空（落库 NULL）；
+//  2. 不带字段 = 保持原值（改价格不动勾选）；
+//  3. 传对象 = 落库；空对象归一成 NULL。
+func TestPlanGrantsUpdateSemantics(t *testing.T) {
+	db := newPlanRegion15DB(t, "grants")
+	if _, err := db.Exec("INSERT INTO regions (id, name, sort, strict) VALUES (7, '严格组7', 7, 1)"); err != nil {
+		t.Fatalf("建严格组失败: %v", err)
+	}
+	engine := newPlanRegion15Router(t, db)
+
+	// 建套餐：勾整组 7。
+	create := plan15Call(t, engine, http.MethodPost, "/admin-api/plans",
+		`{"name":"勾选套餐","type":"total","total_traffic":1024,"price":"5.00","plan_grants":{"regions":[7],"nodes":[],"inbounds":[]}}`)
+	if create.Code != 0 {
+		t.Fatalf("建套餐失败: code=%d msg=%s", create.Code, create.Msg)
+	}
+	var created struct {
+		ID uint64 `json:"id"`
+	}
+	if err := json.Unmarshal(create.Data, &created); err != nil {
+		t.Fatalf("解析新建套餐失败: %v（raw=%s）", err, create.Data)
+	}
+	if raw := plan15RawPlanGrants(t, db, created.ID); !plan15RawGrantsRegionsEqual(t, raw, 7) {
+		t.Fatalf("库里 plan_grants = %q（valid=%v），期望 regions:[7]", raw.String, raw.Valid)
+	}
+
+	// ① 显式 null = 清空（前端「都不勾」的约定）。
+	upd := plan15Call(t, engine, http.MethodPut, fmt.Sprintf("/admin-api/plans/%d", created.ID),
+		`{"name":"勾选套餐","type":"total","total_traffic":1024,"price":"6.00","plan_grants":null}`)
+	if upd.Code != 0 {
+		t.Fatalf("PUT plan_grants:null 失败: code=%d msg=%s", upd.Code, upd.Msg)
+	}
+	if raw := plan15RawPlanGrants(t, db, created.ID); raw.Valid {
+		t.Fatalf("PUT plan_grants:null 后库里应为 NULL，实际 %q", raw.String)
+	}
+
+	// ② 不带字段 = 保持原值：先勾回，再只改价格。
+	redo := plan15Call(t, engine, http.MethodPut, fmt.Sprintf("/admin-api/plans/%d", created.ID),
+		`{"name":"勾选套餐","type":"total","total_traffic":1024,"price":"7.00","plan_grants":{"regions":[7],"nodes":[],"inbounds":[]}}`)
+	if redo.Code != 0 {
+		t.Fatalf("重新勾选失败: code=%d msg=%s", redo.Code, redo.Msg)
+	}
+	noField := plan15Call(t, engine, http.MethodPut, fmt.Sprintf("/admin-api/plans/%d", created.ID),
+		`{"name":"勾选套餐","type":"total","total_traffic":1024,"price":"8.00"}`)
+	if noField.Code != 0 {
+		t.Fatalf("PUT 不带 plan_grants 失败: code=%d msg=%s", noField.Code, noField.Msg)
+	}
+	if raw := plan15RawPlanGrants(t, db, created.ID); !plan15RawGrantsRegionsEqual(t, raw, 7) {
+		t.Fatalf("不带字段时 plan_grants 应保持原值 regions:[7]，实际 %q（valid=%v）", raw.String, raw.Valid)
+	}
+
+	// ③ 空对象 = 清空（归一成 NULL）。
+	empty := plan15Call(t, engine, http.MethodPut, fmt.Sprintf("/admin-api/plans/%d", created.ID),
+		`{"name":"勾选套餐","type":"total","total_traffic":1024,"price":"9.00","plan_grants":{}}`)
+	if empty.Code != 0 {
+		t.Fatalf("PUT plan_grants:{} 失败: code=%d msg=%s", empty.Code, empty.Msg)
+	}
+	if raw := plan15RawPlanGrants(t, db, created.ID); raw.Valid {
+		t.Fatalf("PUT plan_grants:{} 后库里应为 NULL，实际 %q", raw.String)
+	}
+}
+
+// plan15RawPlanGrants 直接读库里的原始值（NULL → Valid=false）。
+func plan15RawPlanGrants(t *testing.T, db *sql.DB, planID uint64) sql.NullString {
+	t.Helper()
+	var raw sql.NullString
+	if err := db.QueryRow("SELECT plan_grants FROM plans WHERE id = ?", planID).Scan(&raw); err != nil {
+		t.Fatalf("读取 plans.plan_grants 失败: %v", err)
+	}
+	return raw
+}
+
+// plan15RawGrantsRegionsEqual 解析库里的 plan_grants（JSON 对象）并比较 regions 是否恰好等于 want。
+func plan15RawGrantsRegionsEqual(t *testing.T, raw sql.NullString, want ...int64) bool {
+	t.Helper()
+	if !raw.Valid {
+		return false
+	}
+	var g struct {
+		Regions []int64 `json:"regions"`
+	}
+	if err := json.Unmarshal([]byte(raw.String), &g); err != nil {
+		return false
+	}
+	if len(g.Regions) != len(want) {
+		return false
+	}
+	for i := range want {
+		if g.Regions[i] != want[i] {
+			return false
+		}
+	}
+	return true
+}

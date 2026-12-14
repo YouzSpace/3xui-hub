@@ -281,7 +281,7 @@ func (c *Collector) boundUserSet(ctx context.Context, where string, args ...any)
 // 同一套判定（NodeVisible），不再在 SQL 里另写一份口径。
 func (c *Collector) reconcileUsers(ctx context.Context, nodeID int64) ([]reconcileUser, error) {
 	query := "SELECT u.id, u.uuid, u.protocol, u.enabled, u.traffic_disabled_at, u.expired_at, u.traffic_limit, " +
-		"u.traffic_used, u.monthly_traffic_used, u.monthly_traffic_limit, u.plan_id, p.type, u.email, COALESCE(p.plan_grants, '') " +
+		"u.traffic_used, u.monthly_traffic_used, u.monthly_traffic_limit, u.plan_id, p.type, u.email, COALESCE(p.plan_grants, ''), COALESCE(p.include_local, 1) " +
 		"FROM users u LEFT JOIN plans p ON p.id = u.plan_id "
 
 	var (
@@ -341,24 +341,27 @@ func (c *Collector) reconcileUsers(ctx context.Context, nodeID int64) ([]reconci
 	var out []reconcileUser
 	for rows.Next() {
 		var (
-			u        reconcileUser
-			enabled  int64
-			flagAt   sql.NullTime
-			expired  sql.NullTime
-			planID   sql.NullInt64
-			planType sql.NullString
-			email    sql.NullString
-			used     int64
-			monthly  int64
-			monthLim int64
-			grantRaw sql.NullString
+			u            reconcileUser
+			enabled      int64
+			flagAt       sql.NullTime
+			expired      sql.NullTime
+			planID       sql.NullInt64
+			planType     sql.NullString
+			email        sql.NullString
+			used         int64
+			monthly      int64
+			monthLim     int64
+			grantRaw     sql.NullString
+			includeLocal sql.NullBool
 		)
 		if err := rows.Scan(&u.ID, &u.UUID, &u.Protocol, &enabled, &flagAt, &expired, &u.Limit,
-			&used, &monthly, &monthLim, &planID, &planType, &email, &grantRaw); err != nil {
+			&used, &monthly, &monthLim, &planID, &planType, &email, &grantRaw, &includeLocal); err != nil {
 			return nil, fmt.Errorf("读取对账用户失败: %w", err)
 		}
+		// include_local 只管公共线路（2026-12-14 附加语义），必须与 LoadScope 同源读出。
 		if nodeID > 0 {
 			scope, _ := groupdispatch.ParseGrants(grantRaw.String)
+			scope.IncludePublic = includeLocal.Valid && includeLocal.Bool
 			bt, bi := false, false
 			if useBindings {
 				bt, bi = boundToNode[u.ID], legacyToNode[u.ID]

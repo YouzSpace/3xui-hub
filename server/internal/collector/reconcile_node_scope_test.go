@@ -35,6 +35,7 @@ CREATE TABLE plans (
   type varchar(16) NOT NULL DEFAULT '',
   plan_grants json DEFAULT NULL,
   region_ids json DEFAULT NULL,
+  include_local tinyint(1) NOT NULL DEFAULT 1,
   PRIMARY KEY (id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

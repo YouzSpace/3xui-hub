@@ -106,8 +106,9 @@ func (s *Scheduler) boundNodeInRegion(ctx context.Context, userID uint64, region
 // PrunePlanRegions 清理该用户「新套餐用不上」的节点绑定，返回删除行数（设计说明 §3.5 #15）。
 //
 // 换套餐用：
-//   - **隔离套餐**（plan_grants 有任何勾选）→ 删掉全部绑定：它不发默认组，绑定只会白占容量；
-//   - **普通套餐** → 一条都不删：默认组仍靠绑定做「每人 1 台」，删了会把人从原有机器上踢掉。
+//   - **纯严格套餐**（有勾选且不含本地节点）→ 删掉全部绑定：它不发公共线路，绑定只会白占容量；
+//   - **合并套餐**（有勾选 + 含本地节点）与**普通套餐** → 一条都不删：默认组仍靠绑定做
+//     「每人 1 台」，删了会把人从原有机器上踢掉。
 //
 // 只删绑定、不改用户其它状态；之后调 Assign 就会把「一条绑定都没有的默认组」补齐。
 func (s *Scheduler) PrunePlanRegions(ctx context.Context, userID uint64) (int64, error) {
@@ -115,12 +116,13 @@ func (s *Scheduler) PrunePlanRegions(ctx context.Context, userID uint64) (int64,
 	if err != nil {
 		return 0, err
 	}
-	if !scope.AnyGrants {
+	// 纯严格套餐（勾选 + 不含本地）才清绑定；合并套餐的默认组口径与普通套餐一致。
+	if !scope.AnyGrants || scope.IncludePublic {
 		return 0, nil
 	}
 	res, err := s.db.ExecContext(ctx, `DELETE FROM user_nodes WHERE user_id = ?`, userID)
 	if err != nil {
-		return 0, fmt.Errorf("解除隔离套餐的旧绑定失败: %w", err)
+		return 0, fmt.Errorf("解除纯严格套餐的旧绑定失败: %w", err)
 	}
 	return res.RowsAffected()
 }
@@ -130,7 +132,8 @@ func (s *Scheduler) PrunePlanRegions(ctx context.Context, userID uint64) (int64,
 // 组级下发模型（设计说明 §5）：
 //   - 只对**默认组**（regions.strict = 0）做「每人 1 台」的分配与均衡；
 //   - **严格组不参与均衡**：套餐勾了就整组下发，不需要按人头绑定；
-//   - **隔离套餐（plan_grants 有任何勾选）完全不分配**：它不占容量、不写 user_nodes。
+//   - **纯严格套餐（有勾选且不含本地节点）完全不分配**：它不发公共线路、不占容量、不写
+//     user_nodes；合并套餐（有勾选 + 含本地节点）的默认组口径与普通套餐一致，照常分配。
 //
 // 口径必须与可见性一致：能被分配到 → 一定看得到；看得到默认组 → 一定在某个默认组分配过。
 func (s *Scheduler) unboundRegions(ctx context.Context, userID uint64) ([]int64, error) {
@@ -138,8 +141,8 @@ func (s *Scheduler) unboundRegions(ctx context.Context, userID uint64) ([]int64,
 	if err != nil {
 		return nil, err
 	}
-	// 隔离套餐：不分配（严格组全给，勾选本身就是通行证）。
-	if scope.AnyGrants {
+	// 纯严格套餐：不分配（勾选内容全给，勾选本身就是通行证，不占默认组容量）。
+	if scope.AnyGrants && !scope.IncludePublic {
 		return nil, nil
 	}
 	// 全节点下发调试开关：不分配（该用户所有节点都可见，绑定没有意义）。

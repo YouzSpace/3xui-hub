@@ -371,7 +371,7 @@ func TestBackfillFillsEveryDefaultGroupForPlainPlan(t *testing.T) {
 	}
 }
 
-// 隔离套餐不参与回填：勾了严格组就全给，不占容量、不写绑定。
+// 纯严格套餐（勾严格组 + 不含本地）不参与回填：勾选内容全给，不占容量、不写绑定。
 func TestBackfillSkipsIsolatedPlan(t *testing.T) {
 	s, db := newBackfillScheduler(t, "isolatedbackfill")
 
@@ -379,7 +379,7 @@ func TestBackfillSkipsIsolatedPlan(t *testing.T) {
 	addRegion(t, db, 9, "美国静态", 9)
 	mustExec(t, db, "UPDATE regions SET strict = 1 WHERE id = 9")
 	addNode(t, db, 101, 1, 100, true, "online")
-	mustExec(t, db, `INSERT INTO plans (id, name, plan_grants) VALUES (9, 'plan-9', '{"regions":[9]}')`)
+	mustExec(t, db, `INSERT INTO plans (id, name, plan_grants, include_local) VALUES (9, 'plan-9', '{"regions":[9]}', 0)`)
 	addBackfillUser(t, db, 2, backfillUserOpts{planID: 9})
 
 	res, err := s.Backfill(context.Background(), BackfillOptions{Dry: false})
@@ -387,10 +387,33 @@ func TestBackfillSkipsIsolatedPlan(t *testing.T) {
 		t.Fatalf("批量入组失败: %v", err)
 	}
 	if res.Assigned != 0 {
-		t.Fatalf("隔离套餐不该被回填，实际 %+v", res)
+		t.Fatalf("纯严格套餐不该被回填，实际 %+v", res)
 	}
 	if got := backfillBindings(t, db); len(got) != 0 {
-		t.Fatalf("隔离套餐不该写绑定，实际 %v", got)
+		t.Fatalf("纯严格套餐不该写绑定，实际 %v", got)
+	}
+}
+
+// 合并套餐（勾严格组 + 含本地节点）照常回填默认组：2026-12-14 附加语义。
+func TestBackfillIncludesMergedPlan(t *testing.T) {
+	s, db := newBackfillScheduler(t, "mergedbackfill")
+
+	addRegion(t, db, 1, "香港", 1)
+	addRegion(t, db, 9, "美国静态", 9)
+	mustExec(t, db, "UPDATE regions SET strict = 1 WHERE id = 9")
+	addNode(t, db, 101, 1, 100, true, "online")
+	mustExec(t, db, `INSERT INTO plans (id, name, plan_grants, include_local) VALUES (9, 'plan-9', '{"regions":[9]}', 1)`)
+	addBackfillUser(t, db, 2, backfillUserOpts{planID: 9})
+
+	res, err := s.Backfill(context.Background(), BackfillOptions{Dry: false})
+	if err != nil {
+		t.Fatalf("批量入组失败: %v", err)
+	}
+	if res.Assigned != 1 {
+		t.Fatalf("合并套餐应照常回填默认组，实际 %+v", res)
+	}
+	if got := backfillBindings(t, db); len(got) != 1 {
+		t.Fatalf("合并套餐应写 1 条绑定，实际 %v", got)
 	}
 }
 

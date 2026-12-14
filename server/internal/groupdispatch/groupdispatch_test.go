@@ -21,26 +21,51 @@ func scopeWith(regionIDs, nodeIDs, inboundIDs []int64) *Scope {
 	return s
 }
 
-// ───────────────────── 2.1 隔离只发隔离 ─────────────────────
+// ───────────────────── 2.1 严格勾选是附加品（2026-12-14）─────────────────────
 //
-// 变异测试靶子：把 NodeVisible 里 `if g.AnyGrants` 那段去掉（退回「叠加」语义），
-// 下面「裸机 / full / 默认组一律不可见」三条会红。
-func TestAnyGrantsIsolatesEverythingElse(t *testing.T) {
-	g := scopeWith([]int64{99}, nil, nil) // 只勾严格组 99
+// 变异测试靶子：把 NodeVisible 里「公共线路只由 IncludePublic 决定」那段去掉
+// （退回旧「隔离只发隔离」语义），下面合并套餐的公共线路三条会红。
+func TestStrictGrantsAreAdditiveWithPublic(t *testing.T) {
+	merged := scopeWith([]int64{99}, nil, nil) // 勾严格组 99 + 含本地节点（默认 true）
+
+	cases := []struct {
+		name   string
+		n      NodeCtx
+		bound  bool
+		legacy bool
+		want   bool
+	}{
+		{"严格组 99 可见", NodeCtx{NodeID: 4, RegionID: int64p(99), RegionStrict: true}, false, false, true},
+		{"严格组 98 不可见", NodeCtx{NodeID: 5, RegionID: int64p(98), RegionStrict: true}, false, false, false},
+		{"合并套餐→裸机可见", NodeCtx{NodeID: 1}, false, false, true},
+		{"合并套餐→显式 full 可见", NodeCtx{NodeID: 2, ExplicitFull: true}, false, false, true},
+		{"合并套餐→默认组无绑定不可见", NodeCtx{NodeID: 3, RegionID: int64p(1)}, false, false, false},
+		{"合并套餐→默认组有绑定可见", NodeCtx{NodeID: 3, RegionID: int64p(1)}, true, false, true},
+	}
+	for _, c := range cases {
+		if got := merged.NodeVisible(c.n, c.bound, c.legacy); got != c.want {
+			t.Fatalf("%s: got %v want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// 纯严格套餐（勾了严格组 + 关掉本地节点）→ 只发勾选内容，公共线路不发。
+func TestPureStrictScopeKeepsPublicOff(t *testing.T) {
+	pure := scopeWith([]int64{99}, nil, nil)
+	pure.IncludePublic = false
 
 	cases := []struct {
 		name string
 		n    NodeCtx
 		want bool
 	}{
+		{"严格组 99 可见", NodeCtx{NodeID: 4, RegionID: int64p(99), RegionStrict: true}, true},
 		{"裸机不可见", NodeCtx{NodeID: 1}, false},
 		{"显式 full 不可见", NodeCtx{NodeID: 2, ExplicitFull: true}, false},
 		{"默认组不可见", NodeCtx{NodeID: 3, RegionID: int64p(1)}, false},
-		{"严格组 99 可见", NodeCtx{NodeID: 4, RegionID: int64p(99), RegionStrict: true}, true},
-		{"严格组 98 不可见", NodeCtx{NodeID: 5, RegionID: int64p(98), RegionStrict: true}, false},
 	}
 	for _, c := range cases {
-		if got := g.NodeVisible(c.n, false, false); got != c.want {
+		if got := pure.NodeVisible(c.n, false, false); got != c.want {
 			t.Fatalf("%s: got %v want %v", c.name, got, c.want)
 		}
 	}
@@ -140,10 +165,13 @@ func TestStrictInboundRescuesNodeFromDefaultGroupBinding(t *testing.T) {
 	if !g.NodeVisible(n, false, true) {
 		t.Fatal("节点上有勾选严格组的入站时应放行（2.2）")
 	}
-	// 对照：入站归的是「没勾的」严格组 98 → 不放行。
+	// 对照：入站归的是「没勾的」严格组 98 → 不放行。用纯严格套餐（不含本地）验证：
+	// 公共线路关闭时，这台默认组节点上没有勾选内容 → 不可见。
+	pure := scopeWith([]int64{99}, nil, nil)
+	pure.IncludePublic = false
 	n.StrictInboundRegions = []int64{98}
-	if g.NodeVisible(n, false, true) {
-		t.Fatal("入站归的是未勾选的严格组，不该放行")
+	if pure.NodeVisible(n, false, true) {
+		t.Fatal("入站归的是未勾选的严格组，纯严格套餐不该放行")
 	}
 }
 
@@ -151,6 +179,8 @@ func TestStrictInboundRescuesNodeFromDefaultGroupBinding(t *testing.T) {
 func TestInboundVisible(t *testing.T) {
 	strict := map[int64]bool{1: false, 99: true, 98: true}
 	g := scopeWith([]int64{99}, nil, []int64{700})
+	pure := scopeWith([]int64{99}, nil, []int64{700})
+	pure.IncludePublic = false
 
 	cases := []struct {
 		name    string
@@ -161,13 +191,18 @@ func TestInboundVisible(t *testing.T) {
 		full    bool
 		want    bool
 	}{
-		// AnyGrants 路径：只放行勾选内容
+		// 合并套餐（勾选 + 含本地）：勾选内容 + 公共线路都放行（2026-12-14 附加语义）
 		{"勾了严格组99→该组入站可见", g, int64p(99), nil, 100, false, true},
 		{"勾了严格组99→别的严格组入站不可见", g, int64p(98), nil, 100, false, false},
-		{"勾了严格组99→裸机入站不可见", g, nil, nil, 100, false, false},
-		{"勾了严格组99→默认组入站不可见", g, int64p(1), nil, 100, false, false},
+		{"合并套餐→裸机入站可见", g, nil, nil, 100, false, true},
+		{"合并套餐→默认组入站可见", g, int64p(1), nil, 100, false, true},
 		{"勾了单入站700→它可见", g, int64p(98), nil, 700, false, true},
 		{"入站归属优先于节点", g, int64p(99), int64p(98), 100, false, false},
+
+		// 纯严格套餐（不含本地）：只放行勾选内容
+		{"纯严格→勾选组入站可见", pure, int64p(99), nil, 100, false, true},
+		{"纯严格→裸机入站不可见", pure, nil, nil, 100, false, false},
+		{"纯严格→默认组入站不可见", pure, int64p(1), nil, 100, false, false},
 
 		// 无勾选路径
 		{"无勾选→裸机入站可见", UnrestrictedScope(), nil, nil, 100, false, true},
@@ -187,21 +222,38 @@ func TestInboundVisible(t *testing.T) {
 func TestNodeVisibilityFilter(t *testing.T) {
 	strict := map[int64]bool{1: false, 99: true}
 
-	// 有严格勾选：谓词里**不能**出现 full / 裸机 / 默认组（2.1 的变异靶子）。
-	g := scopeWith([]int64{99}, nil, nil)
-	clause, args := NodeVisibilityFilter(g, strict, 7)
-	if strings.Contains(clause, "'full'") || strings.Contains(clause, "IS NULL") {
-		t.Fatalf("有严格勾选时不该再有 full/裸机兜底: %s", clause)
-	}
-	if strings.Contains(clause, "user_nodes") {
-		t.Fatalf("有严格勾选时不该再按绑定过滤: %s", clause)
-	}
+	// 合并套餐（勾选 + 含本地）：严格子句 + 公共线路子句都要有（2026-12-14 附加语义）。
+	merged := scopeWith([]int64{99}, nil, nil)
+	clause, args := NodeVisibilityFilter(merged, strict, 7)
 	if !strings.Contains(clause, "n.region_id IN (?)") {
 		t.Fatalf("缺少「勾整组」子句: %s", clause)
 	}
 	// 2.2：还应有「该机器上挂着被勾严格组的入站」子句
 	if !strings.Contains(clause, "xray_inbounds xi") {
 		t.Fatalf("缺少 2.2 的入站子句: %s", clause)
+	}
+	if !strings.Contains(clause, "n.dispatch_mode = 'full'") || !strings.Contains(clause, "n.region_id IS NULL") {
+		t.Fatalf("合并套餐应有 full/裸机兜底: %s", clause)
+	}
+	if !strings.Contains(clause, "user_nodes un WHERE un.user_id = ? AND un.node_id = n.id") {
+		t.Fatalf("合并套餐的默认组应只发已绑定本机的用户: %s", clause)
+	}
+	if len(args) != 5 { // 勾整组两处 IN 各 1 份 + 默认组 id + userID×2
+		t.Fatalf("参数数量应为 5，实际 %v", args)
+	}
+
+	// 纯严格套餐（不含本地）：谓词里**不能**出现 full / 裸机 / 默认组（变异靶子）。
+	pure := scopeWith([]int64{99}, nil, nil)
+	pure.IncludePublic = false
+	clause, args = NodeVisibilityFilter(pure, strict, 7)
+	if strings.Contains(clause, "'full'") || strings.Contains(clause, "IS NULL") {
+		t.Fatalf("纯严格套餐不该再有 full/裸机兜底: %s", clause)
+	}
+	if strings.Contains(clause, "user_nodes") {
+		t.Fatalf("纯严格套餐不该再按绑定过滤: %s", clause)
+	}
+	if !strings.Contains(clause, "n.region_id IN (?)") {
+		t.Fatalf("缺少「勾整组」子句: %s", clause)
 	}
 	if len(args) != 2 { // 两处 IN 各一份参数
 		t.Fatalf("参数数量应为 2，实际 %v", args)

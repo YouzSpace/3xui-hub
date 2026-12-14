@@ -279,15 +279,21 @@ func (d *UserDomain) validatePlan(c *gin.Context) (PlanInput, string, bool) {
 			}
 		}
 	}
-	// 组级严格控制勾选（plan_grants）：未传 → 不动原值；传了对象 → 落库（空对象归一成 NULL）。
-	if raw, ok := v.valueOf("plan_grants"); ok && raw != nil {
-		g, present, verr := planGrantsInput(raw)
-		if verr != "" {
-			return PlanInput{}, verr, false
-		}
-		if present {
-			in.PlanGrants = g
+	// 组级严格控制勾选（plan_grants）：未传 → 不动原值；**显式传 null = 清空**（前端「都不勾」
+	// 的约定就是传 null，与 region_ids:null 同口径——这里不能用 raw != nil 挡掉，
+	// 否则勾选永远取消不掉，2026-12-14 线上实测踩坑）；传了对象 → 落库（空对象归一成 NULL）。
+	if raw, ok := v.valueOf("plan_grants"); ok {
+		if raw == nil {
 			in.PlanGrantsSet = true
+		} else {
+			g, present, verr := planGrantsInput(raw)
+			if verr != "" {
+				return PlanInput{}, verr, false
+			}
+			if present {
+				in.PlanGrants = g
+				in.PlanGrantsSet = true
+			}
 		}
 	}
 
