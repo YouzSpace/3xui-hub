@@ -189,31 +189,65 @@ func TestInboundVisible(t *testing.T) {
 		ibReg   *int64
 		ibID    int64
 		full    bool
+		access  bool
 		want    bool
 	}{
 		// 合并套餐（勾选 + 含本地）：勾选内容 + 公共线路都放行（2026-12-14 附加语义）
-		{"勾了严格组99→该组入站可见", g, int64p(99), nil, 100, false, true},
-		{"勾了严格组99→别的严格组入站不可见", g, int64p(98), nil, 100, false, false},
-		{"合并套餐→裸机入站可见", g, nil, nil, 100, false, true},
-		{"合并套餐→默认组入站可见", g, int64p(1), nil, 100, false, true},
-		{"勾了单入站700→它可见", g, int64p(98), nil, 700, false, true},
-		{"入站归属优先于节点", g, int64p(99), int64p(98), 100, false, false},
+		{"勾了严格组99→该组入站可见", g, int64p(99), nil, 100, false, false, true},
+		{"勾了严格组99→别的严格组入站不可见", g, int64p(98), nil, 100, false, false, false},
+		{"合并套餐→裸机入站可见", g, nil, nil, 100, false, false, true},
+		{"合并套餐→默认组入站（有绑定）可见", g, int64p(1), nil, 100, false, true, true},
+		{"合并套餐→默认组入站（没绑定）不可见：不能被严格组入站救回的节点顺带放行", g, int64p(1), nil, 100, false, false, false},
+		{"勾了单入站700→它可见", g, int64p(98), nil, 700, false, false, true},
+		{"入站归属优先于节点", g, int64p(99), int64p(98), 100, false, false, false},
 
 		// 纯严格套餐（不含本地）：只放行勾选内容
-		{"纯严格→勾选组入站可见", pure, int64p(99), nil, 100, false, true},
-		{"纯严格→裸机入站不可见", pure, nil, nil, 100, false, false},
-		{"纯严格→默认组入站不可见", pure, int64p(1), nil, 100, false, false},
+		{"纯严格→勾选组入站可见", pure, int64p(99), nil, 100, false, false, true},
+		{"纯严格→裸机入站不可见", pure, nil, nil, 100, false, false, false},
+		{"纯严格→默认组入站不可见", pure, int64p(1), nil, 100, false, true, false},
 
 		// 无勾选路径
-		{"无勾选→裸机入站可见", UnrestrictedScope(), nil, nil, 100, false, true},
-		{"无勾选→默认组入站可见", UnrestrictedScope(), int64p(1), nil, 100, false, true},
-		{"无勾选→严格组入站不可见", UnrestrictedScope(), int64p(99), nil, 100, false, false},
-		{"无勾选→full 入站可见", UnrestrictedScope(), int64p(99), nil, 100, true, true},
+		{"无勾选→裸机入站可见", UnrestrictedScope(), nil, nil, 100, false, false, true},
+		{"无勾选→默认组入站（有绑定）可见", UnrestrictedScope(), int64p(1), nil, 100, false, true, true},
+		{"无勾选→默认组入站（没绑定）不可见", UnrestrictedScope(), int64p(1), nil, 100, false, false, false},
+		{"无勾选→严格组入站不可见", UnrestrictedScope(), int64p(99), nil, 100, false, false, false},
+		{"无勾选→full 入站可见", UnrestrictedScope(), int64p(99), nil, 100, true, false, true},
 	}
 	for _, c := range cases {
-		if got := InboundVisible(c.scope, c.nodeReg, 10, c.ibReg, strict, c.ibID, c.full); got != c.want {
+		if got := InboundVisible(c.scope, c.nodeReg, 10, c.ibReg, strict, c.ibID, c.full, c.access); got != c.want {
 			t.Fatalf("%s: got %v want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// 2026-12-14 线上回归：勾了家宽（严格组 99）后，US11 这台「美国精品均衡组」的机器
+// 被「该机挂着被勾严格组的入站」救回（NodeVisible ④）—— 但用户并没有 US11 的默认组
+// 绑定（他的 1 台是 US10）。此时 US11 的同机普通入站（region=NULL 跟随节点）不能被
+// 当成公共线路放出去，否则「美国均衡两台（US10+US11）都发给我」。
+func TestStrictInboundRescueDoesNotLeakDefaultInbounds(t *testing.T) {
+	strict := map[int64]bool{1: false, 99: true}
+	g := scopeWith([]int64{99}, nil, nil)
+
+	n := NodeCtx{
+		NodeID:               10,
+		RegionID:             int64p(1),   // 默认组（均衡组）
+		StrictInboundRegions: []int64{99}, // 本机挂着被勾的严格组入站
+		InboundIDs:           []int64{100, 101},
+	}
+	if !g.NodeVisible(n, false, false) {
+		t.Fatal("节点有被勾严格组的入站 → 节点级应放行（2.2）")
+	}
+	// 严格组 99 的入站可见（家宽本身）。
+	if !InboundVisible(g, int64p(1), 10, int64p(99), strict, 101, false, false) {
+		t.Fatal("严格组 99 的入站应可见")
+	}
+	// 同机普通入站（region=NULL，跟随节点=默认组1）→ 没绑定这个默认组节点 → 不可见。
+	if InboundVisible(g, int64p(1), 10, nil, strict, 100, false, false) {
+		t.Fatal("没绑定 US11 的用户不该看到 US11 的普通入站（否则 US10/US11 两个均衡组机器都发）")
+	}
+	// 如果他确实绑定了这台默认组节点 → 普通入站可见。
+	if !InboundVisible(g, int64p(1), 10, nil, strict, 100, false, true) {
+		t.Fatal("绑定了该默认组节点的用户应能看到其普通入站")
 	}
 }
 

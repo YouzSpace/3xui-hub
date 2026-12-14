@@ -461,6 +461,7 @@ func (r *Repo) eligibleUsers(ctx context.Context, node Node) ([]RenderUser, erro
 			continue
 		}
 		u.Grants = scope
+		u.UserDefaultAccess = boundToNode[u.ID] || legacyToNode[u.ID]
 		if ex.Valid {
 			t := ex.Time
 			u.ExpiredAt = &t
@@ -496,7 +497,7 @@ func (r *Repo) fillInboundUsers(ctx context.Context, node Node, d *RenderData) e
 			if scope == nil {
 				scope = groupdispatch.UnrestrictedScope()
 			}
-			if groupdispatch.InboundVisible(scope, nodeRegion, node.ID, ib.RegionID, strictMap, ib.ID, explicitFull) {
+			if groupdispatch.InboundVisible(scope, nodeRegion, node.ID, ib.RegionID, strictMap, ib.ID, explicitFull, u.UserDefaultAccess) {
 				list = append(list, u)
 			}
 		}

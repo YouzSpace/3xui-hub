@@ -309,7 +309,39 @@ func (r *SQLRepository) SubscribableNodes(ctx context.Context, protocol string, 
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("遍历 nodes 失败: %w", err)
 	}
+
+	// 默认组(均衡组)的普通入站只对「user_nodes 绑定 ∪ node_group_legacy 存量名单」里的本人可见
+	// （InboundVisible 判据）。节点可能因「挂着被勾严格组的入站」才被 SQL 放进来（2.2），
+	// 那时不能把同机普通入站也当公共线路发出去。
+	access, err := r.userDefaultAccessSet(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].UserDefaultAccess = access[out[i].ID]
+	}
 	return out, nil
+}
+
+// userDefaultAccessSet 返回该用户「默认组可见性」的节点集合：user_nodes 绑定 ∪ node_group_legacy 存量名单。
+func (r *SQLRepository) userDefaultAccessSet(ctx context.Context, userID uint64) (map[int64]bool, error) {
+	rows, err := r.DB.QueryContext(ctx, `
+		SELECT node_id FROM user_nodes WHERE user_id = ?
+		UNION
+		SELECT node_id FROM node_group_legacy WHERE user_id = ?`, userID, userID)
+	if err != nil {
+		return nil, fmt.Errorf("查询用户默认组访问集失败: %w", err)
+	}
+	defer rows.Close()
+	out := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("读取用户默认组访问集失败: %w", err)
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
 }
 
 // GroupDispatchContext 返回该用户的组级勾选范围 + 地区严格表（订阅逐入站过滤用）。

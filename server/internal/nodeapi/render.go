@@ -91,6 +91,9 @@ type RenderUser struct {
 	// 渲染层要按入站再筛一遍「这个人该不该被注入到这条入站」：一台机器上的入站可能
 	// 分属不同严格组，只按节点粒度过滤会把 A 组用户注入进 B 组入口（返工说明 2.3）。
 	Grants *groupdispatch.Scope `json:"-"`
+	// UserDefaultAccess 表示该用户通过默认组(均衡组)的 user_nodes 绑定或 node_group_legacy
+	// 存量名单拥有本节点（InboundVisible 的默认组普通入站判据用）。
+	UserDefaultAccess bool `json:"-"`
 }
 
 // RenderInbound 是启用入站的一行。

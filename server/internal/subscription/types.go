@@ -85,6 +85,9 @@ type Node struct {
 	// DispatchMode 是旧的分发模式（full/group/inherit）。组级下发模型下只剩一个兼容用途：
 	// 显式 'full' 仍按「全量下发」处理（见句组 groupdispatch.Scope.NodeAllowed），其余值不再有意义。
 	DispatchMode string
+	// UserDefaultAccess 表示当前订阅用户是否通过默认组(均衡组)的 user_nodes 绑定或
+	// node_group_legacy 存量名单拥有这台节点（InboundVisible 的默认组普通入站判据用）。
+	UserDefaultAccess bool
 }
 
 // IsXray 报告节点是否走裸内核（空 driver_type 也按 xray 处理）。

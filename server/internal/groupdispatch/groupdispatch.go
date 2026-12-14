@@ -216,7 +216,12 @@ func (g *Scope) NodeVisible(n NodeCtx, userBoundToNode, userInLegacy bool) bool 
 //
 // 与 NodeVisible 的分工：节点级可见性已由 NodeVisibilityFilter 在 SQL 层筛过，这里只补
 // 「同一台机器上、属于别的组 / 未被勾选的入站」这一层。有效归属 = COALESCE(入站, 节点)。
-func InboundVisible(grants *Scope, nodeRegion *int64, nodeID int64, inboundRegion *int64, strictMap map[int64]bool, inboundID int64, explicitFull bool) bool {
+//
+// userDefaultAccess：该用户是否通过默认组(均衡组)的 user_nodes 绑定或 node_group_legacy
+// 存量名单拥有这台节点。默认组的普通入站只给这类用户（默认组每人每组 1 台）；
+// 节点可能是被「这台机器上挂着被勾严格组的入站」放行（NodeVisible ④）才进来的 ——
+// 那种情况只该看到严格命中那些入站，不能把同机的普通入站也当公共线路发出去。
+func InboundVisible(grants *Scope, nodeRegion *int64, nodeID int64, inboundRegion *int64, strictMap map[int64]bool, inboundID int64, explicitFull bool, userDefaultAccess bool) bool {
 	// 全节点下发调试开关：所有入站都可见（含严格组、未归组）——与 NodeVisible 同口径。
 	if grants.AllNodes {
 		return true
@@ -248,7 +253,13 @@ func InboundVisible(grants *Scope, nodeRegion *int64, nodeID int64, inboundRegio
 	if explicitFull || eff == nil {
 		return true
 	}
-	return !effStrict
+	if effStrict {
+		return false
+	}
+	// 默认组（均衡组）的普通入站：只给 user_nodes 绑定 / node_group_legacy 存量名单里的用户。
+	// 不能简单 return true：节点级 Query 里「该机挂着被勾严格组的入站」也会把节点放进来
+	// （NodeVisible ④），那时若无条件 true，同机普通入站会跟着漏出去 → 同组两台全发。
+	return userDefaultAccess
 }
 
 // LoadNodeCtx 读一台服务器的组上下文：启用入站 id + 「归到严格组的入站」所属组 id。

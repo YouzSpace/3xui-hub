@@ -401,7 +401,7 @@ func xraySubscriptionURIs(node Node, user *User, plan *Plan, grants *groupdispat
 
 	uris := make([]string, 0, len(inbounds))
 	for _, inbound := range inbounds {
-		if !groupdispatch.InboundVisible(grants, node.RegionID, node.ID, inbound.RegionID, strictMap, inbound.ID, node.DispatchMode == "full") {
+		if !groupdispatch.InboundVisible(grants, node.RegionID, node.ID, inbound.RegionID, strictMap, inbound.ID, node.DispatchMode == "full", node.UserDefaultAccess) {
 			continue
 		}
 		// 下发客户端过滤：入站指定了目标、且不含当前格式对应的客户端 → 该客户端看不到这条。

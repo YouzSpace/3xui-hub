@@ -350,12 +350,16 @@ func (s *sqlStore) OnlineNodesForProtocol(ctx context.Context, protocol string, 
 	// 一台机器可能因为在默认组里可见而进了列表，却把所有入站都划进了用户没勾的
 	// 严格组 —— 列表就会出现一个「点进去没有链接」的空节点。
 	// 判据复用 groupdispatch.InboundVisible，与订阅完全同一套口径。
+	access, err := s.userDefaultAccessSet(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
 	kept := make([]Node, 0, len(nodes))
 	for i := range nodes {
 		if err := s.loadNodeInbounds(ctx, &nodes[i]); err != nil {
 			return nil, err
 		}
-		if !nodeHasVisibleInbound(gscope, strictMap, &nodes[i]) {
+		if !nodeHasVisibleInbound(gscope, strictMap, &nodes[i], access[uint64(nodes[i].ID)]) {
 			continue
 		}
 		kept = append(kept, nodes[i])
@@ -363,17 +367,38 @@ func (s *sqlStore) OnlineNodesForProtocol(ctx context.Context, protocol string, 
 	return kept, nil
 }
 
+// userDefaultAccessSet 返回该用户「默认组可见性」的节点集合：user_nodes 绑定 ∪ node_group_legacy 存量名单。
+func (s *sqlStore) userDefaultAccessSet(ctx context.Context, userID uint64) (map[uint64]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT node_id FROM user_nodes WHERE user_id = ?
+		UNION
+		SELECT node_id FROM node_group_legacy WHERE user_id = ?`, userID, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[uint64]bool{}
+	for rows.Next() {
+		var id uint64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
 // nodeHasVisibleInbound 判断「这台机器上是否至少有一条入站对当前用户可见」（issue #166）。
 //
 // 逐条跑 groupdispatch.InboundVisible（与订阅、渲染同一套口径）。
 // 不这么做的话，节点能进列表但没有链接：用户点进去是空的，客服还要解释一遍。
-func nodeHasVisibleInbound(scope *groupdispatch.Scope, strictMap map[int64]bool, n *Node) bool {
+func nodeHasVisibleInbound(scope *groupdispatch.Scope, strictMap map[int64]bool, n *Node, userDefaultAccess bool) bool {
 	if len(n.XrayInbounds) == 0 {
 		return true
 	}
 	for _, ib := range n.XrayInbounds {
 		if groupdispatch.InboundVisible(scope, n.RegionID, int64(n.ID), ib.RegionID,
-			strictMap, int64(ib.ID), n.DispatchMode == "full") {
+			strictMap, int64(ib.ID), n.DispatchMode == "full", userDefaultAccess) {
 			return true
 		}
 	}
