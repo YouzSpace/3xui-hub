@@ -775,3 +775,75 @@ describe('Inbounds.vue — 批量操作', () => {
     expect(adminApi.updateXrayInbound).toHaveBeenCalledWith(1, 1, { enabled: false })
   })
 })
+
+/**
+ * 从其他服务器导入（新建入站表单里的批量搬运，均衡组「组内配置一致」用）。
+ *
+ * 盯四件事：
+ *  ① 源服务器 → 源入站两级选择真的能拉到源数据；
+ *  ② 多选批量：勾几条就 create 几条，逐条走 createXrayInbound；
+ *  ③ 配置原样复制（tag / 端口 / Reality 密钥 / server_names / 跳跃区间）；
+ *  ④ per-node 字段不复制 —— client_host（对外地址/CDN 域名）与 client_port 必须清空。
+ */
+describe('Inbounds.vue — 从其他服务器导入入站', () => {
+  const IMPORT_SOURCES = [
+    {
+      id: 91, tag: 'vless-reality', remark: '源站主入口', protocol: 'vless', port: 2096,
+      network: 'tcp', security: 'reality', enabled: true,
+      client_host: 'cdn.example.com', client_port: 2096,
+      server_names: ['s.example.com'], dest: 's.example.com:443',
+      public_key: 'PUBKEY', short_ids: ['ab12'], fingerprint: 'chrome', private_key: 'PRIVKEY',
+      client_targets: [],
+    },
+    {
+      id: 92, tag: 'vless-plain', remark: '源站备用', protocol: 'vless', port: 8080,
+      network: 'tcp', security: 'none', enabled: true, client_targets: [],
+    },
+  ]
+
+  it('多选批量导入：配置原样复制，对外地址与对外端口清空', async () => {
+    adminApi.createXrayInbound = vi.fn(() => Promise.resolve({}))
+    const wrapper = await mountPage()
+
+    // 打开新建弹窗（当前表单节点 = 香港-01）
+    const createBtn = [...wrapper.findAll('button')].find((b) => b.text().includes('新建入站'))
+    await createBtn.trigger('click')
+    await flushPromises()
+
+    // 展开导入面板 → 源服务器拉节点列表
+    const importBtn = [...document.body.querySelectorAll('button')].find((b) => b.textContent.includes('从其他服务器导入'))
+    expect(importBtn).toBeTruthy()
+    await importBtn.click()
+    await flushPromises()
+    expect(adminApi.listNodes).toHaveBeenCalledWith({ all: 1 })
+
+    // 选源服务器（日本-02）→ 拉源入站 → 多选两条 → 导入
+    const api = wrapper.vm.formApi
+    // 覆盖默认夹具：node 2 上放两条「源站」入站（reality + plain）
+    adminApi.listXrayInbounds = vi.fn((id) =>
+      id === 2 ? Promise.resolve({ inbounds: IMPORT_SOURCES }) : Promise.resolve({ inbounds: [] }))
+    api.importNodeId.value = 2
+    await flushPromises()
+    expect(api.importInboundOptions.value).toHaveLength(2)
+    api.importSelectedIds.value = [91, 92]
+
+    await api.importFrom()
+    await flushPromises()
+
+    expect(adminApi.createXrayInbound).toHaveBeenCalledTimes(2)
+    const [realityCall, plainCall] = adminApi.createXrayInbound.mock.calls.map((c) => c[1])
+    // 目标节点 = 当前表单节点（id 1）
+    expect(adminApi.createXrayInbound.mock.calls[0][0]).toBe(1)
+    // 配置原样复制
+    expect(realityCall).toMatchObject({
+      tag: 'vless-reality', protocol: 'vless', port: 2096,
+      network: 'tcp', security: 'reality',
+      public_key: 'PUBKEY', server_names: ['s.example.com'], dest: 's.example.com:443',
+    })
+    expect(plainCall).toMatchObject({ tag: 'vless-plain', port: 8080, security: 'none' })
+    // per-node 字段不复制：对外地址 / 对外端口必须清空
+    expect(realityCall.client_host).toBe('')
+    expect(realityCall.client_port ?? '').toBe('')
+    expect(plainCall.client_host).toBe('')
+  })
+})

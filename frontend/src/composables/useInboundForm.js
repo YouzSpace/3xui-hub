@@ -360,6 +360,123 @@ export function useInboundForm({ nodeId, onSaved, nodeVersion }) {
     modalOpen.value = true
   }
 
+  /* ── 从其他服务器导入（多选批量建）────────────────────────────
+   * 均衡组要求组内配置一致：新建时把源服务器的入站原样搬过来。
+   * per-node 字段（client_host / client_port = 对外地址/CDN 域名、对外端口）不复制，
+   * 由新服务器自己填；其余（端口/SNI/Reality 密钥/QUIC/跳跃区间/客户端目标）原样。
+   * 逐条走「回填表单 → 校验 → buildInboundPayload → create」同一套管线，
+   * 单条失败不中断整批，最后汇总报告。
+   */
+  const importOpen = ref(false)
+  const importNodes = ref([])
+  const importNodeId = ref('')
+  const importSourceRows = ref([])
+  const importSelectedIds = ref([])
+  const importLoading = ref(false)
+  const importBusy = ref(false)
+
+  const importNodeOptions = computed(() => [
+    { label: '选择源服务器…', value: '' },
+    ...importNodes.value.map((n) => ({ label: n.name, value: n.id })),
+  ])
+  const importInboundOptions = computed(() =>
+    importSourceRows.value.map((r) => ({
+      label: `${r.tag} · ${r.protocol}:${r.port}${r.remark ? ` · ${r.remark}` : ''}`,
+      value: r.id,
+    })))
+
+  const toggleImport = async () => {
+    importOpen.value = !importOpen.value
+    if (importOpen.value && !importNodes.value.length) {
+      try {
+        const res = await adminApi.listNodes({ all: 1 })
+        importNodes.value = Array.isArray(res) ? res : []
+      } catch {
+        /* 拉不到节点列表时面板照常打开，仅没有源可选 */
+      }
+    }
+  }
+
+  watch(importNodeId, async (id) => {
+    importSourceRows.value = []
+    importSelectedIds.value = []
+    if (!id) return
+    importLoading.value = true
+    try {
+      const res = await adminApi.listXrayInbounds(id)
+      importSourceRows.value = (Array.isArray(res) ? res : res?.inbounds || []).slice()
+    } catch (e) {
+      toast.error(e.message || '读取源服务器入站失败')
+    } finally {
+      importLoading.value = false
+    }
+  })
+
+  const importFrom = async () => {
+    const picked = importSourceRows.value.filter((r) => importSelectedIds.value.includes(r.id))
+    if (!picked.length) {
+      toast.error('先勾选要导入的入站')
+      return
+    }
+    importBusy.value = true
+    let ok = 0
+    const fails = []
+    try {
+      await loadCertificates()
+      for (const src of picked) {
+        try {
+          // 与「编辑回填」同一套管线：联动 computed 会随 form.value 同步重算
+          form.value = formFromInbound(src)
+          // per-node 字段不搬：对外地址（CDN / IPv6 域名）与对外端口按新服务器自己填
+          form.value.client_host = ''
+          form.value.client_port = ''
+          customAddress.value = false
+          pemCertId.value = form.value.tls_cert_id ?? bestPemCert()?.id ?? null
+          const invalid = validateInboundForm(form, {
+            customAddress: customAddress.value,
+            isTls: isTls.value,
+            isHy: isHy.value,
+            isReality: isReality.value,
+            pemCertId: pemCertId.value,
+          })
+          if (invalid) {
+            fails.push(`${src.tag}：${invalid.error}`)
+            continue
+          }
+          const payload = buildInboundPayload(
+            form,
+            {
+              isReality, isWs, isXhttp, isHttpupgrade, isTls, isSs,
+              isProxyProto, isTunnel, isWg, isHy,
+            },
+            { forceServerNames: false, pemCertId },
+          )
+          await adminApi.createXrayInbound(nodeId.value, payload)
+          ok += 1
+        } catch (e) {
+          fails.push(`${src.tag}：${e.message || '创建失败'}`)
+        }
+      }
+    } finally {
+      importBusy.value = false
+    }
+    if (ok > 0) {
+      toast.success(`已导入 ${ok} 条${fails.length ? `，${fails.length} 条失败` : ''}（节点将秒级生效）`)
+      importOpen.value = false
+      importSelectedIds.value = []
+      saved.value = true
+      setTimeout(() => {
+        saved.value = false
+        modalOpen.value = false
+      }, 900)
+      await onSaved()
+    } else {
+      form.value = emptyForm()
+      advOpen.value = false
+    }
+    if (fails.length) toast.error(fails.join('；'))
+  }
+
   const generateReality = async () => {
     generating.value = true
     try {
@@ -500,5 +617,15 @@ export function useInboundForm({ nodeId, onSaved, nodeVersion }) {
     openEdit,
     generateReality,
     save,
+    // 从其他服务器导入（多选批量建）
+    importOpen,
+    importNodeId,
+    importSelectedIds,
+    importNodeOptions,
+    importInboundOptions,
+    importLoading,
+    importBusy,
+    toggleImport,
+    importFrom,
   }
 }
