@@ -47,64 +47,33 @@ cd server && go test ./internal/driver/... -v
 
 ## 与 PHP 的有意差异（逐条写清理由）
 
-1. **登录态缓存**：PHP 用 Laravel cache（跨进程共享）；Go 侧用进程内 map + TTL，
-   键（`panel-auth:sha1(...)`）与 PHP **逐字节相同**，接口 `AuthCache` 可注入，
-   将来接 Redis 不用改 client.go。
-2. **没有 async 方法**：PHP 的 `*Async()` 只是绕开 Guzzle `curl_multi` 的串行 wait；
-   Go 用 ctx + goroutine，Bearer 模式天然无状态。
-3. **请求体字段顺序**：PHP 的 `'json' => $arr` 按调用方插入顺序输出；Go 的 map
-   无法保序（按 key 排序）。3x-ui 按 JSON 语义解析，**语义等价**（测试用语义比较，
-   转义口径由 `phpjson` 单测锁死）。
-4. **`Config.Port = 0`**：Go 视为「未设置 → 443」；PHP 的 `$config['port'] ?? 443`
-   只在键缺失时回落，显式 0 会拼出 `https://h:0`。线上 `fromNode()` 恒传 DB 值
-   （`nodes.port` 默认 443），该分支不可达。
-5. **xray 驱动不持有数据库连接**：所有输入通过 `Source` 接口传入，便于单测；
+1. **JSON 键序**：PHP 的 `json_encode` 按插入顺序输出；Go 的 map 无法保序。
+   `phpjson.Object/Array` 用有序切片复刻插入顺序，config 渲染**逐字节对齐**
+   （转义口径由 `phpjson` 单测锁死，golden 对拍见上表）。
+2. **xray 驱动不持有数据库连接**：所有输入通过 `Source` 接口传入，便于单测；
    落库/行锁/`bumpXrayConfigVersion` 留在业务层（P6/P8b）。
-6. **WARP 的 secretKey**：PHP 把它塞进 outbound settings 再在落库时抽出来加密；
+3. **WARP 的 secretKey**：PHP 把它塞进 outbound settings 再在落库时抽出来加密；
    Go 的 `WarpSettings()` 把「可公开 settings」与「需加密私钥」分开返回，
    避免误把明文写进 `secret_key` 列。
 
 ## 已知风险（需要业务层/后续阶段处理）
 
-1. **`ToggleClient` 的整条替换语义（PHP 现状，Go 照抄）**
-   `ThreeXUiDriver::toggleClient()` 调 `updateClient($email, ['enable' => $enable])`，
-   而 3x-ui 的 `/clients/update/{email}` 是**整条替换**——只带 `enable` 的 body 会把
-   该 client 的 uuid/limit/expiry 清空。修复应在业务层（先 `GetClient` 取完整对象再改
-   `enable`），驱动层保持与 PHP 一致以免两边行为分叉。**调用方必须先读后写。**
-
-2. **`fingerprint()` 未在驱动层复刻**
+1. **`fingerprint()` 未在驱动层复刻**
    它用 MySQL 专属函数（`CRC32`/`CONCAT_WS`/`DATE_FORMAT`），且已由 P4
    `internal/nodeapi` 按 MySQL 夹具对拍过；驱动层只提供 `Render`/`ETag`。
    若后续在驱动层新增指纹计算，必须与本包 `RenderJSON` 的输出保持同源。
 
-3. **`ss`（shadowsocks）入站不经用户级指令通道**
+2. **`ss`（shadowsocks）入站不经用户级指令通道**
    `adu/rmu` 与订阅链接都按「用户协议 == 入站协议」过滤且排除 `shadowsocks`
    （单凭据模式）。业务层建号时不要指望给 ss 入站下发 adu。
 
-4. **`adu` 载荷必须带该入站已有的中转凭据**
+3. **`adu` 载荷必须带该入站已有的中转凭据**
    `ADUInboundFragment(ib, user, relayClients, key)` 的第三个参数传空会让一次建号
    把中转凭据从内核里抹掉（PHP 的 `renderInbound` 无条件追加）。
    `Source.RelayClients()` 必须实现（驱动已按此调用）。
 
-5. **HTTP 错误码 vs 连接失败的降级边界（照抄 PHP，容易写错）**
-
-   | 情况 | PHP 异常 | `requestNullable` 结果 | Go 实现 |
-   |---|---|---|---|
-   | HTTP 4xx/5xx | `RequestException` → `ThreeXUiException` | **降级成 null** | `*Error`（被吞） |
-   | 连不上/超时 | `ConnectException`（继承 `TransferException`） | **上抛** | `*TransportError`（穿透） |
-   | 重登后仍 401 | `ThreeXUiException` | 降级成 null | `*Error`（被吞） |
-
-   即：「节点返回 502」在 `GetClient` 里表现为「该用户不存在」，而「节点连不上」
-   会一路抛到调用方。这是 PHP 现状，Go 侧逐条对齐；业务层若要区分，请看
-   `errors.As(err, *TransportError)`。
-
-6. **节点凭据解密入口**
-   - 3x-ui：`threexui.NewForNode(NodeRow{...}, appKey)`（严格口径，坏密文即报错，
-     对齐 `Node::password`/`api_key` accessor）。
+4. **节点凭据解密入口**
    - xray：`xray.NodeSecret(driverConfigRaw, appKey)`（宽松口径，明文原样返回，
      对齐 `Node::nodeSecret()` / `NodeWarpAccount`）；`Render`/`RenderJSON` 内部
      解密 `reality_private_key` 与 `secret_key`，调用方只需传 `appKey`。
-   - **不要在各业务模块自己解**：两套失败口径（严格/宽松）分叉是排查噩梦。
-
-7. **`verify_ssl` 默认 false**（对齐 `ThreeXUiClient::fromNode()` 的
-   `$node->verify_ssl ?? false`）。生产节点应显式打开；驱动层按节点配置执行，不做全局开关。
+   - **不要在各业务模块自己解**：失败口径分叉是排查噩梦。
