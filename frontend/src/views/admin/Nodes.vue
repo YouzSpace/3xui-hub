@@ -236,9 +236,8 @@ const saved = ref(false)
 // xray 节点详情（编辑态：安装命令 / 密钥前缀 / 注册状态）
 const xrayInfo = ref(null)
 const form = ref({
-  name: '', driver_type: 'xray', host: '', host_v6: '', port: 443, scheme: 'https', web_base_path: '',
-  username: 'admin', password: '', api_key: '',
-  enabled: true, verify_ssl: false,
+  name: '', driver_type: 'xray', host: '', host_v6: '',
+  enabled: true,
   // 地区 / 容量走各自的端点（PUT /nodes/:id/region|capacity），不混进 updateNode 的 payload
   region_id: '', capacity: '',
 })
@@ -428,7 +427,7 @@ const openCreate = () => {
 
 const openEdit = async (n) => {
   editing.value = n
-  // 拉取节点详情，回填解密后的 api_key（密码不回填，留空即不改）
+  // 拉取节点详情：表单回填基础字段，xrayInfo 回填安装命令 / 密钥 / 运行状态
   let detail = n
   try {
     detail = await adminApi.getNode(n.id)
@@ -437,10 +436,8 @@ const openEdit = async (n) => {
   }
   form.value = {
     name: detail.name, driver_type: detail.driver_type || 'xray',
-    host: detail.host, host_v6: detail.host_v6 || '', port: detail.port, scheme: detail.scheme,
-    web_base_path: detail.web_base_path,
-    username: detail.username, password: '', api_key: detail.api_key || '',
-    enabled: detail.enabled, verify_ssl: !!detail.verify_ssl,
+    host: detail.host, host_v6: detail.host_v6 || '',
+    enabled: detail.enabled,
     // 地区/容量：字段缺失（后端还没补）与明确为空都按「未设置」处理
     region_id: detail.region_id ?? '',
     capacity: detail.capacity ?? '',
@@ -1173,8 +1170,7 @@ onUnmounted(() => clearTimeout(searchTimer))
         </p>
 
         <!-- ── 裸内核节点：一条安装命令装完，agent 自动注册 ── -->
-        <template>
-          <label class="an-field">
+        <label class="an-field">
             <span>服务器地址（VPS 公网 IP / 域名，用户连接用）</span>
             <Input v-model="form.host" mono placeholder="1.2.3.4" />
           </label>
@@ -1258,12 +1254,6 @@ onUnmounted(() => clearTimeout(searchTimer))
             </p>
           </template>
           <p v-else class="an-muted">保存后此处显示安装命令。新 VPS 粘贴执行即自动注册上线（GitHub 零依赖）。</p>
-        </template>
-
-        <label class="an-field ch-field-row">
-          <input v-model="form.verify_ssl" type="checkbox" />
-          <span>校验 SSL 证书（自签/证书链不全时关闭）</span>
-        </label>
 
         <label class="an-field ch-field-row">
           <input v-model="form.enabled" type="checkbox" />

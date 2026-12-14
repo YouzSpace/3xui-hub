@@ -286,6 +286,43 @@ describe('Nodes.vue — 容量建议', () => {
 })
 
 /**
+ * 裸模板吞字段回归盯防：
+ * 删面板表单时 `<template v-if="isXrayForm">` 被改成了不带指令的 `<template>`，
+ * Vue 3 会把它编译成原生 inert 元素 —— 里面的服务器地址 / IPv6 / 安装命令全部不渲染，
+ * 而且测试全绿（用例只断言 payload、没碰输入框渲染）。这里锁死「字段必须看得见」。
+ */
+describe('Nodes.vue — 新建/编辑弹窗字段完整性', () => {
+  beforeEach(() => {
+    adminApi.listRegions = vi.fn(() => Promise.resolve([{ id: 7, name: '香港' }]))
+    adminApi.listNodes = vi.fn(() => Promise.resolve(REGION_NODES))
+    adminApi.getNode = vi.fn((id) => Promise.resolve(REGION_NODES.find((n) => n.id === id)))
+  })
+
+  it('新建弹窗必须能填 服务器地址 / IPv6，且不再出现面板时代的「校验 SSL 证书」', async () => {
+    const wrapper = await mountPage()
+    const createBtn = [...wrapper.findAll('button')].find((b) => b.text().includes('新建服务器'))
+    await createBtn.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.vm.modalOpen).toBe(true)
+    const body = document.body
+    expect(body.querySelector('input[placeholder="1.2.3.4"]')).toBeTruthy()
+    expect(body.querySelector('input[placeholder^="2602:fa4f::1"]')).toBeTruthy()
+    expect(body.querySelector('.ch-form').textContent).not.toContain('校验 SSL 证书')
+  })
+
+  it('编辑弹窗渲染安装命令区（裸内核一条命令装完）', async () => {
+    const wrapper = await mountPage()
+    const row = rowOf(wrapper, '港A')
+    const editBtn = row.findAll('button').find((b) => b.attributes('title') === '编辑')
+    await editBtn.trigger('click')
+    await flushPromises()
+
+    expect(document.body.querySelector('textarea.an-cmd')).toBeTruthy()
+  })
+})
+
+/**
  * 服务器页对齐 ：详情弹窗的 10 个操作。
  *
  * 三项要守住：
