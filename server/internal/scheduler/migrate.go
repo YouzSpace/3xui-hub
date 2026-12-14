@@ -8,6 +8,7 @@ import (
 	"math"
 	"time"
 
+	"controlhub-server/internal/groupdispatch"
 	"controlhub-server/internal/nodestore"
 )
 
@@ -236,9 +237,10 @@ func (s *Scheduler) targetMigrateLimit(ctx context.Context, toNodeID int64, coun
 		bound    int64
 	)
 	err := s.db.QueryRowContext(ctx, `
-		SELECT n.capacity, COUNT(un.user_id)
+		SELECT n.capacity, COUNT(CASE WHEN `+groupdispatch.UsableUserWhere+` THEN 1 END)
 		FROM nodes n
 		LEFT JOIN user_nodes un ON un.node_id = n.id
+		LEFT JOIN users u ON u.id = un.user_id
 		WHERE n.id = ?
 		GROUP BY n.id, n.capacity`, toNodeID).Scan(&capacity, &bound)
 	if err != nil {

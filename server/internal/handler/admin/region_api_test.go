@@ -435,6 +435,9 @@ func TestRegion09NodeRegionAndCapacity(t *testing.T) {
 	if _, err := db.Exec("INSERT INTO nodes (name, host, driver_type, status) VALUES ('hk-1','1.1.1.1','xray','online')"); err != nil {
 		t.Fatalf("造节点失败: %v", err)
 	}
+	if _, err := db.Exec("INSERT INTO users (id, plan_id) VALUES (1,1),(2,1),(3,1)"); err != nil {
+		t.Fatalf("造用户失败: %v", err)
+	}
 	if _, err := db.Exec("INSERT INTO user_nodes (user_id, node_id) VALUES (1,1),(2,1),(3,1)"); err != nil {
 		t.Fatalf("造绑定失败: %v", err)
 	}
@@ -571,6 +574,7 @@ func TestRegion09Overview(t *testing.T) {
 	for _, stmt := range []string{
 		"INSERT INTO regions (name, sort) VALUES ('香港', 1), ('日本', 2)",
 		"INSERT INTO nodes (name, host, status, capacity, region_id) VALUES ('hk-1','1.1.1.1','online',10,1), ('hk-2','2.2.2.2','online',20,1), ('jp-1','3.3.3.3','online',NULL,2), ('old-1','4.4.4.4','offline',NULL,NULL)",
+		"INSERT INTO users (id, plan_id) VALUES (1,1),(2,1),(3,1)",
 		"INSERT INTO user_nodes (user_id, node_id) VALUES (1,1),(2,1),(2,2),(3,3)",
 	} {
 		if _, err := db.Exec(stmt); err != nil {

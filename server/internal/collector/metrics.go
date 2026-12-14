@@ -15,6 +15,7 @@ import (
 	"context"
 	"math"
 
+	"controlhub-server/internal/groupdispatch"
 	"controlhub-server/internal/metrics"
 )
 
@@ -102,10 +103,11 @@ func (c *Collector) SampleMetrics(ctx context.Context, rec MetricsRecorder) Metr
 	return res
 }
 
-// nodeUserCounts 统计每个节点绑定的用户数（user_nodes 行数，与 scheduler 的负载口径一致）。
+// nodeUserCounts 统计每个节点「有效套餐用户」的绑定数（与 scheduler 的负载口径一致：
+// 过期/禁用/超量/软删的绑定不占容量）。
 func (c *Collector) nodeUserCounts(ctx context.Context) (map[int64]int, error) {
 	rows, err := c.db.QueryContext(ctx,
-		"SELECT node_id, COUNT(*) FROM user_nodes GROUP BY node_id")
+		"SELECT un.node_id, COUNT(*) FROM user_nodes un JOIN users u ON u.id = un.user_id WHERE "+groupdispatch.UsableUserWhere+" GROUP BY un.node_id")
 	if err != nil {
 		return nil, err
 	}

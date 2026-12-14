@@ -65,9 +65,14 @@ func region21SeedNode(t *testing.T, db *sql.DB, name string, capacity *int, regi
 }
 
 // region21SeedBindings 给节点塞 n 条绑定（主键是 (user_id,node_id)，user_id 可跨节点复用）。
+// 容量口径只数「有效套餐用户」（groupdispatch.UsableUserWhere），所以每个绑定都要配一行
+// 可用用户，否则 JOIN users 会把绑定全滤掉。
 func region21SeedBindings(t *testing.T, db *sql.DB, nodeID int64, n int) {
 	t.Helper()
 	for uid := 1; uid <= n; uid++ {
+		if _, err := db.Exec(`INSERT IGNORE INTO users (id, plan_id, enabled) VALUES (?, 1, 1)`, uid); err != nil {
+			t.Fatalf("插用户失败: %v", err)
+		}
 		if _, err := db.Exec("INSERT INTO user_nodes (user_id, node_id) VALUES (?, ?)", uid, nodeID); err != nil {
 			t.Fatalf("插绑定失败: %v", err)
 		}

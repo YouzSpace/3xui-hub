@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"sort"
+	"math/rand/v2"
 
 	"controlhub-server/internal/groupdispatch"
 )
@@ -103,28 +103,31 @@ func (s *Scheduler) boundNodeInRegion(ctx context.Context, userID uint64, region
 	return nodeID, true, nil
 }
 
-// PrunePlanRegions 清理该用户「新套餐用不上」的节点绑定，返回删除行数（设计说明 §3.5 #15）。
+// PrunePlanRegions 换套餐时清掉该用户的旧可见性凭据（user_nodes + node_group_legacy），
+// 返回删除的 user_nodes 行数。之后调 Assign 会按新套餐重新分配（每人每组 1 台）。
 //
-// 换套餐用：
-//   - **纯严格套餐**（有勾选且不含本地节点）→ 删掉全部绑定：它不发公共线路，绑定只会白占容量；
-//   - **合并套餐**（有勾选 + 含本地节点）与**普通套餐** → 一条都不删：默认组仍靠绑定做
-//     「每人 1 台」，删了会把人从原有机器上踢掉。
-//
-// 只删绑定、不改用户其它状态；之后调 Assign 就会把「一条绑定都没有的默认组」补齐。
+// 2026-12-14 用户口径：换套餐应**重新计算分配**，不能一次购买终身写死。
+// 清掉后 Assign 按当前各节点的空闲名额重新选（capacity−bound 大者优先，同档随机）。
+// 只清绑定/存量、不动其它状态；纯严格套餐的 scope 在 Assign 里会直接跳过（不分配）。
 func (s *Scheduler) PrunePlanRegions(ctx context.Context, userID uint64) (int64, error) {
-	scope, err := groupdispatch.LoadScope(ctx, s.db, userID)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("开启换套餐清绑定事务失败: %w", err)
 	}
-	// 纯严格套餐（勾选 + 不含本地）才清绑定；合并套餐的默认组口径与普通套餐一致。
-	if !scope.AnyGrants || scope.IncludePublic {
-		return 0, nil
-	}
-	res, err := s.db.ExecContext(ctx, `DELETE FROM user_nodes WHERE user_id = ?`, userID)
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, `DELETE FROM user_nodes WHERE user_id = ?`, userID)
 	if err != nil {
-		return 0, fmt.Errorf("解除纯严格套餐的旧绑定失败: %w", err)
+		return 0, fmt.Errorf("换套餐清 user_nodes 失败: %w", err)
 	}
-	return res.RowsAffected()
+	pruned, _ := res.RowsAffected()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM node_group_legacy WHERE user_id = ?`, userID); err != nil {
+		return 0, fmt.Errorf("换套餐清 node_group_legacy 失败: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("提交换套餐清绑定失败: %w", err)
+	}
+	return pruned, nil
 }
 
 // unboundRegions 返回该用户「一条绑定记录都没有」的地区，按 regions.sort、id 排序。
@@ -206,9 +209,10 @@ func (c candidate) ratio() float64 {
 // 已绑用户数用 user_nodes 行数统计。
 func (s *Scheduler) candidates(ctx context.Context, regionID int64) ([]candidate, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT n.id, n.capacity, COUNT(un.user_id)
+		SELECT n.id, n.capacity, COUNT(CASE WHEN `+groupdispatch.UsableUserWhere+` THEN 1 END)
 		FROM nodes n
 		LEFT JOIN user_nodes un ON un.node_id = n.id
+		LEFT JOIN users u ON u.id = un.user_id
 		WHERE n.enabled = 1 AND n.status = 'online' AND n.region_id = ?
 		  -- 端口全部归严格组的机器不参与均衡（它没有入口给默认组用户，
 		  -- 分给他只会写一条用不上的绑定、白占容量）。
@@ -245,8 +249,10 @@ func (s *Scheduler) candidates(ctx context.Context, regionID int64) ([]candidate
 	return out, nil
 }
 
-// pickNode 选节点：满载的排除；剩下按「已绑 / capacity」升序（capacity 为 NULL 最后），
-// 平局取 id 最小的，保证同一份数据永远选出同一台，方便测试与排查。
+// pickNode 选节点：满载的排除；剩下按「空闲名额 = capacity − bound」降序（空得越多越优先，
+// capacity 为 NULL 的排最后）；同一档空闲量的候选**随机抽一台**（不再固定 id 最小）。
+//
+// 2026-12-14 口径：只数「有效套餐用户」的绑定（见 candidates SQL 的 UsableUserWhere）。
 func pickNode(cands []candidate) (int64, error) {
 	usable := make([]candidate, 0, len(cands))
 	for _, c := range cands {
@@ -258,12 +264,20 @@ func pickNode(cands []candidate) (int64, error) {
 	if len(usable) == 0 {
 		return 0, ErrNoCapacity
 	}
-	sort.Slice(usable, func(i, j int) bool {
-		ri, rj := usable[i].ratio(), usable[j].ratio()
-		if ri != rj {
-			return ri < rj
+	// 空闲最多的一档（同档随机）；capacity<=0（不限）视为最后一档。
+	best := make([]candidate, 0, len(usable))
+	bestFree := int64(-2)
+	for _, c := range usable {
+		free := int64(-1) // capacity NULL / <=0 → 最后一档
+		if c.capacity > 0 {
+			free = c.capacity - c.bound
 		}
-		return usable[i].id < usable[j].id
-	})
-	return usable[0].id, nil
+		if free > bestFree {
+			best = append(best[:0], c)
+			bestFree = free
+		} else if free == bestFree {
+			best = append(best, c)
+		}
+	}
+	return best[rand.IntN(len(best))].id, nil
 }

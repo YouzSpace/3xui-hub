@@ -44,8 +44,8 @@ func TestAssignRegionPicksLeastBoundNode(t *testing.T) {
 	}
 }
 
-// 负载率打平 → 取 id 最小的节点（保证确定性）。
-func TestAssignRegionTieBreaksBySmallestID(t *testing.T) {
+// 空闲名额打平 → 同档随机抽一台（不再固定 id 最小的）。
+func TestAssignRegionTieIsRandom(t *testing.T) {
 	s, db := newTestScheduler(t, &fakeLocker{})
 
 	addRegion(t, db, 71, "日本", 1)
@@ -56,8 +56,32 @@ func TestAssignRegionTieBreaksBySmallestID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("分配失败: %v", err)
 	}
-	if nodeID != 701 {
-		t.Fatalf("平局应取 id 最小的 701，实际 %d", nodeID)
+	if nodeID != 701 && nodeID != 702 {
+		t.Fatalf("应在 701/702 之间，实际 %d", nodeID)
+	}
+
+	// 同档随机：pickNode 纯函数循环 200 次应两台都出现过（未固定小 id）。
+	seen := map[int64]int{}
+	for i := 0; i < 200; i++ {
+		id, err := pickNode([]candidate{{id: 701, capacity: 100}, {id: 702, capacity: 100}})
+		if err != nil {
+			t.Fatalf("pickNode: %v", err)
+		}
+		seen[id]++
+	}
+	if seen[701] == 0 || seen[702] == 0 {
+		t.Fatalf("同档应随机抽两台，实际分布 %v", seen)
+	}
+}
+
+// 「空闲名额」是绝对值（capacity−bound）不是占比：cap1000 空 100 胜 cap100 空 50。
+func TestPickNodePrefersMoreAbsoluteFree(t *testing.T) {
+	id, err := pickNode([]candidate{{id: 1, capacity: 1000, bound: 900}, {id: 2, capacity: 100, bound: 50}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id != 1 {
+		t.Fatalf("绝对空闲 100 > 50 应选 1，实际 %d", id)
 	}
 }
 
@@ -165,8 +189,8 @@ func TestAssignRegionClearsLegacyInSameRegion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("分配失败: %v", err)
 	}
-	if nodeID != 411 {
-		t.Fatalf("平局应选 id 最小的 411，实际 %d", nodeID)
+	if nodeID != 411 && nodeID != 412 {
+		t.Fatalf("平局应随机落在 411/412，实际 %d", nodeID)
 	}
 	if n := scalarInt(t, db, "SELECT COUNT(*) FROM node_group_legacy WHERE user_id = 900 AND node_id IN (411, 412)"); n != 0 {
 		t.Fatalf("同组旧存量应清零，实际剩 %d 行", n)

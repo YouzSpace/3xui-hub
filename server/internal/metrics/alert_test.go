@@ -79,6 +79,19 @@ var alertDDL = []string{
 		PRIMARY KEY (user_id, node_id),
 		KEY idx_node (node_id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+	`CREATE TABLE users (
+		id bigint unsigned NOT NULL AUTO_INCREMENT,
+		plan_id bigint unsigned DEFAULT NULL,
+		enabled tinyint(1) NOT NULL DEFAULT 1,
+		deleted_at timestamp NULL DEFAULT NULL,
+		traffic_disabled_at timestamp NULL DEFAULT NULL,
+		expired_at timestamp NULL DEFAULT NULL,
+		traffic_limit bigint NOT NULL DEFAULT 0,
+		traffic_used bigint NOT NULL DEFAULT 0,
+		monthly_traffic_limit bigint NOT NULL DEFAULT 0,
+		monthly_traffic_used bigint NOT NULL DEFAULT 0,
+		PRIMARY KEY (id)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 }
 
 // openAlertTestDB 建一个干净的库 + 3 张表；连不上 MySQL 就 skip（打桩证明不了 SQL 口径）。
@@ -146,6 +159,9 @@ func alertSeedNode(t *testing.T, db *sql.DB, name string, capacity, regionID *in
 func alertSeedBindings(t *testing.T, db *sql.DB, nodeID int64, n int) {
 	t.Helper()
 	for uid := 1; uid <= n; uid++ {
+		if _, err := db.Exec("INSERT IGNORE INTO users (id, plan_id) VALUES (?, 1)", uid); err != nil {
+			t.Fatalf("插用户失败: %v", err)
+		}
 		if _, err := db.Exec("INSERT INTO user_nodes (user_id, node_id) VALUES (?, ?)", uid, nodeID); err != nil {
 			t.Fatalf("插绑定失败: %v", err)
 		}

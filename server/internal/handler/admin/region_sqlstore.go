@@ -242,7 +242,8 @@ func (s *regionSQLStore) RegionPorts(ctx context.Context, id uint64) ([]RegionPo
 // regionNodeQuery 是「地区节点 / 未归属节点」共用的列与统计口径。
 const regionNodeQuery = `
 	SELECT n.id, n.name, n.host, n.driver_type, n.status, n.capacity, n.region_id, n.dispatch_mode,
-	       (SELECT COUNT(*) FROM user_nodes un WHERE un.node_id = n.id) AS bound_users
+	       (SELECT COUNT(*) FROM user_nodes un JOIN users u ON u.id = un.user_id
+	        WHERE un.node_id = n.id AND ` + groupdispatch.UsableUserWhere + `) AS bound_users
 	FROM nodes n`
 
 // RegionNodes 返回某地区的节点（id 升序），并带上每个节点上的入站及其归属。
@@ -362,8 +363,11 @@ func (s *regionSQLStore) NodeTotals(ctx context.Context) (nodes, capacityTotal, 
 	err = s.db.QueryRowContext(ctx, `
 		SELECT (SELECT COUNT(*) FROM nodes),
 		       (SELECT SUM(capacity) FROM nodes),
-		       (SELECT COUNT(*) FROM user_nodes un INNER JOIN nodes n ON n.id = un.node_id WHERE n.capacity IS NOT NULL),
-		       (SELECT COUNT(DISTINCT un.user_id) FROM user_nodes un INNER JOIN nodes n ON n.id = un.node_id),
+		       (SELECT COUNT(*) FROM user_nodes un INNER JOIN nodes n ON n.id = un.node_id
+		         JOIN users u ON u.id = un.user_id
+		         WHERE n.capacity IS NOT NULL AND `+groupdispatch.UsableUserWhere+`),
+		       (SELECT COUNT(DISTINCT un.user_id) FROM user_nodes un INNER JOIN nodes n ON n.id = un.node_id
+		         JOIN users u ON u.id = un.user_id WHERE `+groupdispatch.UsableUserWhere+`),
 		       (SELECT COUNT(*) FROM nodes WHERE capacity IS NULL)`).
 		Scan(&nodes, &capacity, &capacityUsed, &userCount, &unlimitedNodes)
 	if err != nil {

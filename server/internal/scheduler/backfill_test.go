@@ -20,6 +20,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"sort"
 	"testing"
 )
 
@@ -57,19 +58,6 @@ func newBackfillScheduler(t *testing.T, caseName string) (*Scheduler, *sql.DB) {
 	t.Cleanup(func() { db.Close() })
 
 	for _, stmt := range testSchemaDDL {
-		mustExec(t, db, stmt)
-	}
-	// testSchemaDDL 的 users 只有分配要读的列；批量入组还要按「可正常使用」口径筛人，
-	// 用 ALTER 补齐（测试库是自建的，给真库升级用的是 ensureColumn，与这里无关）。
-	for _, stmt := range []string{
-		"ALTER TABLE users ADD COLUMN expired_at datetime DEFAULT NULL",
-		"ALTER TABLE users ADD COLUMN deleted_at timestamp NULL DEFAULT NULL",
-		"ALTER TABLE users ADD COLUMN traffic_disabled_at timestamp NULL DEFAULT NULL",
-		"ALTER TABLE users ADD COLUMN traffic_limit bigint NOT NULL DEFAULT 0",
-		"ALTER TABLE users ADD COLUMN traffic_used bigint NOT NULL DEFAULT 0",
-		"ALTER TABLE users ADD COLUMN monthly_traffic_used bigint NOT NULL DEFAULT 0",
-		"ALTER TABLE users ADD COLUMN monthly_traffic_limit bigint NOT NULL DEFAULT 0",
-	} {
 		mustExec(t, db, stmt)
 	}
 	return New(db, &fakeLocker{}), db
@@ -261,8 +249,25 @@ func TestBackfillDryMatchesInsert(t *testing.T) {
 		t.Fatalf("dry 与真实执行的计数必须一致: dry=%d/%d real=%d/%d",
 			dry.Assigned, dry.UsersDone, real.Assigned, real.UsersDone)
 	}
-	if fmt.Sprint(dry.ByNode) != fmt.Sprint(real.ByNode) {
-		t.Fatalf("dry 与真实执行的节点分布必须一致: dry=%+v real=%+v", dry.ByNode, real.ByNode)
+	// 节点同名容档随机挑，两次执行的逐节点分布可以不同；
+	// 但总数与覆盖节点集合必须一致（dry 与真实走同一条分配路径）。
+	if sum := func(bs []BackfillNodeCount) (n int) {
+		for _, b := range bs {
+			n += b.Count
+		}
+		return n
+	}; sum(dry.ByNode) != sum(real.ByNode) {
+		t.Fatalf("dry 与真实执行的节点绑定总数必须一致: dry=%+v real=%+v", dry.ByNode, real.ByNode)
+	}
+	if ids := func(bs []BackfillNodeCount) []int64 {
+		out := make([]int64, 0, len(bs))
+		for _, b := range bs {
+			out = append(out, b.NodeID)
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+		return out
+	}; fmt.Sprint(ids(dry.ByNode)) != fmt.Sprint(ids(real.ByNode)) {
+		t.Fatalf("dry 与真实执行的节点集合必须一致: dry=%+v real=%+v", dry.ByNode, real.ByNode)
 	}
 	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes"); n != 6 {
 		t.Fatalf("真实执行后应有 6 条绑定，实际 %d", n)

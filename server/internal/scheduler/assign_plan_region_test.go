@@ -272,9 +272,9 @@ func TestPruneClearsBindingsForIsolatedPlan(t *testing.T) {
 	}
 }
 
-// ─────────── 换套餐到合并套餐：绑定一条不删（默认组口径与普通套餐一致） ───────────
+// ─────────── 换套餐到合并套餐：旧绑定清空 → 重新分配（2026-12-14 口径） ───────────
 
-func TestPruneKeepsBindingsForMergedPlan(t *testing.T) {
+func TestPruneClearsBindingsForMergedPlanOnPlanChange(t *testing.T) {
 	s, db := newPlanRegionScheduler(t, "tomerged")
 
 	addRegion(t, db, 1, "香港", 1)
@@ -291,24 +291,29 @@ func TestPruneKeepsBindingsForMergedPlan(t *testing.T) {
 	}
 	equalInt64s(t, boundRegions(t, db, 905), []int64{1, 2}, "换套餐前的绑定")
 
-	// 换到合并套餐（勾严格组 + 含本地）→ 绑定保留。
+	// 换到合并套餐（勾严格组 + 含本地）→ 旧绑定全部清空，再由 Assign 重新分配。
 	addMergedPlan(t, db, 32, 9)
 	mustExec(t, db, "UPDATE users SET plan_id = ? WHERE id = ?", 32, 905)
 	pruned, err := s.PrunePlanRegions(context.Background(), 905)
 	if err != nil {
 		t.Fatalf("清理失败: %v", err)
 	}
-	if pruned != 0 {
-		t.Fatalf("合并套餐不应删绑定，实际删了 %d 条", pruned)
+	if pruned != 2 {
+		t.Fatalf("换套餐应清掉旧绑定 2 条，实际 %d 条", pruned)
 	}
-	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes WHERE user_id = 905"); n != 2 {
-		t.Fatalf("绑定应保留 2 条，实际 %d 行", n)
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes WHERE user_id = 905"); n != 0 {
+		t.Fatalf("绑定应清空，实际 %d 行", n)
 	}
+	// 紧接着 assign 会按新套餐重新分回每个默认组 1 台。
+	if _, err := s.Assign(context.Background(), 905); err != nil {
+		t.Fatalf("重新分配失败: %v", err)
+	}
+	equalInt64s(t, boundRegions(t, db, 905), []int64{1, 2}, "重新分配后应仍覆盖两个默认组")
 }
 
-// ─────────── 普通套餐清理时不删任何绑定（默认组仍靠它做每人 1 台） ───────────
+// ─────────── 普通套餐：换套餐同样清旧绑定 → 重新分配（2026-12-14 口径） ───────────
 
-func TestPruneKeepsBindingsForPlainPlan(t *testing.T) {
+func TestPruneClearsBindingsForPlainPlanOnPlanChange(t *testing.T) {
 	s, db := newPlanRegionScheduler(t, "plainprune")
 
 	addRegion(t, db, 1, "香港", 1)
@@ -323,8 +328,10 @@ func TestPruneKeepsBindingsForPlainPlan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("清理失败: %v", err)
 	}
-	if pruned != 0 {
-		t.Fatalf("普通套餐不应删除任何绑定，实际删了 %d 条", pruned)
+	if pruned != 2 {
+		t.Fatalf("换套餐应清两条旧绑定，实际 %d 条", pruned)
 	}
-	equalInt64s(t, boundRegions(t, db, 906), []int64{1, 2}, "绑定必须原样保留")
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes WHERE user_id = 906"); n != 0 {
+		t.Fatalf("绑定应清空，实际 %d 行", n)
+	}
 }

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"fmt"
 	"sort"
+
+	"controlhub-server/internal/groupdispatch"
 )
 
 // Balance 在一个地区内做均衡：把「已绑用户数超过 capacity」的节点上的用户，
@@ -67,9 +69,11 @@ type nodeStat struct {
 // 既不需要往外搬，也不该被当成均衡目标（它不参与容量约束）。
 func (s *Scheduler) regionNodeStats(ctx context.Context, regionID int64) ([]nodeStat, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT n.id, n.capacity, n.enabled, n.status, COUNT(un.user_id)
+		SELECT n.id, n.capacity, n.enabled, n.status,
+		       COUNT(CASE WHEN `+groupdispatch.UsableUserWhere+` THEN 1 END)
 		FROM nodes n
 		LEFT JOIN user_nodes un ON un.node_id = n.id
+		LEFT JOIN users u ON u.id = un.user_id
 		WHERE n.region_id = ? AND n.capacity IS NOT NULL
 		GROUP BY n.id, n.capacity, n.enabled, n.status
 		ORDER BY n.id`, regionID)
