@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"fmt"
 	"sort"
+	"time"
 
 	"controlhub-server/internal/groupdispatch"
+	"controlhub-server/internal/nodestore"
 )
 
 // Balance 在一个地区内做均衡：把「已绑用户数超过 capacity」的节点上的用户，
@@ -16,6 +18,8 @@ import (
 //     不是实际写入数，方便管理端预览时直接展示。
 //   - limit>0 时最多规划 / 执行 limit 个用户。
 //   - 只在被调用时执行，不做任何自动触发。
+//   - 真的搬了人之后给涉及的节点各递增一次 config_version（与 Migrate 同款），
+//     否则新节点要等 5 分钟对账才会重拉配置、旧节点上的 client 也不会立刻清掉。
 //
 // 目标节点按「剩余容量降序（平局 id 升序）」排定先后，依次填满；
 // 源节点内的用户按 user_id 升序取，保证同一份数据产出的计划稳定可复现。
@@ -33,6 +37,7 @@ func (s *Scheduler) Balance(ctx context.Context, regionID int64, dry bool, limit
 	}
 
 	moved := 0
+	bumped := make(map[int64]struct{})
 	for _, mv := range plan {
 		ok, err := moveUser(ctx, s.db, mv.UserID, mv.FromNodeID, mv.ToNodeID)
 		if err != nil {
@@ -49,9 +54,32 @@ func (s *Scheduler) Balance(ctx context.Context, regionID int64, dry bool, limit
 		}}); err != nil {
 			return moved, plan, err
 		}
+		bumped[mv.FromNodeID] = struct{}{}
+		bumped[mv.ToNodeID] = struct{}{}
 		moved++
 	}
+	if moved > 0 {
+		if err := s.bumpBalanceNodes(ctx, bumped); err != nil {
+			return moved, plan, err
+		}
+	}
 	return moved, plan, nil
+}
+
+// bumpBalanceNodes 给本次均衡里被搬动的节点各递增一次 config_version（node_id 升序）。
+func (s *Scheduler) bumpBalanceNodes(ctx context.Context, ids map[int64]struct{}) error {
+	sorted := make([]int64, 0, len(ids))
+	for id := range ids {
+		sorted = append(sorted, id)
+	}
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+	now := time.Now()
+	for _, id := range sorted {
+		if _, err := nodestore.BumpConfigVersion(ctx, s.db, id, now); err != nil {
+			return fmt.Errorf("均衡后递增节点 %d 配置版本失败: %w", id, err)
+		}
+	}
+	return nil
 }
 
 // nodeStat 是均衡用到的单节点状态。
@@ -165,13 +193,22 @@ func (s *Scheduler) planBalance(ctx context.Context, stats []nodeStat, limit int
 	return plan, nil
 }
 
-// nodeUserIDs 取某节点上的前 n 个用户（按 user_id 升序，保证确定性）。
+// nodeUserIDs 取某节点上「有效套餐用户」的前 n 个（按 user_id 升序，保证确定性）。
+//
+// 必须与 regionNodeStats 的 bound 口径一致（UsableUserWhere）：容量只数有效套餐用户，
+// 那往外搬的也必须是有效套餐用户 —— 否则会先搬走过期/禁用用户，
+// 超容量的有效用户一个没少，反复均衡也收敛不了。
 func (s *Scheduler) nodeUserIDs(ctx context.Context, nodeID int64, n int) ([]uint64, error) {
 	if n <= 0 {
 		return nil, nil
 	}
-	rows, err := s.db.QueryContext(ctx,
-		"SELECT user_id FROM user_nodes WHERE node_id = ? ORDER BY user_id LIMIT ?", nodeID, n)
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT un.user_id
+		FROM user_nodes un
+		JOIN users u ON u.id = un.user_id
+		WHERE un.node_id = ? AND `+groupdispatch.UsableUserWhere+`
+		ORDER BY un.user_id
+		LIMIT ?`, nodeID, n)
 	if err != nil {
 		return nil, fmt.Errorf("查询节点 %d 上的用户失败: %w", nodeID, err)
 	}
