@@ -29,6 +29,9 @@ type regionSQLStore struct {
 //
 // 两个子查询分别聚合「节点」「绑定」，再按 region_id LEFT JOIN 回地区：
 // 没有节点的地区统计全是 0（COALESCE），不会因为 INNER JOIN 丢行。
+//
+// 绑定口径与 NodeTotals / 告警 / 分配一致：只数「有效套餐用户」的绑定
+// （groupdispatch.UsableUserWhere），过期/禁用/软删/超量用户不算容量。
 func (s *regionSQLStore) RegionList(ctx context.Context) ([]RegionSummary, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT r.id, r.name, r.sort, r.strict,
@@ -42,7 +45,9 @@ func (s *regionSQLStore) RegionList(ctx context.Context) ([]RegionSummary, error
 		LEFT JOIN (
 			SELECT nd.region_id, COUNT(DISTINCT un.user_id) AS user_count, COUNT(*) AS bound_count
 			FROM nodes nd INNER JOIN user_nodes un ON un.node_id = nd.id
-			WHERE nd.region_id IS NOT NULL GROUP BY nd.region_id
+			JOIN users u ON u.id = un.user_id
+			WHERE nd.region_id IS NOT NULL AND `+groupdispatch.UsableUserWhere+`
+			GROUP BY nd.region_id
 		) u ON u.region_id = r.id
 		ORDER BY r.sort ASC, r.id ASC`)
 	if err != nil {

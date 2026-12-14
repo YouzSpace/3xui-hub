@@ -14,9 +14,10 @@ package admin
 //
 // 统计口径（三处必须一致，否则看板数字对不上）：
 //   - node_count     该地区节点数；
-//   - user_count     绑定到该地区节点的**去重用户数**（一人绑同区两台只算 1 人）；
+//   - user_count     绑定到该地区节点的**有效套餐用户去重人数**（一人绑同区两台只算 1 人；
+//     过期/禁用/软删/超量用户不算，口径见 groupdispatch.UsableUserWhere）；
 //   - capacity_total SUM(nodes.capacity)，capacity 为 NULL（不限）的节点不计入；
-//   - capacity_used  该地区节点上的绑定条数（user_nodes 行数，一节点一人一条）。
+//   - capacity_used  该地区节点上有效套餐用户的绑定条数（一节点一人一条）。
 
 import (
 	"context"
