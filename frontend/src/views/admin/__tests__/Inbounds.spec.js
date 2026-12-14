@@ -28,7 +28,6 @@ import Inbounds from '@/views/admin/Inbounds.vue'
 const NODES = [
   { id: 1, name: '香港-01', status: 'online', driver_type: 'xray', xray_version: '26.9.8' },
   { id: 2, name: '日本-02', status: 'offline', driver_type: 'xray', xray_version: '26.7.28' },
-  { id: 3, name: '3xui-面板', status: 'online', driver_type: '3x-ui' },
 ]
 
 // 入站 id 在两个节点上重复（=3）：跨服务器勾选/删除必须按「节点:入站」区分
@@ -201,7 +200,6 @@ describe('Inbounds.vue — 懒加载（默认只拉第一台）', () => {
     const wrapper = await mountPage()
     const heads = wrapper.findAll('.an-group-name').map((h) => h.text())
     expect(heads).toEqual(['香港-01'])
-    expect(wrapper.text()).not.toContain('3xui-面板')
     expect(wrapper.text()).not.toContain('hy2-56123') // 第二台的入站在没切过去之前不加载
   })
 
@@ -597,11 +595,10 @@ describe('Inbounds.vue — 两视图', () => {
     expect(wrapper.find('.an-table').exists()).toBe(true)
   })
 
-  it('卡片视图按服务器分组，全量后列出两台 xray 服务器（3x-ui 不参与）', async () => {
+  it('卡片视图按服务器分组，全量后列出两台服务器', async () => {
     const wrapper = await mountAll()
     const heads = wrapper.findAll('.an-group-name').map((h) => h.text())
     expect(heads).toEqual(['香港-01', '日本-02'])
-    expect(wrapper.text()).not.toContain('3xui-面板')
   })
 })
 

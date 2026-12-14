@@ -60,8 +60,6 @@ const searchQuery = ref(String(route.query.q ?? ''))
 const statusFilter = ref('all')
 // 地区筛选：'' = 全部；'none' = 未归属；其余是 region_id（字符串，避免 number/string 比较坑）
 const regionFilter = ref('')
-// 客户端类型：xray 裸内核 / 3x-ui 面板
-const clientFilter = ref('all')
 const sortKey = ref('default')
 const allNodes = ref([])
 
@@ -69,10 +67,6 @@ const statusFilterOptions = [
   { label: '全部状态', value: 'all' },
   { label: '在线', value: 'online' },
   { label: '离线', value: 'offline' },
-]
-const clientFilterOptions = [
-  { label: '全部客户端', value: 'all' },
-  { label: 'xray 裸内核', value: 'xray' },
 ]
 const sortOptions = [
   { label: '默认顺序', value: 'default' },
@@ -85,8 +79,7 @@ const isFiltering = computed(
   () =>
     Boolean(searchQuery.value.trim()) ||
     statusFilter.value !== 'all' ||
-    regionFilter.value !== '' ||
-    clientFilter.value !== 'all',
+    regionFilter.value !== '',
 )
 
 /** 名称 / 主机（含 IPv6）/ 备注是否命中搜索词（不区分大小写）。 */
@@ -106,13 +99,6 @@ const matchesRegion = (n) => {
   return String(id) === want
 }
 
-/** 客户端类型匹配：缺 driver_type 的按后端默认口径算 3x-ui。 */
-const matchesClient = (n) => {
-  const want = clientFilter.value
-  if (want === 'all') return true
-  return true
-}
-
 /** 当前要渲染的行：筛选（仅在过滤模式）+ 排序。默认顺序沿用后端（id 倒序）。 */
 const displayNodes = computed(() => {
   let list = isFiltering.value ? allNodes.value : nodes.value
@@ -120,7 +106,7 @@ const displayNodes = computed(() => {
     const q = searchQuery.value.trim()
     list = list.filter((n) => {
       if (statusFilter.value !== 'all' && n.status !== statusFilter.value) return false
-      if (!matchesRegion(n) || !matchesClient(n)) return false
+      if (!matchesRegion(n)) return false
       return !q || matchesSearch(n, q)
     })
   }
@@ -392,7 +378,7 @@ const load = async () => {
 
 // 搜索词 / 任一筛选变化：过滤态下重拉全量，页码拨回第 1 页（过滤结果不翻页）
 let searchTimer = null
-watch([searchQuery, statusFilter, regionFilter, clientFilter], () => {
+watch([searchQuery, statusFilter, regionFilter], () => {
   clearTimeout(searchTimer)
   searchTimer = setTimeout(() => {
     const q = searchQuery.value.trim()
@@ -750,11 +736,10 @@ const loadCerts = async () => {
     ])
     certs.value = certRes?.certificates || []
     const allNodes = nodeRes || []
-    const xrayNodes = allNodes.filter((n) => n.driver_type === 'xray')
-    // 并发拉每台 xray 节点的入站，统计 tls_cert_id → 节点名
+    // 并发拉每台节点的入站，统计 tls_cert_id → 节点名
     const refs = {}
     await Promise.all(
-      xrayNodes.map(async (n) => {
+      allNodes.map(async (n) => {
         try {
           const res = await adminApi.listXrayInbounds(n.id)
           for (const ib of res?.inbounds || []) {
@@ -891,7 +876,7 @@ const cardAddress = (n) => {
   return parts.length ? parts.join(' / ') : ''
 }
 
-/** 第二行的内核版本：xray 看内核版本，3x-ui 面板看面板驱动版本。 */
+/** 第二行的内核版本：没上报时显示「内核未上报」。 */
 const cardKernelText = (n) =>
   n?.xray_version || '内核未上报'
 
@@ -907,7 +892,7 @@ const cardConns = (n) => {
 /**
  * 活跃人数：agent 心跳上报的 active_users（窗口内有流量的用户数）。
  * 与 conns（TCP 连接数）不是一回事——一个用户可能开多条连接。
- * 取不到（旧 agent / 非 xray 节点）显示「—」，不写成 0。
+ * 取不到（旧 agent）显示「—」，不写成 0。
  */
 const cardActiveUsers = (n) => {
   const v = n?.agent?.active_users ?? n?.metrics?.active_users
@@ -955,7 +940,6 @@ onUnmounted(() => clearTimeout(searchTimer))
         <Input v-model="searchQuery" placeholder="搜索名称 / IP / 备注..." class="an-search" data-test="server-search" />
         <Select v-model="statusFilter" :options="statusFilterOptions" size="sm" wrapper-class="an-filter" data-test="status-filter" />
         <Select v-model="regionFilter" :options="regionFilterOptions" size="sm" wrapper-class="an-filter" data-test="region-filter" />
-        <Select v-model="clientFilter" :options="clientFilterOptions" size="sm" wrapper-class="an-filter" data-test="client-filter" />
         <Select v-model="sortKey" :options="sortOptions" size="sm" wrapper-class="an-filter" data-test="sort-select" />
         <Button variant="secondary" size="sm" @click="openCerts">
           <Icon name="key" :size="16" /> 证书
@@ -1031,7 +1015,6 @@ onUnmounted(() => clearTimeout(searchTimer))
             <span v-if="cardAddress(n)" class="an-card-addr mono" :title="cardAddress(n)">{{ cardAddress(n) }}</span>
             <span>{{ cardKernelText(n) }}</span>
             <span
-              v-if="n.driver_type === 'xray'"
               :class="['an-agent-ver', { 'is-outdated': rowAgentOutdated(n) }]"
               :title="rowAgentTitle(n)"
             >agent {{ n.agent_version || '未上报' }}</span>
@@ -1090,9 +1073,9 @@ onUnmounted(() => clearTimeout(searchTimer))
           <tbody>
             <tr v-for="n in displayNodes" :key="n.id" data-test="server-row" @click="openDetail(n)">
               <td class="an-status-cell">
-                <Badge v-if="n.driver_type === 'xray' && !hasInbounds(n)" variant="warning" dot>未建入站</Badge>
+                <Badge v-if="!hasInbounds(n)" variant="warning" dot>未建入站</Badge>
                 <Badge v-else :variant="statusVariant(n.status)" dot>{{ n.status === 'online' ? '在线' : n.status === 'offline' ? '离线' : n.status }}</Badge>
-                <span v-if="n.driver_type === 'xray' && n.lag_seconds > 60" class="an-muted"> 滞后 {{ n.lag_seconds }}s</span>
+                <span v-if="n.lag_seconds > 60" class="an-muted"> 滞后 {{ n.lag_seconds }}s</span>
               </td>
               <!-- flex 容器必须放 td 内部的 div：direct td { display:flex } 会让该单元格
                    退出表格列模型，表头/表体列宽对不上（v3.5.0 起的错位 bug）。 -->
@@ -1111,7 +1094,6 @@ onUnmounted(() => clearTimeout(searchTimer))
                 <div class="an-version">
                   <span class="an-version-kernel">{{ n.xray_version || '内核未上报' }}</span>
                   <span
-                    v-if="n.driver_type === 'xray'"
                     :class="['an-agent-ver', { 'is-outdated': rowAgentOutdated(n) }]"
                     :title="rowAgentTitle(n)"
                   >agent {{ n.agent_version || '未上报' }}</span>
@@ -1120,7 +1102,7 @@ onUnmounted(() => clearTimeout(searchTimer))
               <td>
                 <div class="an-online-cell">
                   <span class="an-online">{{ onlineText(n) }}</span>
-                  <span v-if="n.driver_type === 'xray' && (n.agent || n.metrics)" class="an-metrics">
+                  <span v-if="n.agent || n.metrics" class="an-metrics">
                     CPU {{ (n.agent?.cpu ?? n.metrics?.cpu) != null ? Math.round(n.agent?.cpu ?? n.metrics?.cpu) + '%' : '—' }} · 内存
                     {{ (n.agent?.mem ?? n.metrics?.mem) != null ? Math.round(n.agent?.mem ?? n.metrics?.mem) + '%' : '—' }} · 连接 {{ n.agent?.conns ?? '—' }}
                   </span>

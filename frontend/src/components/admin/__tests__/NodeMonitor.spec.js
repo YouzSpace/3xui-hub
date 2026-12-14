@@ -15,11 +15,12 @@ vi.mock('@/api/admin', () => ({ adminApi }))
 
 import NodeMonitor from '@/components/admin/NodeMonitor.vue'
 
-const panelNode = (overrides = {}) => ({
+// 基础节点：老 agent 只上报 cpu/内存，连接数/活跃/实时速率都是 null
+const basicNode = (overrides = {}) => ({
   id: 1,
   name: 'HK01',
   status: 'online',
-  driver_type: '3x-ui',
+  driver_type: 'xray',
   region: 'HK',
   latency: 42,
   metrics: { cpu: 10, mem: 20, conns: null, active_users: null, up_speed: null, down_speed: null, at: new Date().toISOString() },
@@ -66,9 +67,9 @@ afterEach(() => {
 describe('NodeMonitor.vue', () => {
   it('汇总卡 4 张：24h 流量 / CPU / 内存 / 实时速率；覆盖地区在「节点地区」卡右上角', async () => {
     const wrapper = await mountMonitor([
-      panelNode(),
+      basicNode(),
       xrayNode(),
-      panelNode({ id: 3, name: 'US01', status: 'offline', region: 'US', metrics: null }),
+      basicNode({ id: 3, name: 'US01', status: 'offline', region: 'US', metrics: null }),
     ])
 
     const values = wrapper.findAll('.sc-value').map((n) => n.text())
@@ -89,7 +90,7 @@ describe('NodeMonitor.vue', () => {
 
   it('平均 CPU / 内存只算在线节点，且没有读数时显示 — 而不是 0', async () => {
     const wrapper = await mountMonitor([
-      panelNode({ metrics: null }), // 在线但没有任何读数
+      basicNode({ metrics: null }), // 在线但没有任何读数
       xrayNode({ id: 2, status: 'offline', metrics: { cpu: 90, mem: 90, conns: 1, active_users: 0, up_speed: 0, down_speed: 0, at: new Date().toISOString() } }),
     ])
 
@@ -107,7 +108,7 @@ describe('NodeMonitor.vue', () => {
 
   it('节点卡片：地区名、状态、CPU/内存，缺失值显示 —', async () => {
     const wrapper = await mountMonitor([
-      panelNode({ metrics: { cpu: 88, mem: null, conns: null, active_users: null, up_speed: null, down_speed: null, at: new Date().toISOString() } }),
+      basicNode({ metrics: { cpu: 88, mem: null, conns: null, active_users: null, up_speed: null, down_speed: null, at: new Date().toISOString() } }),
     ])
 
     const card = wrapper.find('.nm-node')
@@ -120,7 +121,7 @@ describe('NodeMonitor.vue', () => {
 
   it('资源分级：≥90 标 critical，70–89 标 warn', async () => {
     const wrapper = await mountMonitor([
-      panelNode({ metrics: { cpu: 95, mem: 75, conns: null, active_users: null, up_speed: null, down_speed: null, at: new Date().toISOString() } }),
+      basicNode({ metrics: { cpu: 95, mem: 75, conns: null, active_users: null, up_speed: null, down_speed: null, at: new Date().toISOString() } }),
     ])
 
     const meters = wrapper.findAll('.nm-meter')
@@ -128,17 +129,17 @@ describe('NodeMonitor.vue', () => {
     expect(meters[1].classes()).toContain('is-warn')
   })
 
-  it('实时上下行只统计 xray 节点；全是面板节点时显示 —', async () => {
+  it('实时上下行只统计有上报值的在线节点；都没上报时显示 —', async () => {
     const withXray = await mountMonitor([xrayNode()])
     // 实时速率在汇总卡（.sc-value 第 4 张）的说明行里
     expect(withXray.findAll('.nm-note-line').at(-1).text()).toContain('↑ 上传 1.0 KB/s · ↓ 下载 2.0 KB/s')
 
-    const onlyPanel = await mountMonitor([panelNode()])
-    expect(onlyPanel.findAll('.nm-note-line').at(-1).text()).toContain('↑ 上传 — · ↓ 下载 —')
+    const onlyBasic = await mountMonitor([basicNode()])
+    expect(onlyBasic.findAll('.nm-note-line').at(-1).text()).toContain('↑ 上传 — · ↓ 下载 —')
   })
 
   it('拉取失败：显示数据中断横幅，并保留上一次数据不清空', async () => {
-    const wrapper = await mountMonitor([panelNode()])
+    const wrapper = await mountMonitor([basicNode()])
     expect(wrapper.find('.nm-banner').exists()).toBe(false)
     expect(wrapper.text()).toContain('HK01')
 
@@ -156,7 +157,7 @@ describe('NodeMonitor.vue', () => {
 
   it('每 5 秒轮询一次，标签页隐藏时跳过', async () => {
     vi.useFakeTimers()
-    adminApi.listNodes = vi.fn(() => Promise.resolve([panelNode()]))
+    adminApi.listNodes = vi.fn(() => Promise.resolve([basicNode()]))
     const wrapper = mount(NodeMonitor)
     await vi.advanceTimersByTimeAsync(0)
     expect(adminApi.listNodes).toHaveBeenCalledTimes(1)
@@ -177,7 +178,7 @@ describe('NodeMonitor.vue', () => {
   })
 
   it('地区列表来自地球的聚合，点一下把地球转过去', async () => {
-    const wrapper = await mountMonitor([panelNode(), xrayNode(), panelNode({ id: 3, name: 'HK02', status: 'offline', region: 'HK' })])
+    const wrapper = await mountMonitor([basicNode(), xrayNode(), basicNode({ id: 3, name: 'HK02', status: 'offline', region: 'HK' })])
 
     const items = wrapper.findAll('.nm-region-list button')
     expect(items.map((n) => n.text().replace(/\s+/g, ''))).toEqual(['中国香港1/2', '日本1/1'])
@@ -188,7 +189,7 @@ describe('NodeMonitor.vue', () => {
   })
 
   it('节点没有可识别地区时如实提示，不硬塞一个地区', async () => {
-    const wrapper = await mountMonitor([panelNode({ region: null })])
+    const wrapper = await mountMonitor([basicNode({ region: null })])
 
     expect(wrapper.text()).toContain('未识别地区')
     expect(wrapper.find('.nm-coverage').text()).toContain('1 个无法识别')

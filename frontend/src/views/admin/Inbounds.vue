@@ -170,7 +170,6 @@ const hopMinAgentVersion = ref('1.0.7')
 // nodeCache: nodeId -> { node, inbounds, outbounds, hopSupported, hopMinAgentVersion } | { error }
 const nodeCache = ref({})
 const nodeInFlight = new Map() // 同一台的并发请求合并成一个 promise
-const isXrayNode = (n) => n?.driver_type === 'xray'
 
 /** 拉一台服务器的入站 + 出站（带缓存 + 并发去重；失败降级成 error 条目，不拖垮整页）。 */
 const fetchNode = (n) => {
@@ -342,14 +341,14 @@ const apply = async (ids, { keepRows = false } = {}) => {
 const targetIds = computed(() => (serverFilter.value === 'all' ? [] : [serverFilter.value]))
 
 /**
- * 重拉服务器列表（xray 节点），返回新列表；失败时保持原列表并记下错误。
+ * 重拉服务器列表，返回新列表；失败时保持原列表并记下错误。
  * 节点列表里带 hop_supported / hop_min_agent_version：全部模式没有逐台入站响应可读，
  * 就用它们填 hop 能力表（单台模式随后由 fetchNode 的响应覆盖，判定口径相同）。
  */
 const loadNodes = async () => {
   try {
     const res = await adminApi.listNodes({ all: 1 })
-    const list = (Array.isArray(res) ? res : []).filter(isXrayNode)
+    const list = Array.isArray(res) ? res : []
     nodes.value = list
     const hopMap = { ...hopSupportedByNode.value }
     for (const n of list) {

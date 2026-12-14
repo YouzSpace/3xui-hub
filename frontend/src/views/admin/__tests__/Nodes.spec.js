@@ -131,15 +131,6 @@ describe('Nodes.vue — 行内 agent 角标渲染', () => {
     expect(noManifest.classes()).not.toContain('is-outdated')
     expect(noManifest.attributes('title')).toBe('面板还没拿到最新版本号（manifest 未加载）')
   })
-
-  it('非 xray 节点（3x-ui 面板）不渲染 agent 角标', async () => {
-    adminApi.listNodes = vi.fn(() => Promise.resolve([
-      { ...nodeBase, id: 9, name: '面板节点', driver_type: '3x-ui', host: 'p1.example.com', username: 'admin' },
-    ]))
-    const wrapper = await mountPage()
-
-    expect(rowOf(wrapper, '面板节点').find('.an-agent-ver').exists()).toBe(false)
-  })
 })
 
 /**
@@ -151,9 +142,9 @@ describe('Nodes.vue — 行内 agent 角标渲染', () => {
  */
 const REGION_NODES = [
   // 容量为 null = 不限（这就是变异测试要打的地方）
-  { ...nodeBase, id: 21, name: '港A', driver_type: '3x-ui', host: 'hk1.example.com', region_id: 7, bound_users: 3, capacity: null },
+  { ...nodeBase, id: 21, name: '港A', driver_type: 'xray', host: 'hk1.example.com', region_id: 7, bound_users: 3, capacity: null },
   // 容量有值：原样显示数字
-  { ...nodeBase, id: 22, name: '港B', driver_type: '3x-ui', host: 'hk2.example.com', region_id: 7, bound_users: 2, capacity: 50 },
+  { ...nodeBase, id: 22, name: '港B', driver_type: 'xray', host: 'hk2.example.com', region_id: 7, bound_users: 2, capacity: 50 },
   // 明确未归属（region_id = null）：全量下发
   { ...nodeBase, id: 23, name: '无地区', driver_type: 'xray', host: 'n9.example.com', region_id: null, bound_users: 0, capacity: null },
   // 老接口：三个字段全缺，一律「—」，不能崩也不能编
@@ -395,8 +386,8 @@ describe('Nodes.vue — 服务器详情弹窗 9 个操作', () => {
 
 describe('Nodes.vue — 列表搜索 / 状态筛选', () => {
   const LIST = [
-    { ...nodeBase, id: 41, name: '香港一号', host: 'hk1.example.com', status: 'online', driver_type: '3x-ui' },
-    { ...nodeBase, id: 42, name: '日本二号', host: 'jp.example.com', status: 'offline', driver_type: '3x-ui' },
+    { ...nodeBase, id: 41, name: '香港一号', host: 'hk1.example.com', status: 'online', driver_type: 'xray' },
+    { ...nodeBase, id: 42, name: '日本二号', host: 'jp.example.com', status: 'offline', driver_type: 'xray' },
   ]
 
   beforeEach(() => {
@@ -439,20 +430,20 @@ describe('Nodes.vue — 列表搜索 / 状态筛选', () => {
 
 /**
  * 服务器页补齐 剩余能力：
- * 地区 / 客户端类型筛选、流量排序、备注搜索、详情弹窗三个 tab 的内容。
+ * 地区筛选、流量排序、备注搜索、详情弹窗三个 tab 的内容。
  *
  * 守两件事：
  *  1. 新筛选维度真的参与过滤（不是只摆个下拉），且和搜索 / 分页的关系不变；
  *  2. 详情弹窗的「内核信息 / 监控卡片」只展示接口真给的字段 —— 缺数据必须写「未上报 / —」，
  *     不能让 undefined 或伪造的 0 漏到页面上。
  */
-describe('Nodes.vue — 地区 / 客户端类型筛选 + 流量排序', () => {
+describe('Nodes.vue — 地区筛选 + 流量排序', () => {
   const LIST = [
     { ...nodeBase, id: 51, name: '香港A', host: 'hk1.example.com', status: 'online', driver_type: 'xray', region_id: 7 },
-    { ...nodeBase, id: 52, name: '日本B', host: 'jp.example.com', status: 'offline', driver_type: '3x-ui', region_id: 8 },
+    { ...nodeBase, id: 52, name: '日本B', host: 'jp.example.com', status: 'offline', driver_type: 'xray', region_id: 8 },
     { ...nodeBase, id: 53, name: '无归属C', host: 'nz.example.com', status: 'online', driver_type: 'xray', region_id: null },
     { ...nodeBase, id: 54, name: '老字段D', host: 'old.example.com', status: 'online' },
-    { ...nodeBase, id: 55, name: '备注E', host: 'e.example.com', status: 'online', driver_type: '3x-ui', region_id: 7, remark: '备用线路' },
+    { ...nodeBase, id: 55, name: '备注E', host: 'e.example.com', status: 'online', driver_type: 'xray', region_id: 7, remark: '备用线路' },
   ]
 
   beforeEach(() => {
@@ -525,10 +516,10 @@ describe('Nodes.vue — 地区 / 客户端类型筛选 + 流量排序', () => {
     expect(names[0]).toContain('备注E')
   })
 
-  it('地区 / 客户端筛选生效时同样走全量（隐藏分页条）', async () => {
+  it('地区筛选生效时同样走全量（隐藏分页条）', async () => {
     const wrapper = await mountPage()
     expect(wrapper.find('.ch-pagination').exists()).toBe(true)
-    wrapper.vm.clientFilter = 'xray'
+    wrapper.vm.regionFilter = '7'
     await waitDebounce()
     expect(wrapper.find('.ch-pagination').exists()).toBe(false)
     expect(adminApi.listNodes).toHaveBeenCalledWith({ all: 1 })
