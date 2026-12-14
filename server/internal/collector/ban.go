@@ -258,6 +258,13 @@ func (c *Collector) toggleClient(ctx context.Context, userID int64, enable, book
 		mu sync.Mutex
 		wg sync.WaitGroup
 	)
+	// 逐入站可见性过滤：不能对「用户看不到的入站」也发 adu/rmu
+	//（US11 只有勾了家宽的 3 条入站归该用户；同机另 2 条普通入站属于别人的均衡组）。
+	visInbounds, visErr := c.VisibleInboundIDs(ctx, uint64(userID))
+	if visErr != nil {
+		c.logf_("查询可见入站失败，退回全节点开关 user=%d: %v", userID, visErr)
+		visInbounds = nil
+	}
 	sem := make(chan struct{}, toggleConcurrency)
 	for _, node := range reachable {
 		wg.Add(1)
@@ -265,7 +272,22 @@ func (c *Collector) toggleClient(ctx context.Context, userID int64, enable, book
 		go func(n nodeRow) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			ok, err := c.applyEnableOnNode(ctx, n, protocol, email, enable)
+			var inboundIDs []int64
+			if visInbounds != nil {
+				set := visInbounds[n.ID]
+				if len(set) == 0 {
+					// 该用户在这台节点没有任何可见入站 → 无需操作，按「已确认」计。
+					mu.Lock()
+					out.Confirmed++
+					mu.Unlock()
+					return
+				}
+				inboundIDs = make([]int64, 0, len(set))
+				for id := range set {
+					inboundIDs = append(inboundIDs, id)
+				}
+			}
+			ok, err := c.applyEnableOnNode(ctx, n, protocol, email, enable, inboundIDs)
 			if err != nil {
 				// 单节点异常已在内部归一成「未确认」，这里的 err 只用于记录。
 				c.logf_("切换 client 开关失败（node=%d user=%d enable=%v）: %v", n.ID, userID, enable, err)
@@ -369,11 +391,11 @@ func (c *Collector) forgetDisabledState(ctx context.Context, userID int64) error
 //     绝不能把网络故障当「关好了」（也不能当「没有这个人」）。
 //   - xray：指令通道（rmu/adu）入队即算确认 —— 与 PHP 的 enqueueRemove/enqueueAdd 同口径
 //     （入队失败才是未确认）。
-func (c *Collector) applyEnableOnNode(ctx context.Context, node nodeRow, protocol, email string, enable bool) (bool, error) {
+func (c *Collector) applyEnableOnNode(ctx context.Context, node nodeRow, protocol, email string, enable bool, inboundIDs []int64) (bool, error) {
 	// xray：指令通道（rmu/adu）入队即算确认 —— 与 PHP 的 enqueueRemove/enqueueAdd 同口径
 	// （入队失败才是未确认）。
 	driver := c.xrayDriver(node)
-	if err := driver.ToggleClient(ctx, email, enable); err != nil {
+	if err := driver.ToggleClientInbounds(ctx, email, enable, inboundIDs); err != nil {
 		return false, err
 	}
 	return true, nil

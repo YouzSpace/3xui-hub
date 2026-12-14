@@ -41,15 +41,17 @@ func (o *userPanelOps) ProvisionUser(ctx context.Context, user *admin.UserRow) e
 		return err
 	}
 
-	// 组级过滤：只给「该用户按套餐可见」的节点下发。
+	// 组级过滤：只给「该用户按套餐可见」的**入站**下发（逐入站口径，不是按节点）。
 	// 默认组是「每人 1 台（组内跟随）」—— 用户绑到 A 之后，可见集合只剩 A；
 	// 若不过滤，ProvisionUser 会遍历全部启用节点把 client/adu 推到同组其它机器，
 	// 表现就是「新建一个用户，整组都被下发了一遍」（线上问题）。
+	// 逐入站同样必要：US11 只对勾了 家宽 的人给 3 条家宽入站，同机另 2 条普通入站
+	// 属于美国精品均衡组（只该给绑了 US11 的人）—— 按节点放行会全部下发（越权）。
 	// 查不到可见范围时退回旧行为（全节点下发），宁可多推一次，也不能让人一个节点都连不上。
-	visible, verr := o.col.VisibleNodeIDs(ctx, user.ID)
+	visibleInbounds, verr := o.col.VisibleInboundIDs(ctx, user.ID)
 	if verr != nil {
-		o.logger.Printf("[userops] 查询可见节点失败，退回全节点下发 user=%d: %v", user.ID, verr)
-		visible = nil
+		o.logger.Printf("[userops] 查询可见入站失败，退回全节点下发 user=%d: %v", user.ID, verr)
+		visibleInbounds = nil
 	}
 
 	email := user.ClientEmail()
@@ -57,21 +59,29 @@ func (o *userPanelOps) ProvisionUser(ctx context.Context, user *admin.UserRow) e
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, userOpsConcurrency)
 	for _, nd := range drivers {
-		if visible != nil && !visible[nd.NodeID] {
-			continue
+		var inboundIDs []int64
+		if visibleInbounds != nil {
+			set := visibleInbounds[nd.NodeID]
+			if len(set) == 0 {
+				continue
+			}
+			inboundIDs = make([]int64, 0, len(set))
+			for id := range set {
+				inboundIDs = append(inboundIDs, id)
+			}
 		}
 		if nd.Xray == nil {
 			continue
 		}
 		wg.Add(1)
 		sem <- struct{}{}
-		go func(d *xray.Driver, nodeID int64) {
+		go func(d *xray.Driver, nodeID int64, ids []int64) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			if err := o.provisionXray(ctx, d, user, email); err != nil {
+			if err := o.provisionXray(ctx, d, user, email, ids); err != nil {
 				o.logger.Printf("[userops] provision xray 失败 user=%d node=%d: %v", user.ID, nodeID, err)
 			}
-		}(nd.Xray, nd.NodeID)
+		}(nd.Xray, nd.NodeID, inboundIDs)
 	}
 	wg.Wait()
 	return nil
@@ -127,6 +137,12 @@ func (o *userPanelOps) RebuildUserCredentials(ctx context.Context, user *admin.U
 	if err != nil {
 		return err
 	}
+	// 逐入站可见性：只对该用户可见的入站重建 client（同 ProvisionUser）。
+	visibleInbounds, verr := o.col.VisibleInboundIDs(ctx, user.ID)
+	if verr != nil {
+		o.logger.Printf("[userops] rebuild 查询可见入站失败，退回全节点下发 user=%d: %v", user.ID, verr)
+		visibleInbounds = nil
+	}
 	email := user.ClientEmail()
 	for _, nd := range drivers {
 		if nd.Xray == nil {
@@ -135,7 +151,18 @@ func (o *userPanelOps) RebuildUserCredentials(ctx context.Context, user *admin.U
 		if err := nd.Xray.DeleteClient(ctx, email, false); err != nil {
 			o.logger.Printf("[userops] rebuild 删除旧 xray client 失败 user=%d node=%d: %v", user.ID, nd.NodeID, err)
 		}
-		if err := o.provisionXray(ctx, nd.Xray, user, email); err != nil {
+		var inboundIDs []int64
+		if visibleInbounds != nil {
+			set := visibleInbounds[nd.NodeID]
+			if len(set) == 0 {
+				continue
+			}
+			inboundIDs = make([]int64, 0, len(set))
+			for id := range set {
+				inboundIDs = append(inboundIDs, id)
+			}
+		}
+		if err := o.provisionXray(ctx, nd.Xray, user, email, inboundIDs); err != nil {
 			o.logger.Printf("[userops] rebuild 新建 xray client 失败 user=%d node=%d: %v", user.ID, nd.NodeID, err)
 		}
 	}
@@ -143,8 +170,9 @@ func (o *userPanelOps) RebuildUserCredentials(ctx context.Context, user *admin.U
 }
 
 // provisionXray 给 xray 节点下发 adu 指令（对齐 XrayDriver::createClient）。
-func (o *userPanelOps) provisionXray(ctx context.Context, d *xray.Driver, user *admin.UserRow, email string) error {
+// inboundIDs 非 nil → 只对这些入站下发（逐入站可见性过滤后的子集）。
+func (o *userPanelOps) provisionXray(ctx context.Context, d *xray.Driver, user *admin.UserRow, email string, inboundIDs []int64) error {
 	// xray CreateClient 只需 email + uuid；Source 会从 users 表补齐其余字段
-	_, err := d.CreateClient(ctx, map[string]any{"email": email, "uuid": user.UUID}, nil)
+	_, err := d.CreateClient(ctx, map[string]any{"email": email, "uuid": user.UUID}, inboundIDs)
 	return err
 }
