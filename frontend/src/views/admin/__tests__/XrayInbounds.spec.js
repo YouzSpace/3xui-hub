@@ -129,3 +129,35 @@ describe('XrayInbounds.vue — serverNames 拦截联动（issue #57）', () => {
     wrapper.unmount()
   })
 })
+
+/**
+ * 分享弹窗接线回归盯防：
+ * 这页此前只接了 @edit/@delete/@hop，InboundTable 的「分享」按钮 emit share
+ * 没人听 —— 点击毫无反应且 console 不报错（用户在线上实测踩到）。
+ * 锁死：点分享必须打开弹窗，且弹窗里真的渲染出连接参数。
+ */
+describe('XrayInbounds.vue — 分享弹窗接线', () => {
+  it('点「分享」打开弹窗并渲染连接参数（getNode 取节点 host/name）', async () => {
+    adminApi.listXrayInbounds = vi.fn(() => Promise.resolve({
+      inbounds: [{
+        id: 7, tag: 'vless-443', protocol: 'vless', port: 443,
+        network: 'tcp', security: 'reality', enabled: true, client_targets: [],
+      }],
+    }))
+    adminApi.getNode = vi.fn(() => Promise.resolve({ id: 1, name: 'HK-01', host: '1.2.3.4' }))
+
+    const wrapper = await mountPage()
+    const shareBtn = wrapper.findAll('button').find((b) => b.attributes('title') === '分享')
+    expect(shareBtn, '列表里应有分享按钮').toBeTruthy()
+    await shareBtn.trigger('click')
+    await flushPromises()
+
+    expect(adminApi.getNode).toHaveBeenCalledWith(1)
+    const body = document.body
+    expect(body.textContent).toContain('分享 · vless-443')
+    expect(body.textContent).toContain('连接地址')
+    expect(body.textContent).toContain('1.2.3.4')
+
+    wrapper.unmount()
+  })
+})
