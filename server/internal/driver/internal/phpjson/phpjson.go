@@ -18,19 +18,6 @@ import (
 	"unicode/utf8"
 )
 
-// EncodeRequest 等价于 PHP json_encode($v)（默认 flags）。
-//
-// 支持 map[string]any / []any / string / bool / nil / 各整型 / float64 / json.Number。
-// map 的键按字典序输出 —— PHP 保持插入顺序，但 3x-ui 的请求体（client/inboundIds）
-// 对称解析，顺序不影响语义；这里不做保序结构，避免驱动层背一份有序 JSON 实现。
-func EncodeRequest(v any) ([]byte, error) {
-	var buf bytes.Buffer
-	if err := appendValue(&buf, v); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
-
 func appendValue(buf *bytes.Buffer, v any) error {
 	switch t := v.(type) {
 	case nil:
@@ -220,17 +207,4 @@ func Decode(body []byte) (any, error) {
 		return nil, err
 	}
 	return v, nil
-}
-
-// DecodeObject 解析为 JSON 对象；不是对象时返回错误（对齐 PHP 的 is_array 判定）。
-func DecodeObject(body []byte) (map[string]any, error) {
-	v, err := Decode(body)
-	if err != nil {
-		return nil, err
-	}
-	obj, ok := v.(map[string]any)
-	if !ok {
-		return nil, errors.New("not a JSON object")
-	}
-	return obj, nil
 }

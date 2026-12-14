@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -132,15 +131,6 @@ func (c *Collector) applyHealth(ctx context.Context, node nodeRow, status string
 		return fmt.Errorf("更新节点 #%d 健康状态失败: %w", node.ID, err)
 	}
 	return nil
-}
-
-// isUnknownColumn 判定 MySQL 1054（Unknown column）——对应 PHP 侧的 QueryException。
-func isUnknownColumn(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := err.Error()
-	return strings.Contains(msg, "1054") || strings.Contains(msg, "Unknown column")
 }
 
 func nullableFloat(f *float64) any {
@@ -329,14 +319,6 @@ func (c *Collector) monitorValues(ctx context.Context, node nodeRow) (*monitorSa
 		return nil, nil
 	}
 	return agent, nil
-}
-
-// nonNegativeIntPtr 校验驱动层已归一化的 *int64：nil 或负数 → nil，否则原样返回。
-func nonNegativeIntPtr(p *int64) *int64 {
-	if p == nil || *p < 0 {
-		return nil
-	}
-	return p
 }
 
 // xrayAgentSnapshot 读 driver_config.agent 的 net_total_up/down + cpu/mem（同一份快照）。

@@ -151,54 +151,6 @@ func (s *nodeSQLStore) boundUserSet(ctx context.Context, where string, args ...a
 	return out, rows.Err()
 }
 
-// AllUserIDs 返回**套餐现在还能用**的用户 id（建号任务的候选集）。
-//
-// 「还能用」= 有套餐 + 未过期 + 总量未超 + 当月未超，与封禁扫描器 banReasonAt 同判据。
-// 以前这里取全部用户：几万个过期/无套餐的人也被拆成 item 派下去，每个都要一次建号判断，
-// 白白浪费队列吞吐（线上表现为「新接节点初始化要跑很久」）。
-// 现在只取真正会建号的人；用户续费/重置流量后再跑初始化仍会被重新算进来。
-func (s *nodeSQLStore) AllUserIDs(ctx context.Context) ([]uint64, error) {
-	rows, err := s.db.QueryContext(ctx,
-		"SELECT id FROM users WHERE plan_id IS NOT NULL AND enabled = 1 "+
-			"AND (expired_at IS NULL OR expired_at > NOW()) "+
-			"AND (monthly_traffic_limit = 0 OR monthly_traffic_used < monthly_traffic_limit) "+
-			"AND (traffic_limit = 0 OR traffic_used < traffic_limit) "+
-			"ORDER BY id")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []uint64{}
-	for rows.Next() {
-		var id uint64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out = append(out, id)
-	}
-	return out, rows.Err()
-}
-
-func (s *nodeSQLStore) UserIDsWithPlanByProtocols(ctx context.Context, protocols []string) ([]uint64, error) {
-	// 有套餐的人全都要同步到新入站：用户全协议通用，不再按 protocol 过滤
-	// （按协议过滤会让「新加的 hy2 入站」只同步 vless 用户，其余人永远缺挂载）。
-	rows, err := s.db.QueryContext(ctx,
-		"SELECT id FROM users WHERE plan_id IS NOT NULL ORDER BY id")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []uint64{}
-	for rows.Next() {
-		var id uint64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out = append(out, id)
-	}
-	return out, rows.Err()
-}
-
 // ---- xray 入站 ----
 
 const xrayInboundColumns = `id, node_id, region_id, client_targets, tag, remark, protocol, port, listen, client_host, client_port, settings, stream_settings,

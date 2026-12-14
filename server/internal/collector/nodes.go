@@ -327,11 +327,6 @@ func parseClientEmail(email string) (int64, bool) {
 	return id, true
 }
 
-// errUnsupportedDriver 对齐 NodeDriverFactory 的 `Unsupported node driver: {type}`。
-func errUnsupportedDriver(driverType string) error {
-	return fmt.Errorf("Unsupported node driver: %s", driverType)
-}
-
 // NodeDriver 是启用节点的驱动句柄（供用户域下发复用，避免 handler 层自己构造驱动）。
 type NodeDriver struct {
 	NodeID int64

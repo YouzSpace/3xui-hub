@@ -97,15 +97,6 @@ func jsonCompactUnicode(v any) string {
 	return b.String()
 }
 
-// jsonCompact 等价于 PHP json_encode($v, JSON_UNESCAPED_SLASHES)（无缩进）。
-func jsonCompact(v any) string {
-	var b strings.Builder
-	if !writeJSON(&b, v, 0, false, true) {
-		return ""
-	}
-	return b.String()
-}
-
 // writeJSON 递归写出 JSON；pretty 为 true 时按 PHP 的 4 空格缩进规则。
 //
 // 返回 false 表示遇到不可编码的值（对应 PHP 的 json_encode 返回 false）。

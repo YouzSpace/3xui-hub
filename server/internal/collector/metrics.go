@@ -14,7 +14,6 @@ package collector
 import (
 	"context"
 	"math"
-	"time"
 
 	"controlhub-server/internal/metrics"
 )
@@ -53,10 +52,6 @@ func clampPercent(p float64) int {
 		return int(math.Round(p))
 	}
 }
-
-// metricsNodeTimeout 是单节点的取数上限：一台失联节点不该把一轮采样拖到超时，
-// 也不该让后面的节点排队等待。
-const metricsNodeTimeout = 30 * time.Second
 
 // SampleMetrics 对每个 enabled 节点采一次快照并写入 rec。
 //

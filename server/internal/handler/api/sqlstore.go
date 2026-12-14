@@ -3,14 +3,13 @@ package api
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
 	"time"
 
-	"controlhub-server/internal/crypto"
 	"controlhub-server/internal/groupdispatch"
-	"encoding/json"
 )
 
 // sqlStore 是 Store 的 database/sql 实现。
@@ -472,19 +471,6 @@ func parseIntJSONArray(raw sql.NullString) ([]int64, error) {
 		}
 	}
 	return out, nil
-}
-
-// decryptOptional 解密 nodes.password / nodes.api_key（Crypt::encryptString 密文）。
-// 明文存量/手工改库的情况按原样返回，与 Laravel accessor 的宽松口径一致。
-func decryptOptional(raw sql.NullString, appKey []byte) string {
-	if !raw.Valid || raw.String == "" {
-		return ""
-	}
-	plain, err := crypto.DecryptString(raw.String, appKey)
-	if err != nil {
-		return raw.String
-	}
-	return plain
 }
 
 // IsNoRows 让上层无需直接依赖 database/sql 判定「查无此行」。
