@@ -112,7 +112,7 @@ type Product struct {
 func (s *Service) ListProducts(ctx context.Context, client *Client, updatedAfter *time.Time, includeInactive bool) ([]Product, error) {
 	rows, err := s.db.QueryContext(ctx,
 		"SELECT id, name, price, type, months, monthly_traffic, period_traffic, total_traffic, "+
-			"is_active, updated_at FROM plans ORDER BY id")
+			"is_active, updated_at FROM plans WHERE deleted_at IS NULL ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
@@ -264,7 +264,7 @@ type Delivery struct {
 func (s *Service) GetOrder(ctx context.Context, client *Client, orderID uint64) (*OrderResult, error) {
 	row := s.db.QueryRowContext(ctx,
 		"SELECT o.id, o.order_no, COALESCE(o.api_order_no,''), o.status, o.amount, "+
-			"COALESCE(o.plan_id,0), COALESCE(p.name,''), COALESCE(u.email,''), o.created_at, o.paid_at "+
+			"COALESCE(o.plan_id,0), COALESCE(o.plan_name_snapshot, p.name, ''), COALESCE(u.email,''), o.created_at, o.paid_at "+
 			"FROM orders o "+
 			"LEFT JOIN plans p ON p.id = o.plan_id "+
 			"LEFT JOIN users u ON u.id = o.user_id "+
@@ -316,7 +316,7 @@ func (s *Service) ListOrders(ctx context.Context, clientID uint64, limit int) ([
 		limit = 50
 	}
 	q := "SELECT o.id, o.order_no, COALESCE(o.api_order_no,''), o.status, o.amount, " +
-		"COALESCE(o.plan_id,0), COALESCE(p.name,''), COALESCE(u.email,''), o.created_at, o.paid_at " +
+		"COALESCE(o.plan_id,0), COALESCE(o.plan_name_snapshot, p.name, ''), COALESCE(u.email,''), o.created_at, o.paid_at " +
 		"FROM orders o LEFT JOIN plans p ON p.id = o.plan_id LEFT JOIN users u ON u.id = o.user_id "
 	args := []any{}
 	if clientID > 0 {

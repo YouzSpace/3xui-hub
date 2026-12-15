@@ -407,6 +407,12 @@ func ensureSchema(db *sql.DB) error {
 		// 老套餐补 0（关闭）——旧行为是「价格 0 = 免费重置」，那个口子已按产品决定关闭，
 		// 站长显式打开并填价后用户才能自助重置。
 		{"plans", "reset_enabled", "tinyint(1) NOT NULL DEFAULT '0' COMMENT '允许用户自助重置流量（关闭则用户端不显示按钮）'"},
+		// 套餐软删除：管理员删套餐后先落这一列，已购用户照常使用；等最后一个用户
+		// 也不再引用该套餐时，由 planpurge 物理删除套餐行。
+		{"plans", "deleted_at", "timestamp NULL DEFAULT NULL COMMENT '管理员软删除时间，NULL=未删除'"},
+		// 套餐物理删除前，把订单引用的套餐名抄进快照再把 orders.plan_id 置空，
+		// 避免外键 ON DELETE CASCADE 连带删掉历史订单。
+		{"orders", "plan_name_snapshot", "varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '套餐被物理删除后保留的套餐名快照'"},
 		// 流量归档行冗余用户名：归档表刻意不带外键（节点删了行要留），用户被删后就只剩
 		// user_id 无法对账，所以删节点时把用户名一起抄一份。
 		{"user_traffic_daily_archive", "user_name", "varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '归档时的用户名（用户行可能随后删除）'"},

@@ -345,6 +345,23 @@ const activate = async (p) => {
   }
 }
 
+// 删除套餐：软删除（隐藏、不可再购买），已购用户不受影响；
+// 等所有用户都切换到其他套餐后，后台会自动彻底清除。
+/**
+ * @param {{ id: number, name: string }} p
+ * @returns {Promise<void>}
+ */
+const removePlan = async (p) => {
+  if (!confirm(`删除套餐「${p.name}」？\n\n已购用户仍可正常使用；等所有用户都切换到其他套餐后，会自动从列表和数据库中清除。`)) return
+  try {
+    await adminApi.deletePlan(p.id)
+    toast.success(`已删除「${p.name}」`)
+    await load()
+  } catch (e) {
+    toast.error(e.message || '删除失败')
+  }
+}
+
 onMounted(() => {
   load()
   loadRegions()
@@ -400,6 +417,7 @@ onMounted(() => {
                   <Button variant="ghost" size="sm" @click="openEdit(p)"><Icon name="edit" :size="14" /></Button>
                   <Button v-if="p.is_active" variant="ghost" size="sm" title="下架" @click="deactivate(p)"><Icon name="eye-off" :size="14" /></Button>
                   <Button v-else variant="ghost" size="sm" title="上架" @click="activate(p)"><Icon name="refresh" :size="14" /></Button>
+                  <Button variant="ghost" size="sm" title="删除" @click="removePlan(p)"><Icon name="trash" :size="14" /></Button>
                 </div>
               </td>
             </tr>

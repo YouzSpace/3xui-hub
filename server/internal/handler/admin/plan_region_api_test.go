@@ -42,6 +42,7 @@ var planRegion15DDL = []string{
 		third_party_sub_ids text COLLATE utf8mb4_unicode_ci,
 		created_at timestamp NULL DEFAULT NULL,
 		updated_at timestamp NULL DEFAULT NULL,
+		deleted_at timestamp NULL DEFAULT NULL,
 		plan_grants json DEFAULT NULL,
 		region_ids json DEFAULT NULL,
 		PRIMARY KEY (id)
