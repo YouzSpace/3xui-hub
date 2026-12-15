@@ -8,6 +8,7 @@ import (
 	"math"
 	"time"
 
+	"controlhub-server/internal/groupdispatch"
 	"controlhub-server/internal/nodestore"
 )
 
@@ -90,15 +91,89 @@ func (s *Scheduler) Migrate(ctx context.Context, fromNodeID, toNodeID int64, cou
 		case <-time.After(migrateBatchInterval):
 		}
 	}
+	// 老用户存量名单随迁（2026-12-14）：默认组节点整机退役（源节点绑定已全部搬空）时，
+	// 把该机上的存量名单搬到目标机 —— 存量是老用户保护，不搬的话老用户换机后就看不到新机了。
+	legacyMoved, legacyErr := s.moveLegacyWhenRetired(ctx, fromNodeID, toNodeID)
 	// 迁移后 bump（返工说明 3.4）：迁移只改 user_nodes，节点不会感知到配置变化。
 	// 两个节点各递增一次 config_version，让它们立刻重拉配置 —— 否则要等 5 分钟对账，
 	// 期间「旧机该删没删、新机该加没加」，用户可能连不上。
-	if moved > 0 {
+	if moved > 0 || legacyMoved > 0 {
 		if err := s.bumpMigratedNodes(ctx, fromNodeID, toNodeID); err != nil {
 			return moved, err
 		}
 	}
+	if legacyErr != nil {
+		return moved, legacyErr
+	}
 	return moved, nil
+}
+
+// moveLegacyWhenRetired 在源节点上的 user_nodes 绑定已全部搬空（整机退役）时，
+// 把该机在默认组的老用户存量名单搬到目标机。
+//
+// 为什么：node_group_legacy 是「老用户保护」的存量名单，维度是**单台机器**。
+// 换服务器（源机不要了 → 同组迁到新机）时如果只搬 user_nodes、不搬存量，
+// 老用户在订阅里本来就看得见这台机器，换机后会永远看不到新机（新机存量名单为空）。
+//
+// 只在两个条件同时满足时才搬：
+//   - 源节点上没有任何 user_nodes 绑定：部分迁移时源机还要继续服务，不动存量；
+//   - 源节点属于默认组（region 非 NULL 且 strict=0）：裸机全量下发、严格组靠套餐勾选，
+//     都不使用存量名单。
+//
+// 已在本组绑过其它机器的用户不写存量（与 LegacyUserSet / SnapshotNodeViewers 同口径）；
+// 目标机可能已有存量行（INSERT IGNORE 幂等）。返回新写入目标机的存量行数。
+func (s *Scheduler) moveLegacyWhenRetired(ctx context.Context, fromNodeID, toNodeID int64) (int64, error) {
+	var bound int64
+	if err := s.db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM user_nodes WHERE node_id = ?", fromNodeID).Scan(&bound); err != nil {
+		return 0, fmt.Errorf("查询源节点残留绑定失败: %w", err)
+	}
+	if bound > 0 {
+		return 0, nil
+	}
+
+	var (
+		region sql.NullInt64
+		strict bool
+	)
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT n.region_id, COALESCE(r.strict, 0)
+		FROM nodes n LEFT JOIN regions r ON r.id = n.region_id
+		WHERE n.id = ?`, fromNodeID).Scan(&region, &strict); err != nil {
+		return 0, fmt.Errorf("查询源节点分组失败: %w", err)
+	}
+	if !region.Valid || strict {
+		return 0, nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("开启存量名单迁移事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, `
+		INSERT IGNORE INTO node_group_legacy (node_id, user_id)
+		SELECT ?, l.user_id
+		FROM node_group_legacy l
+		WHERE l.node_id = ?
+		  AND NOT EXISTS (
+			SELECT 1 FROM user_nodes un
+			JOIN nodes n2 ON n2.id = un.node_id
+			WHERE un.user_id = l.user_id AND n2.region_id = ?
+		  )`, toNodeID, fromNodeID, region.Int64)
+	if err != nil {
+		return 0, fmt.Errorf("写目标节点存量名单失败: %w", err)
+	}
+	copied, _ := res.RowsAffected()
+	if _, err := tx.ExecContext(ctx,
+		"DELETE FROM node_group_legacy WHERE node_id = ?", fromNodeID); err != nil {
+		return 0, fmt.Errorf("清源节点存量名单失败: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("提交存量名单迁移失败: %w", err)
+	}
+	return copied, nil
 }
 
 // ensureSameGroup 校验源 / 目标节点归属同一个组（region_id 相同；都 NULL 也算同组）。
@@ -236,9 +311,10 @@ func (s *Scheduler) targetMigrateLimit(ctx context.Context, toNodeID int64, coun
 		bound    int64
 	)
 	err := s.db.QueryRowContext(ctx, `
-		SELECT n.capacity, COUNT(un.user_id)
+		SELECT n.capacity, COUNT(CASE WHEN `+groupdispatch.UsableUserWhere+` THEN 1 END)
 		FROM nodes n
 		LEFT JOIN user_nodes un ON un.node_id = n.id
+		LEFT JOIN users u ON u.id = un.user_id
 		WHERE n.id = ?
 		GROUP BY n.id, n.capacity`, toNodeID).Scan(&capacity, &bound)
 	if err != nil {

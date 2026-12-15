@@ -19,6 +19,8 @@ import (
 	"database/sql"
 	"fmt"
 	"sort"
+
+	"controlhub-server/internal/groupdispatch"
 )
 
 const (
@@ -95,7 +97,8 @@ func CountAlerts(alerts []Alert) AlertCounts {
 func computeNodeAlerts(ctx context.Context, db *sql.DB) ([]Alert, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT n.id, n.name, n.capacity,
-		       (SELECT COUNT(*) FROM user_nodes un WHERE un.node_id = n.id) AS bound_users
+		       (SELECT COUNT(*) FROM user_nodes un JOIN users u ON u.id = un.user_id
+		        WHERE un.node_id = n.id AND `+groupdispatch.UsableUserWhere+`) AS bound_users
 		FROM nodes n
 		WHERE n.capacity IS NOT NULL AND n.capacity > 0
 		ORDER BY n.id ASC`)
@@ -135,7 +138,8 @@ func computeRegionAlerts(ctx context.Context, db *sql.DB) ([]Alert, error) {
 		SELECT r.id, r.name, SUM(n.capacity) AS capacity,
 		       (SELECT COUNT(*) FROM user_nodes un
 		        INNER JOIN nodes nd ON nd.id = un.node_id
-		        WHERE nd.region_id = r.id) AS bound_users
+		        JOIN users u ON u.id = un.user_id
+		        WHERE nd.region_id = r.id AND `+groupdispatch.UsableUserWhere+`) AS bound_users
 		FROM regions r
 		INNER JOIN nodes n ON n.region_id = r.id
 		WHERE n.capacity IS NOT NULL AND n.capacity > 0

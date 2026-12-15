@@ -4,12 +4,10 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"sync"
 	"time"
 
 	"controlhub-server/internal/config"
-	"controlhub-server/internal/crypto"
 )
 
 // App 持有跨 handler 共享的依赖（DB 连接池、配置、session）。
@@ -29,26 +27,6 @@ func NewApp(db *sql.DB, cfg *config.Config) *App {
 
 // Session 返回 session store（供登录 handler 写入、中间件读取）。
 func (a *App) Session() *SessionStore { return a.session }
-
-// DecryptNodeSecret 解密 nodes.driver_config JSON 里的 node_secret 字段
-// （driver_config 整体是 JSON 文本，node_secret 是 Crypt::encryptString 的密文）。
-// 返回空串表示该节点没有密钥或密文无法解密。
-func (a *App) DecryptNodeSecret(driverConfig sql.NullString) string {
-	if !driverConfig.Valid || driverConfig.String == "" {
-		return ""
-	}
-	var cfg struct {
-		NodeSecret string `json:"node_secret"`
-	}
-	if err := json.Unmarshal([]byte(driverConfig.String), &cfg); err != nil || cfg.NodeSecret == "" {
-		return ""
-	}
-	plain, err := crypto.DecryptString(cfg.NodeSecret, a.Cfg.AppKey)
-	if err != nil {
-		return ""
-	}
-	return plain
-}
 
 // SessionEntry 是一个管理端会话的完整状态（安全审计 6.5）。
 //

@@ -14,9 +14,10 @@ package admin
 //
 // 统计口径（三处必须一致，否则看板数字对不上）：
 //   - node_count     该地区节点数；
-//   - user_count     绑定到该地区节点的**去重用户数**（一人绑同区两台只算 1 人）；
+//   - user_count     绑定到该地区节点的**有效套餐用户去重人数**（一人绑同区两台只算 1 人；
+//     过期/禁用/软删/超量用户不算，口径见 groupdispatch.UsableUserWhere）；
 //   - capacity_total SUM(nodes.capacity)，capacity 为 NULL（不限）的节点不计入；
-//   - capacity_used  该地区节点上的绑定条数（user_nodes 行数，一节点一人一条）。
+//   - capacity_used  该地区节点上有效套餐用户的绑定条数（一节点一人一条）。
 
 import (
 	"context"
@@ -93,25 +94,6 @@ type RegionPort struct {
 	Protocol string
 	Port     int64
 	Enabled  bool
-}
-
-// RegionOverview 是调度看板首屏数据。
-//
-// 口径（与卡片一一对应，不能再混用绑定行数）：
-//   - NodeTotal     节点总数；
-//   - CapacityTotal 有上限节点的容量合计（capacity 为 NULL 的不计）；
-//   - CapacityUsed  这些有上限节点上的绑定席位（不含不限容量节点），与 CapacityTotal 同范围；
-//   - BoundUsers    去重绑定用户数（一人绑多地区只算 1）；
-//   - UnlimitedNodes 无上限（不限容量）的节点数，前端据此说明「N 台未计入使用率」。
-type RegionOverview struct {
-	NodeTotal      int64
-	CapacityTotal  int64
-	CapacityUsed   int64
-	BoundUsers     int64
-	UnlimitedNodes int64
-	Regions        []RegionSummary
-	// UnassignedNodes 是 region_id IS NULL 的节点（不参与地区过滤、全量下发的老节点）。
-	UnassignedNodes []RegionNode
 }
 
 // RegionStore 是地区域对数据库的全部依赖（SQL 见 region_sqlstore.go）。

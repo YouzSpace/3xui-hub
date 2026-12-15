@@ -38,14 +38,14 @@ func addOnlineNode(t *testing.T, db *sql.DB, id, regionID uint64) {
 	}
 	if _, err := db.Exec(
 		`INSERT INTO nodes (id, name, host, port, enabled, status, driver_type, latency, region_id)
-		 VALUES (?, ?, ?, 443, 1, 'online', '3x-ui', 20, ?)`,
+		 VALUES (?, ?, ?, 443, 1, 'online', 'xray', 20, ?)`,
 		id, fmt.Sprintf("节点%02d", id), fmt.Sprintf("10.0.0.%d", id), region,
 	); err != nil {
 		t.Fatalf("插入节点 %d 失败: %v", id, err)
 	}
 	if _, err := db.Exec(
-		`INSERT INTO node_inbounds (node_id, protocol, inbound_id) VALUES (?, 'vless', ?)`,
-		id, 1000+id,
+		`INSERT INTO xray_inbounds (node_id, tag, protocol, port, enabled) VALUES (?, ?, 'vless', 443, 1)`,
+		id, fmt.Sprintf("in-%d", id),
 	); err != nil {
 		t.Fatalf("插入节点 %d 入站失败: %v", id, err)
 	}

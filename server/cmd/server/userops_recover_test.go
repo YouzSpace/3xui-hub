@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"controlhub-server/internal/collector"
-	"controlhub-server/internal/driver/threexui"
+	"controlhub-server/internal/driver/xray"
 	"controlhub-server/internal/handler/admin"
 )
 
@@ -53,6 +53,14 @@ func (c *useropsFakeConn) QueryContext(_ context.Context, query string, args []d
 			vals = append(vals, []driver.Value{id})
 		}
 		return &useropsFakeRows{cols: []string{"id"}, vals: vals}, nil
+	case strings.Contains(query, "FROM xray_inbounds"):
+		// 逐入站可见性：每台节点造一条入站，否则 ProvisionUser 会跳过整台节点。
+		cols := []string{"id", "node_id", "region_id", "n_region_id", "dispatch_mode"}
+		var vals [][]driver.Value
+		for i, id := range st.nodeIDs {
+			vals = append(vals, []driver.Value{int64(100 + i), id, nil, nil, "all"})
+		}
+		return &useropsFakeRows{cols: cols, vals: vals}, nil
 	default:
 		return nil, driver.ErrSkip
 	}
@@ -132,11 +140,11 @@ func TestProvisionDriversRecoversPerNodePanic(t *testing.T) {
 	user := &admin.UserRow{ID: 7, Enabled: true}
 
 	drivers := []collector.NodeDriver{
-		{NodeID: 1, Status: "online", ThreeX: &threexui.Client{}},
-		{NodeID: 2, Status: "online", ThreeX: &threexui.Client{}},
+		{NodeID: 1, Xray: &xray.Driver{}},
+		{NodeID: 2, Xray: &xray.Driver{}},
 	}
 	var called atomic.Int64
-	provision := func(_ context.Context, nd collector.NodeDriver, _ *admin.UserRow, _ string) {
+	provision := func(_ context.Context, nd collector.NodeDriver, _ *admin.UserRow, _ string, _ []int64) {
 		if nd.NodeID == 1 {
 			panic("模拟 provision panic")
 		}

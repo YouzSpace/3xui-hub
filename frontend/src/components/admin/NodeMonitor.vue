@@ -3,9 +3,9 @@
  * 节点监控区块（仪表盘用）：汇总卡 + 地球/实时网络 + 节点卡片。
  *
  * 数据源：复用现有的 GET /admin-api/nodes?all=1（不新增接口），5 秒轮询一次。
- * 两种节点的数据新鲜度不同，如实显示、不假装实时：
- *   - xray 裸内核节点：agent 每 5 秒上报（cpu/内存/连接数/活跃用户/实时上下行）
- *   - 3x-ui 面板节点：健康检查每 5 分钟一次（只有 cpu/内存），卡片上标「x 分钟前」
+ * 数据新鲜度如实显示、不假装实时：
+ *   - agent 每 5 秒上报（cpu/内存/连接数/活跃用户/实时上下行）；
+ *   - 老 agent 只有 cpu/内存时其余字段显示「—」，卡片上标「x 分钟前」。
  *
  * 实时曲线是**本次浏览观测**：每轮把当前值记一个点，只保留最近 5 分钟，刷新即清空。
  * 不落库、不做历史 —— 历史趋势需要服务端采样表，是另一件事。
@@ -417,11 +417,11 @@ onBeforeUnmount(() => {
             <p>
               <span class="nm-node-sub">
                 {{ node.region ? regionName(node.region) : '未识别地区' }} ·
-                {{ node.driver_type === 'xray' ? 'xray 节点' : '面板节点' }}
+                xray 节点
               </span>
               <!-- agent 版本挂在副标题这一行的右端：点 + 版本号作为一组右对齐，
                    与 manifest 不一致时版本号标黄。 -->
-              <span v-if="node.driver_type === 'xray'" class="nm-agent-group">
+              <span class="nm-agent-group">
                 <span class="nm-agent-sep" aria-hidden="true">·</span>
                 <span
                   :class="['nm-agent', { 'is-outdated': agentOutdated(node) }]"
@@ -449,11 +449,10 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="nm-node-foot">
-          <span v-if="node.driver_type === 'xray'">
+          <span>
             连接 {{ node.metrics?.conns ?? '—' }} · 活跃 {{ node.metrics?.active_users ?? '—' }}
           </span>
-          <span v-else>延迟 {{ node.latency }}ms</span>
-          <span v-if="node.driver_type === 'xray'">
+          <span>
             ↑ {{ formatSpeed(node.metrics?.up_speed) }} ↓ {{ formatSpeed(node.metrics?.down_speed) }}
           </span>
           <span class="nm-fresh">{{ relativeTime(node.metrics?.at, now) }}</span>

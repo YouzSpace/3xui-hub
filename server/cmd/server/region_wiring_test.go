@@ -107,6 +107,14 @@ CREATE TABLE node_group_legacy (
 CREATE TABLE users (
   id bigint unsigned NOT NULL AUTO_INCREMENT,
   plan_id bigint unsigned DEFAULT NULL,
+  enabled tinyint(1) NOT NULL DEFAULT 1,
+  deleted_at timestamp NULL DEFAULT NULL,
+  traffic_disabled_at timestamp NULL DEFAULT NULL,
+  expired_at timestamp NULL DEFAULT NULL,
+  traffic_limit bigint NOT NULL DEFAULT 0,
+  traffic_used bigint NOT NULL DEFAULT 0,
+  monthly_traffic_limit bigint NOT NULL DEFAULT 0,
+  monthly_traffic_used bigint NOT NULL DEFAULT 0,
   PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -192,7 +200,7 @@ func openWiringDB(t *testing.T) *sql.DB {
 func TestAssignWritesUserNodesWithoutRedis(t *testing.T) {
 	db := openWiringDB(t)
 
-	// 一个地区、两台在线节点：按「已绑/capacity」升序选，两台 capacity 都 NULL → 取 id 最小的。
+	// 一个地区、两台在线节点：两台 capacity 都 NULL（空闲最多的一档）→ 同档随机抽一台。
 	if _, err := db.Exec("INSERT INTO regions (id, name, sort) VALUES (1, '默认', 0)"); err != nil {
 		t.Fatalf("插入地区失败: %v", err)
 	}
@@ -212,16 +220,17 @@ func TestAssignWritesUserNodesWithoutRedis(t *testing.T) {
 	if err != nil {
 		t.Fatalf("分配失败: %v", err)
 	}
-	if len(assigned) != 1 || assigned[0].RegionID != 1 || assigned[0].NodeID != 11 {
-		t.Fatalf("分配结果 = %+v，期望 [{RegionID:1 NodeID:11}]（平局取 id 最小的节点）", assigned)
+	if len(assigned) != 1 || assigned[0].RegionID != 1 ||
+		(assigned[0].NodeID != 11 && assigned[0].NodeID != 12) {
+		t.Fatalf("分配结果 = %+v，期望 [{RegionID:1 NodeID:11 或 12}]（同档随机挑一台）", assigned)
 	}
 
 	var nodeID int64
 	if err := db.QueryRow("SELECT node_id FROM user_nodes WHERE user_id = ?", userID).Scan(&nodeID); err != nil {
 		t.Fatalf("user_nodes 里没有绑定记录（接线没生效）: %v", err)
 	}
-	if nodeID != 11 {
-		t.Fatalf("绑定节点 = %d，期望 11", nodeID)
+	if nodeID != assigned[0].NodeID {
+		t.Fatalf("绑定节点 = %d，与分配结果 %d 不一致", nodeID, assigned[0].NodeID)
 	}
 	t.Logf("第一次分配后 user_nodes: user_id=%d node_id=%d", userID, nodeID)
 

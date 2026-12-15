@@ -35,7 +35,7 @@ func TestIsOffValue(t *testing.T) {
 // TestConditionChecker_UnconditionalAlwaysTrue：没有条件的任务必须恒 true（永不隐藏）。
 func TestConditionChecker_UnconditionalAlwaysTrue(t *testing.T) {
 	chk := ConditionChecker(nil)
-	for _, name := range []string{NameTrafficSync, NameBanCheck, NameHealthCheck, NameDBBackup} {
+	for _, name := range []string{NameBanCheck, NameHealthCheck, NameDBBackup} {
 		ok, err := chk(context.Background(), name)
 		if err != nil || !ok {
 			t.Errorf("无条件任务 %s 应恒 true，得到 ok=%v err=%v", name, ok, err)

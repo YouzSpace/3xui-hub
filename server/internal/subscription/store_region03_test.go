@@ -34,7 +34,7 @@ var region03SchemaDDL = []string{
 		password text COLLATE utf8mb4_unicode_ci,
 		api_key text COLLATE utf8mb4_unicode_ci,
 		enabled tinyint(1) NOT NULL DEFAULT '1',
-		driver_type varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '3x-ui',
+		driver_type varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'xray',
 		driver_config json DEFAULT NULL,
 		verify_ssl tinyint(1) NOT NULL DEFAULT '0',
 		status varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'offline',
@@ -150,10 +150,10 @@ func (f *region03Fixture) addNode(t *testing.T, id int64, name, status string) {
 	t.Helper()
 	host := fmt.Sprintf("10.0.0.%d", id)
 	mustExec(t, f.db,
-		"INSERT INTO nodes (id, name, host, port, driver_type, status, enabled) VALUES (?, ?, ?, 443, '3x-ui', ?, 1)",
+		"INSERT INTO nodes (id, name, host, port, driver_type, status, enabled) VALUES (?, ?, ?, 443, 'xray', ?, 1)",
 		id, name, host, status)
 	mustExec(t, f.db,
-		"INSERT INTO node_inbounds (node_id, protocol, inbound_id) VALUES (?, 'vless', ?)", id, id)
+		"INSERT INTO xray_inbounds (node_id, tag, protocol, port, enabled) VALUES (?, ?, 'vless', 443, 1)", id, fmt.Sprintf("in-%d", id))
 }
 
 // addGroupNode 插一个已归属地区的节点（3x-ui + node_inbounds）。
@@ -161,10 +161,10 @@ func (f *region03Fixture) addGroupNode(t *testing.T, id int64, name, status stri
 	t.Helper()
 	host := fmt.Sprintf("10.1.0.%d", id)
 	mustExec(t, f.db,
-		"INSERT INTO nodes (id, name, host, port, driver_type, status, enabled, region_id) VALUES (?, ?, ?, 443, '3x-ui', ?, 1, ?)",
+		"INSERT INTO nodes (id, name, host, port, driver_type, status, enabled, region_id) VALUES (?, ?, ?, 443, 'xray', ?, 1, ?)",
 		id, name, host, status, regionID)
 	mustExec(t, f.db,
-		"INSERT INTO node_inbounds (node_id, protocol, inbound_id) VALUES (?, 'vless', ?)", id, id)
+		"INSERT INTO xray_inbounds (node_id, tag, protocol, port, enabled) VALUES (?, ?, 'vless', 443, 1)", id, fmt.Sprintf("in-%d", id))
 }
 
 // addFullNode 插一个旧式 dispatch_mode='full' 的裸机（兼容用例）。
@@ -172,10 +172,10 @@ func (f *region03Fixture) addFullNode(t *testing.T, id int64, name, status strin
 	t.Helper()
 	host := fmt.Sprintf("10.2.0.%d", id)
 	mustExec(t, f.db,
-		"INSERT INTO nodes (id, name, host, port, driver_type, status, enabled, dispatch_mode) VALUES (?, ?, ?, 443, '3x-ui', ?, 1, 'full')",
+		"INSERT INTO nodes (id, name, host, port, driver_type, status, enabled, dispatch_mode) VALUES (?, ?, ?, 443, 'xray', ?, 1, 'full')",
 		id, name, host, status)
 	mustExec(t, f.db,
-		"INSERT INTO node_inbounds (node_id, protocol, inbound_id) VALUES (?, 'vless', ?)", id, id)
+		"INSERT INTO xray_inbounds (node_id, tag, protocol, port, enabled) VALUES (?, ?, 'vless', 443, 1)", id, fmt.Sprintf("in-%d", id))
 }
 
 // addRegion 建地区（strict=true 即严格组）。

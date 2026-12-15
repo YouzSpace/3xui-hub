@@ -425,9 +425,9 @@ func TestStd02ReconcileEnableLogsSummary(t *testing.T) {
 	r := std02Runner(t, db, now, CommandDeps{
 		ReconcileNodes: func(context.Context, bool, int) (ReconcileSummary, error) {
 			return ReconcileSummary{
-				Nodes: 3, Users: 10, Probed: 0, ProbeFailed: 2,
-				DriftEarlyCut: 1, DriftFixed: 1, BareBumped: 1, BareMismatch: 1,
-				ForeignNames: []string{"someoneelse"}, SnapshotBy: "commands",
+				Nodes: 3, Users: 10, Probed: 8, Unknown: 2,
+				BareBumped: 1, BareMismatch: 1,
+				ForeignNames: []string{"someoneelse"}, SnapshotBy: "client_list",
 			}, nil
 		},
 		Logf: func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
@@ -436,7 +436,7 @@ func TestStd02ReconcileEnableLogsSummary(t *testing.T) {
 		t.Fatalf("对账失败: %v", err)
 	}
 	joined := strings.Join(logs, "\n")
-	for _, want := range []string{"probe_failed=2", "drift_early_cut", "WARN", "someoneelse"} {
+	for _, want := range []string{"probed=8", "unknown=2", "bare_bumped=1", "someoneelse"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("日志里缺 %q（运维靠这些字段定位）:\n%s", want, joined)
 		}

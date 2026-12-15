@@ -180,7 +180,7 @@ func (d *Driver) CreateClient(ctx context.Context, data map[string]any, inboundI
 		return nil, nil
 	}
 
-	if err := d.enqueueAdd(ctx, email, uuid); err != nil {
+	if err := d.enqueueAdd(ctx, email, uuid, inboundIDs); err != nil {
 		return nil, err
 	}
 	return map[string]any{"uuid": uuid, "email": email}, nil
@@ -208,7 +208,7 @@ func (d *Driver) UpdateClient(ctx context.Context, identifier string, data map[s
 		return errors.New("缺少 uuid：该用户不存在或未分配 uuid")
 	}
 
-	return d.enqueueAdd(ctx, identifier, uuid)
+	return d.enqueueAdd(ctx, identifier, uuid, nil)
 }
 
 // ToggleClient 对应 toggleClient()。
@@ -223,7 +223,23 @@ func (d *Driver) ToggleClient(ctx context.Context, identifier string, enable boo
 	if user == nil || user.UUID == "" {
 		return fmt.Errorf("用户 %s 不存在或缺少 uuid", identifier)
 	}
-	return d.enqueueAdd(ctx, identifier, user.UUID)
+	return d.enqueueAdd(ctx, identifier, user.UUID, nil)
+}
+
+// ToggleClientInbounds 是带逐入站过滤的 ToggleClient：只对 inboundIDs 这些入站
+// 下发 adu（enable=true）/ rmu（enable=false）。inboundIDs == nil 表示不限制（= ToggleClient）。
+func (d *Driver) ToggleClientInbounds(ctx context.Context, identifier string, enable bool, inboundIDs []int64) error {
+	if !enable {
+		return d.enqueueRemoveInbounds(ctx, identifier, inboundIDs)
+	}
+	user, err := d.userForEmail(ctx, identifier)
+	if err != nil {
+		return err
+	}
+	if user == nil || user.UUID == "" {
+		return fmt.Errorf("用户 %s 不存在或缺少 uuid", identifier)
+	}
+	return d.enqueueAdd(ctx, identifier, user.UUID, inboundIDs)
 }
 
 // DeleteClient 对应 deleteClient()。
@@ -483,7 +499,8 @@ func probeTCPLatency(ctx context.Context, host string, port int64) int64 {
 // ── 指令入队（多入站：每协议匹配的启用入站一条指令） ──────────
 
 // enqueueAdd 对应 enqueueAdd()：为每个协议匹配的启用入站投一条 adu。
-func (d *Driver) enqueueAdd(ctx context.Context, email, uuid string) error {
+// inboundIDs == nil → 全部启用入站（老行为）；非 nil → 只对这些入站（逐入站可见性过滤后的子集）。
+func (d *Driver) enqueueAdd(ctx context.Context, email, uuid string, inboundIDs []int64) error {
 	user, err := d.userForEmail(ctx, email)
 	if err != nil {
 		return err
@@ -499,6 +516,7 @@ func (d *Driver) enqueueAdd(ctx context.Context, email, uuid string) error {
 	if err != nil {
 		return err
 	}
+	inbounds = filterInboundsByID(inbounds, inboundIDs)
 	relayClients, err := d.relayClientsFor(ctx)
 	if err != nil {
 		return err
@@ -528,8 +546,31 @@ func (d *Driver) enqueueAdd(ctx context.Context, email, uuid string) error {
 	return nil
 }
 
+// filterInboundsByID：inboundIDs == nil → 原样返回（不限制）；非 nil → 只留 ID 命中的。
+func filterInboundsByID(in []Inbound, inboundIDs []int64) []Inbound {
+	if inboundIDs == nil {
+		return in
+	}
+	want := make(map[int64]bool, len(inboundIDs))
+	for _, id := range inboundIDs {
+		want[id] = true
+	}
+	out := make([]Inbound, 0, len(in))
+	for _, ib := range in {
+		if want[ib.ID] {
+			out = append(out, ib)
+		}
+	}
+	return out
+}
+
 // enqueueRemove 对应 enqueueRemove()：为每个协议匹配的启用入站投一条 rmu。
 func (d *Driver) enqueueRemove(ctx context.Context, email string) error {
+	return d.enqueueRemoveInbounds(ctx, email, nil)
+}
+
+// enqueueRemoveInbounds 是带逐入站过滤的 enqueueRemove。inboundIDs == nil → 全部入站。
+func (d *Driver) enqueueRemoveInbounds(ctx context.Context, email string, inboundIDs []int64) error {
 	user, err := d.userForEmail(ctx, email)
 	if err != nil {
 		return err
@@ -541,6 +582,7 @@ func (d *Driver) enqueueRemove(ctx context.Context, email string) error {
 		if err != nil {
 			return err
 		}
+		inbounds = filterInboundsByID(inbounds, inboundIDs)
 		for _, ib := range inbounds {
 			inboundTags = append(inboundTags, ib.Tag)
 		}

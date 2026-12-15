@@ -176,11 +176,7 @@ type AdminUserStore interface {
 // 数据库侧行为与 PHP 一致（PHP 对面板失败也只是 report()，不影响接口成功）。
 type UserPanelOps interface {
 	ProvisionUser(ctx context.Context, user *UserRow) error
-	ResetClientTraffic(ctx context.Context, user *UserRow) error
 	SetClientEnabled(ctx context.Context, user *UserRow, enable bool) error
-	// SwitchProtocol 负责各节点 attach/detach；protocol 列由调用方在成功后落库
-	// （与 P2 PanelSwitcher 的分工一致，避免网络调用进入事务）。
-	SwitchProtocol(ctx context.Context, user *UserRow, newProtocol string) error
 	DeleteUserClients(ctx context.Context, user *UserRow) error
 	// RebuildUserCredentials 在凭据（uuid）换新后重建该用户在各节点的 client。
 	//
@@ -200,14 +196,8 @@ type NoopUserPanelOps struct{}
 // ProvisionUser 见 UserPanelOps。
 func (NoopUserPanelOps) ProvisionUser(context.Context, *UserRow) error { return nil }
 
-// ResetClientTraffic 见 UserPanelOps。
-func (NoopUserPanelOps) ResetClientTraffic(context.Context, *UserRow) error { return nil }
-
 // SetClientEnabled 见 UserPanelOps。
 func (NoopUserPanelOps) SetClientEnabled(context.Context, *UserRow, bool) error { return nil }
-
-// SwitchProtocol 见 UserPanelOps。
-func (NoopUserPanelOps) SwitchProtocol(context.Context, *UserRow, string) error { return nil }
 
 // DeleteUserClients 见 UserPanelOps。
 func (NoopUserPanelOps) DeleteUserClients(context.Context, *UserRow) error { return nil }
@@ -275,15 +265,6 @@ type UserDeps struct {
 	Now     func() time.Time
 	Logger  loggerLike
 }
-
-// userDomainError 对齐 ProtocolSwitchService 抛出的 DomainException
-// （handler 映射成 code=400 而不是 500）。
-type userDomainError struct{ msg string }
-
-func (e *userDomainError) Error() string { return e.msg }
-
-// NewUserDomainError 构造 DomainException 等价错误（供 ops 实现使用）。
-func NewUserDomainError(msg string) error { return &userDomainError{msg: msg} }
 
 // loggerLike 是 *log.Logger 的最小面（与 UserDeps.Logger 同型，测试可塞假实现）。
 type loggerLike interface {

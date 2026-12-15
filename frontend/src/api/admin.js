@@ -47,12 +47,11 @@ export const adminApi = {
   createNode: (data) => client.post('/admin-api/nodes', data),
   updateNode: (id, data) => client.put(`/admin-api/nodes/${id}`, data),
   deleteNode: (id) => client.delete(`/admin-api/nodes/${id}`),
-  // 以下两个接口直连节点 3x-ui（同步等待）。账密模式下后端最坏 ≈ 登录 5s + CSRF 2s + 业务 15s ≈ 22s，
-  // 超过 client.js 的全局 15s 会误报 timeout，故单独放宽到 30s（同 :84 备份导入的写法，只放宽这两个）。
+  // 测试点是同步等节点回执的接口，最坏耗时可能超过 client.js 的全局 15s，
+  // 会误报 timeout，故单独放宽到 30s（同 :84 备份导入的写法，只放宽这一个）。
   testNode: (id) => client.post(`/admin-api/nodes/${id}/test`, {}, { timeout: 30000 }),
   // agent 自升级：只入队指令，节点取走后自己下载/校验/替换/重启（秒级返回，不等节点）
   upgradeNodeAgent: (id) => client.post(`/admin-api/nodes/${id}/upgrade-agent`),
-  probeInbounds: (data) => client.post('/admin-api/nodes/probe-inbounds', data, { timeout: 30000 }),
   // 流量倍率：改原始倍率（只影响继承中的节点）/ 开关用户端是否展示倍率。
   // 单节点改倍率走上面的 updateNode，不另开端点。
   setOriginalNodeMultiplier: (multiplier) => client.put('/admin-api/nodes/multiplier/original', { multiplier }),
@@ -152,7 +151,6 @@ export const adminApi = {
   listOrders: (params, config) => client.get('/admin-api/orders', { params, ...config }),
 
   // 流量同步
-  syncTraffic: () => client.post('/admin-api/sync-traffic'),
 
   // 异步任务
   listAsyncTasks: () => client.get('/admin-api/async-tasks'),
@@ -449,7 +447,7 @@ export const adminApi = {
   deleteXrayWarp: (nodeId) => client.delete(`/admin-api/nodes/${nodeId}/warp`),
 
   // 配置模板（#地区功能-20）：与具体节点无关的标准入站/出站/路由片段，
-  // 一次可套用到多台 xray 节点；3x-ui 节点套用时整台跳过（结果里给原因）。
+  // 一次可套用到多台节点；单独改过配置的节点默认跳过（结果里给原因）。
   // kind = inbound / outbound / routing
   listXrayTemplates: () => client.get('/admin-api/xray-templates'),
   createXrayTemplate: (kind, data) => client.post(`/admin-api/xray-templates/${kind}`, data),

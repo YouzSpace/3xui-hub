@@ -48,16 +48,6 @@ type ScheduledEvent struct {
 	HasMutex   bool
 }
 
-// SystemWorkerStatus 是 worker 区块的展示结构。
-type SystemWorkerStatus struct {
-	Alive        bool
-	LastSeen     *time.Time
-	Pending      int64
-	Running      int64
-	FailedCount  int64
-	RecentFailed []SystemFailedJob
-}
-
 // SystemFailedJob 是 failed_jobs 最近一条的展示结构。
 type SystemFailedJob struct {
 	Queue        string

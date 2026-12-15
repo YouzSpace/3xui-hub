@@ -61,10 +61,6 @@ const canRetryTask = (t) => t.status === 'failed' && (t.attempts || 0) < (t.max_
 // toLocaleString() 按浏览器本地时区渲染，用户看到的就是北京时间。说明里若写 UTC，
 // 会出现「表里 13:20、说明写 05:20」这种自相矛盾（2026-11-02 踩过）。
 const scheduleDesc = {
-  'traffic-sync': {
-    title: '流量同步',
-    body: '每隔 5 分钟把各节点上的流量用量拉回面板记账。3x-ui 节点走面板接口轮询；裸内核（xray）节点由节点 agent 主动推送，这条任务会跳过它们。',
-  },
   'ban-check': {
     title: '到期 / 超量扫描',
     body: '每隔 5 分钟检查所有启用用户：套餐到期或流量用超就关闭节点的使用权限。只关流量、不封账号，用户仍可登录续费。',
@@ -123,7 +119,7 @@ const scheduleDesc = {
   },
   'users-reconcile-enable': {
     title: '用户与节点对账',
-    body: '每隔 5 分钟把面板里的「谁该在哪些入站」与节点上的实际状态逐条比对，补齐缺失的、报告漂移（只报告不擅自改）。裸内核节点靠 agent 的 client_list 指令读回实际状态。',
+    body: '每隔 5 分钟把面板里的「谁该在哪些入站」与节点上的实际状态逐条比对，补齐缺失的、报告漂移（只报告不擅自改）。节点靠 agent 的 client_list 指令读回实际状态。',
   },
   'reality-audit': {
     title: 'REALITY 入站巡检',

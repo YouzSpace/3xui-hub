@@ -82,8 +82,8 @@ func TestDispatchModeIsLegacyOnly(t *testing.T) {
 	}
 	bindRegion02(t, r, nodeID, 1, 2) // 有旧绑定也不影响裸机的全量语义
 
-	// u3 的套餐勾了严格组 8 → 隔离套餐，裸机不注入；u1/u2 是普通套餐。
-	want := []int64{1, 2}
+	// u3 的套餐勾了严格组 8 且含本地节点 → 合并套餐，裸机照常注入；u1/u2 是普通套餐。
+	want := []int64{1, 2, 3}
 	for _, mode := range []string{"full", "group", "inherit", ""} {
 		got := eligibleIDs(t, r, Node{ID: nodeID, DispatchMode: mode})
 		assertIDs(t, "裸机（历史 dispatch_mode="+mode+"）", got, want)

@@ -355,13 +355,6 @@ func (h *Handler) handleRegister(c *gin.Context) {
 		return
 	}
 
-	// 建号异步：派发失败只记日志，注册照样成功（与 PHP 的 try/catch 同语义）。
-	if h.provisioner != nil {
-		if err := h.provisioner.Dispatch(ctx, user); err != nil {
-			h.logger.Printf("dispatchProvisionClient failed on register: %v", err)
-		}
-	}
-
 	accessToken, err := h.createAccessToken(ctx, user.ID)
 	if err != nil {
 		h.logger.Printf("register 签发 access_token 失败: %v", err)

@@ -29,6 +29,9 @@ type regionSQLStore struct {
 //
 // 两个子查询分别聚合「节点」「绑定」，再按 region_id LEFT JOIN 回地区：
 // 没有节点的地区统计全是 0（COALESCE），不会因为 INNER JOIN 丢行。
+//
+// 绑定口径与 NodeTotals / 告警 / 分配一致：只数「有效套餐用户」的绑定
+// （groupdispatch.UsableUserWhere），过期/禁用/软删/超量用户不算容量。
 func (s *regionSQLStore) RegionList(ctx context.Context) ([]RegionSummary, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT r.id, r.name, r.sort, r.strict,
@@ -42,7 +45,9 @@ func (s *regionSQLStore) RegionList(ctx context.Context) ([]RegionSummary, error
 		LEFT JOIN (
 			SELECT nd.region_id, COUNT(DISTINCT un.user_id) AS user_count, COUNT(*) AS bound_count
 			FROM nodes nd INNER JOIN user_nodes un ON un.node_id = nd.id
-			WHERE nd.region_id IS NOT NULL GROUP BY nd.region_id
+			JOIN users u ON u.id = un.user_id
+			WHERE nd.region_id IS NOT NULL AND `+groupdispatch.UsableUserWhere+`
+			GROUP BY nd.region_id
 		) u ON u.region_id = r.id
 		ORDER BY r.sort ASC, r.id ASC`)
 	if err != nil {
@@ -242,7 +247,8 @@ func (s *regionSQLStore) RegionPorts(ctx context.Context, id uint64) ([]RegionPo
 // regionNodeQuery 是「地区节点 / 未归属节点」共用的列与统计口径。
 const regionNodeQuery = `
 	SELECT n.id, n.name, n.host, n.driver_type, n.status, n.capacity, n.region_id, n.dispatch_mode,
-	       (SELECT COUNT(*) FROM user_nodes un WHERE un.node_id = n.id) AS bound_users
+	       (SELECT COUNT(*) FROM user_nodes un JOIN users u ON u.id = un.user_id
+	        WHERE un.node_id = n.id AND ` + groupdispatch.UsableUserWhere + `) AS bound_users
 	FROM nodes n`
 
 // RegionNodes 返回某地区的节点（id 升序），并带上每个节点上的入站及其归属。
@@ -362,8 +368,11 @@ func (s *regionSQLStore) NodeTotals(ctx context.Context) (nodes, capacityTotal, 
 	err = s.db.QueryRowContext(ctx, `
 		SELECT (SELECT COUNT(*) FROM nodes),
 		       (SELECT SUM(capacity) FROM nodes),
-		       (SELECT COUNT(*) FROM user_nodes un INNER JOIN nodes n ON n.id = un.node_id WHERE n.capacity IS NOT NULL),
-		       (SELECT COUNT(DISTINCT un.user_id) FROM user_nodes un INNER JOIN nodes n ON n.id = un.node_id),
+		       (SELECT COUNT(*) FROM user_nodes un INNER JOIN nodes n ON n.id = un.node_id
+		         JOIN users u ON u.id = un.user_id
+		         WHERE n.capacity IS NOT NULL AND `+groupdispatch.UsableUserWhere+`),
+		       (SELECT COUNT(DISTINCT un.user_id) FROM user_nodes un INNER JOIN nodes n ON n.id = un.node_id
+		         JOIN users u ON u.id = un.user_id WHERE `+groupdispatch.UsableUserWhere+`),
 		       (SELECT COUNT(*) FROM nodes WHERE capacity IS NULL)`).
 		Scan(&nodes, &capacity, &capacityUsed, &userCount, &unlimitedNodes)
 	if err != nil {

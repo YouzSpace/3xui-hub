@@ -112,14 +112,6 @@ func BuildInboundSettings(name string, c *InboundCtx) (out *Object, ok bool, han
 	return b, k, true
 }
 
-// AllSpecs 返回全部协议（按名排序稳定）。
-func AllSpecs() []Spec {
-	regMu.RLock(); defer regMu.RUnlock()
-	out := make([]Spec, 0, len(registry))
-	for _, s := range registry { out = append(out, s) }
-	return out
-}
-
 // -------- 有序 JSON 编解码（PHP json_encode 口径）--------
 
 // Object 是键序可控的 JSON 对象（对应 PHP 的关联数组）。
@@ -354,23 +346,11 @@ func (o *Object) Get(key string) (any, bool) {
 	return nil, false
 }
 func (o *Object) Keys() []string { if o == nil { return nil }; out := make([]string, len(o.keys)); copy(out, o.keys); return out }
-func (o *Object) Vals() []any { if o == nil { return nil }; out := make([]any, len(o.vals)); copy(out, o.vals); return out }
 
 
 // RawURLEncode 等价 PHP rawurlencode（空格 → %20）。
 func RawURLEncode(s string) string {
 	return strings.ReplaceAll(url.QueryEscape(s), "+", "%20")
-}
-
-// InArray 判断 v 的字符串形式是否在 options 内。
-func InArray(v any, options []string) bool {
-	s := ScalarString(v)
-	for _, o := range options {
-		if s == o {
-			return true
-		}
-	}
-	return false
 }
 
 // GetDefaultString 取嵌套字符串，缺失（nil）回默认值。
@@ -380,11 +360,6 @@ func GetDefaultString(v any, def string, path ...string) string {
 		return def
 	}
 	return ScalarString(x)
-}
-
-// GetBool 取嵌套真值。
-func GetBool(v any, path ...string) bool {
-	return Truthy(Get(v, path...))
 }
 
 // Get 按路径取嵌套值（Object/Array）；缺失返回 nil。
@@ -421,34 +396,4 @@ func ScalarString(v any) string {
 		return t.String()
 	}
 	return ""
-}
-
-// GetString 取嵌套字符串。
-func GetString(v any, path ...string) string { return ScalarString(Get(v, path...)) }
-
-// GetInt 取嵌套整数。
-func GetInt(v any, path ...string) int64 {
-	switch t := Get(v, path...).(type) {
-	case int64: return t
-	case int: return int64(t)
-	case float64: return int64(t)
-	case string: n, _ := strconv.ParseInt(strings.TrimSpace(t), 10, 64); return n
-	case bool: if t { return 1 }; return 0
-	}
-	return 0
-}
-
-// Truthy 判断 PHP 真值。
-func Truthy(v any) bool {
-	switch t := v.(type) {
-	case nil: return false
-	case bool: return t
-	case string: return t != "" && t != "0"
-	case int64: return t != 0
-	case int: return t != 0
-	case float64: return t != 0
-	case Array: return len(t) > 0
-	case *Object: return len(t.keys) > 0
-	}
-	return false
 }

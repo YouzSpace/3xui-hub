@@ -85,10 +85,6 @@ func (f *fakeRepo) HasEnabledOnlineXrayNodeWithoutHost(context.Context) (bool, e
 func (f *fakeRepo) PanelLinks(context.Context, Node, string) ([]string, error) {
 	return nil, nil
 }
-func (f *fakeRepo) PanelInbounds(context.Context, Node) ([]PanelInbound, error) {
-	return nil, nil
-}
-
 // newTestHandler 构造一个「限流/缓存显式指定、时钟可控」的 handler。
 // 不走 NewHandler，避免受真实环境变量影响。
 func newTestHandler(repo Repository, rateLimit, cacheSeconds int64, now func() time.Time) *Handler {

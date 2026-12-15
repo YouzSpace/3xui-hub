@@ -54,7 +54,6 @@ watch(
 
 /** 详情优先，没拉到就用列表行（字段少一些，但不至于空窗）。 */
 const src = computed(() => props.detail || props.node || {})
-const isXray = computed(() => (props.node?.driver_type || src.value.driver_type) === 'xray')
 const online = computed(() => src.value.status === 'online')
 
 /** IP 行：IPv4/域名 + 可选 IPv6 入口地址，两个都空才显示「—」。 */
@@ -63,15 +62,14 @@ const ipText = computed(() => {
   return parts.length ? parts.join(' / ') : '—'
 })
 
-/** 版本：xray 节点看内核版本 + agent 版本；面板节点看 driver_version。 */
+/** 版本：内核版本 + agent 版本。 */
 const versionText = computed(() => {
-  if (!isXray.value) return src.value.driver_version || src.value.version || '—'
   const kernel = src.value.xray_version || '未上报'
   const agent = src.value.agent_version || '未上报'
   return `内核 ${kernel} · agent ${agent}`
 })
 
-/** 心跳 / 最近检测时间：xray 是 agent 心跳，面板节点是健康检查。 */
+/** 心跳时间：agent 上报的 last_check_at。 */
 const heartbeatText = computed(() => {
   const at = src.value.last_check_at
   if (!at) return '—'
@@ -94,7 +92,7 @@ const rows = computed(() => [
   { key: 'renewal', label: '续费', value: '到期时间：后端待接入' },
   { key: 'source', label: '配置来源', value: props.sourceText },
   { key: 'traffic', label: '本月流量', value: monthText.value },
-  { key: 'heartbeat', label: isXray.value ? '心跳' : '最近检测', value: heartbeatText.value },
+  { key: 'heartbeat', label: '心跳', value: heartbeatText.value },
 ])
 
 /** 已启用协议：详情 inbounds 是 {协议: [id...]}，只算启用中的入站（后端 present 已过滤）。 */
@@ -108,12 +106,6 @@ const protocols = computed(() => {
 /** 内核信息（kernels-tab 等价物）：能从详情接口拿到什么就显示什么，拿不到的写「未上报」。 */
 const kernelRows = computed(() => {
   const d = src.value
-  if (!isXray.value) {
-    return [
-      { key: 'panel', label: '面板版本', value: d.driver_version || d.version || '未上报' },
-      { key: 'source', label: '配置来源', value: '3x-ui 面板（入站手工配置）' },
-    ]
-  }
   const out = [
     { key: 'xray', label: '内核版本', value: d.xray_version || '未上报' },
     {
@@ -161,20 +153,17 @@ const ACTIONS = [
  */
 const reasons = computed(() => {
   const d = src.value
-  const xray = isXray.value
   const live = online.value
-  const upgradeReason = !xray
-    ? '仅 xray 裸内核节点有 agent 可升级'
-    : d.agent_upgrade_pending
-      ? '已下发升级指令，等待服务器取走执行'
-      : d.agent_latest && d.agent_version === d.agent_latest
-        ? `已是最新版本（${d.agent_latest}）`
-        : ''
+  const upgradeReason = d.agent_upgrade_pending
+    ? '已下发升级指令，等待服务器取走执行'
+    : d.agent_latest && d.agent_version === d.agent_latest
+      ? `已是最新版本（${d.agent_latest}）`
+      : ''
   return {
     'port-mux': '后端待接入：服务器还没有 443 端口复用接口',
     rollback: '后端待接入：服务器还没有版本回退接口',
-    install: xray ? '' : '3x-ui 面板节点没有安装命令（入站在面板里手工配置）',
-    tune: !xray ? '仅 xray 裸内核节点支持系统调优' : live ? '' : '服务器离线，无法下发调优指令',
+    install: '',
+    tune: live ? '' : '服务器离线，无法下发调优指令',
     upgrade: upgradeReason,
   }
 })
@@ -273,7 +262,7 @@ const monthCards = computed(() => {
   return list
 })
 
-const bbr = computed(() => (isXray.value ? props.detail?.bbr || null : null))
+const bbr = computed(() => props.detail?.bbr || null)
 const bbrText = (v, fallback = '未上报') => (v == null || v === '' ? fallback : String(v))
 
 const installCommand = computed(() => props.detail?.install_command || '')
@@ -289,7 +278,7 @@ const installCommand = computed(() => props.detail?.install_command || '')
       <div class="sv-head">
         <h3 class="ch-modal-title">{{ src.name || '服务器详情' }}</h3>
         <Badge :variant="online ? 'success' : 'danger'" dot>{{ online ? '在线' : '离线' }}</Badge>
-        <Badge variant="info">{{ isXray ? 'xray' : '3x-ui' }}</Badge>
+        <Badge variant="info">xray</Badge>
       </div>
     </template>
 
@@ -351,7 +340,7 @@ const installCommand = computed(() => props.detail?.install_command || '')
             </div>
           </div>
 
-          <p class="sv-line">类型：{{ isXray ? 'xray 裸内核（agent）' : '3x-ui 面板（手工配置）' }}</p>
+          <p class="sv-line">类型：xray 裸内核（agent）</p>
           <p class="sv-line">地区：{{ regionText }}</p>
           <p class="sv-line">绑定用户 / 容量：{{ bindingText }}</p>
 
@@ -399,7 +388,7 @@ const installCommand = computed(() => props.detail?.install_command || '')
             </div>
           </div>
           <p v-if="metricsAtText" class="sv-muted">数据采集于 {{ metricsAtText }}。</p>
-          <p v-else class="sv-muted">数据来自节点心跳（xray agent 约 5 秒上报一次，面板节点是健康检查）。</p>
+          <p v-else class="sv-muted">数据来自节点心跳（agent 约 5 秒上报一次）。</p>
 
           <section v-if="monthCards.length" class="sv-section" data-test="month-summary">
             <h4 class="sv-section-title"><Icon name="traffic" :size="14" /> 本月汇总</h4>
@@ -428,24 +417,19 @@ const installCommand = computed(() => props.detail?.install_command || '')
 
       <!-- 安装命令 -->
       <div v-else class="sv-panel" data-test="detail-install">
-        <template v-if="isXray">
-          <p class="sv-line">在新 VPS 上以 root 粘贴执行，装完自动注册上线：</p>
-          <textarea
-            class="sv-cmd"
-            readonly
-            rows="3"
-            :value="installCommand || '正在读取安装命令…'"
-            data-test="install-command"
-          ></textarea>
-          <div class="sv-install-actions">
-            <CopyButton v-if="installCommand" :text="installCommand" label="复制安装命令" />
-            <span v-else class="sv-muted">详情接口还没返回安装命令</span>
-          </div>
-          <p class="sv-muted">命令里带节点名与密钥；换机器重装请重新从面板复制。</p>
-        </template>
-        <p v-else class="sv-muted">
-          3x-ui 面板节点没有安装命令：入站在面板里配置，面板再通过 API 纳管。
-        </p>
+        <p class="sv-line">在新 VPS 上以 root 粘贴执行，装完自动注册上线：</p>
+        <textarea
+          class="sv-cmd"
+          readonly
+          rows="3"
+          :value="installCommand || '正在读取安装命令…'"
+          data-test="install-command"
+        ></textarea>
+        <div class="sv-install-actions">
+          <CopyButton v-if="installCommand" :text="installCommand" label="复制安装命令" />
+          <span v-else class="sv-muted">详情接口还没返回安装命令</span>
+        </div>
+        <p class="sv-muted">命令里带节点名与密钥；换机器重装请重新从面板复制。</p>
       </div>
     </div>
 

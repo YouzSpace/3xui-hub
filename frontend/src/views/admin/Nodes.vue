@@ -60,8 +60,6 @@ const searchQuery = ref(String(route.query.q ?? ''))
 const statusFilter = ref('all')
 // 地区筛选：'' = 全部；'none' = 未归属；其余是 region_id（字符串，避免 number/string 比较坑）
 const regionFilter = ref('')
-// 客户端类型：xray 裸内核 / 3x-ui 面板
-const clientFilter = ref('all')
 const sortKey = ref('default')
 const allNodes = ref([])
 
@@ -69,11 +67,6 @@ const statusFilterOptions = [
   { label: '全部状态', value: 'all' },
   { label: '在线', value: 'online' },
   { label: '离线', value: 'offline' },
-]
-const clientFilterOptions = [
-  { label: '全部客户端', value: 'all' },
-  { label: 'xray 裸内核', value: 'xray' },
-  { label: '3x-ui 面板', value: '3x-ui' },
 ]
 const sortOptions = [
   { label: '默认顺序', value: 'default' },
@@ -86,8 +79,7 @@ const isFiltering = computed(
   () =>
     Boolean(searchQuery.value.trim()) ||
     statusFilter.value !== 'all' ||
-    regionFilter.value !== '' ||
-    clientFilter.value !== 'all',
+    regionFilter.value !== '',
 )
 
 /** 名称 / 主机（含 IPv6）/ 备注是否命中搜索词（不区分大小写）。 */
@@ -107,14 +99,6 @@ const matchesRegion = (n) => {
   return String(id) === want
 }
 
-/** 客户端类型匹配：缺 driver_type 的按后端默认口径算 3x-ui。 */
-const matchesClient = (n) => {
-  const want = clientFilter.value
-  if (want === 'all') return true
-  const type = n?.driver_type || '3x-ui'
-  return want === 'xray' ? type === 'xray' : type !== 'xray'
-}
-
 /** 当前要渲染的行：筛选（仅在过滤模式）+ 排序。默认顺序沿用后端（id 倒序）。 */
 const displayNodes = computed(() => {
   let list = isFiltering.value ? allNodes.value : nodes.value
@@ -122,7 +106,7 @@ const displayNodes = computed(() => {
     const q = searchQuery.value.trim()
     list = list.filter((n) => {
       if (statusFilter.value !== 'all' && n.status !== statusFilter.value) return false
-      if (!matchesRegion(n) || !matchesClient(n)) return false
+      if (!matchesRegion(n)) return false
       return !q || matchesSearch(n, q)
     })
   }
@@ -249,31 +233,11 @@ const onDetailAction = async (key) => {
 const modalOpen = ref(false)
 const editing = ref(null)
 const saved = ref(false)
-const panelUrl = ref('')
-// 3x-ui 可绑定的协议：面板侧按协议分组下发入站（后端 probe-inbounds 返回的动态键）。
-// 顺序即界面顺序；不在表里的协议（如 vmess/shadowsocks）照样能显示 —— 见 bindableProtocols。
-const BIND_PROTOCOLS = ['vless', 'trojan', 'hysteria']
-const BIND_LABELS = { vless: 'VLESS', trojan: 'Trojan', hysteria: 'Hysteria2' }
-// 从 3x-ui 拉取的入站列表（按协议分组，{id,label}）
-const inboundOptions = ref({ vless: [], trojan: [], hysteria: [] })
-const emptyInbounds = () => ({ vless: [], trojan: [], hysteria: [] })
-// 详情里的 inbounds 是 {协议: [id...]}（后端 present 的统一形状）：按三个绑定协议取，
-// 缺键给空数组，老数据（单值）也兼容。
-const bindableInbounds = (src) => {
-  const out = emptyInbounds()
-  Object.keys(out).forEach((proto) => {
-    const v = src?.[proto]
-    out[proto] = Array.isArray(v) ? v : v != null ? [v] : []
-  })
-  return out
-}
-const probing = ref(false)
 // xray 节点详情（编辑态：安装命令 / 密钥前缀 / 注册状态）
 const xrayInfo = ref(null)
 const form = ref({
-  name: '', driver_type: '3x-ui', host: '', host_v6: '', port: 443, scheme: 'https', web_base_path: '',
-  username: 'admin', password: '', api_key: '',
-  enabled: true, verify_ssl: false, inbounds: emptyInbounds(),
+  name: '', driver_type: 'xray', host: '', host_v6: '',
+  enabled: true,
   // 地区 / 容量走各自的端点（PUT /nodes/:id/region|capacity），不混进 updateNode 的 payload
   region_id: '', capacity: '',
 })
@@ -333,14 +297,8 @@ const bindingText = (n) => {
   return `${used} / ${n.capacity == null ? '不限' : n.capacity}`
 }
 
-// 配置来源：3x-ui 面板节点是手工在面板上配的入站；xray 裸内核走面板模板/自定义入站。
-const sourceText = (n) => {
-  const t = n?.driver_type
-  if (t == null) return '—'
-  if (t === '3x-ui' || t === '3xui') return '3x-ui（手动配置）'
-  if (t === 'xray') return '模板 / 自定义'
-  return String(t)
-}
+// 配置来源：裸内核节点走面板模板 / 自定义入站。
+const sourceText = (n) => (n?.driver_type == null ? '—' : '模板 / 自定义')
 
 // 容量输入框留空 = 不限（null）；填了非数字也按不限处理，不让 NaN 发到后端
 const normCapacity = (v) => {
@@ -397,88 +355,6 @@ const adoptRecommend = () => {
   if (recSuggest.value) form.value.capacity = String(recSuggest.value)
 }
 
-const driverTypeOptions = [
-  { label: '3x-ui 面板', value: '3x-ui' },
-  { label: 'xray 裸内核', value: 'xray' },
-]
-const isXrayForm = computed(() => form.value.driver_type === 'xray')
-
-const schemeOptions = [
-  { label: 'https', value: 'https' },
-  { label: 'http', value: 'http' },
-]
-
-// 用当前表单凭据连 3x-ui 拉取入站列表，填到下拉框
-const fetchInbounds = async () => {
-  if (!form.value.host) {
-    toast.error('请先填面板地址/主机')
-    return
-  }
-  probing.value = true
-  try {
-    const data = await adminApi.probeInbounds({
-      scheme: form.value.scheme,
-      host: form.value.host,
-      port: form.value.port,
-      web_base_path: form.value.web_base_path,
-      api_key: form.value.api_key || undefined,
-      username: form.value.username || undefined,
-      password: form.value.password || undefined,
-      verify_ssl: form.value.verify_ssl,
-    })
-    // 后端按实际出现的协议分组返回（键是动态的），这里照单全收，再补齐三个固定键
-    const next = emptyInbounds()
-    Object.keys(data || {}).forEach((proto) => {
-      next[proto] = Array.isArray(data[proto]) ? data[proto] : []
-    })
-    inboundOptions.value = next
-    const summary = Object.keys(next)
-      .filter((proto) => next[proto].length)
-      .map((proto) => `${next[proto].length} 个 ${BIND_LABELS[proto] || proto}`)
-    toast.success(summary.length ? `已拉取 ${summary.join('、')} 入站` : '该面板没有可绑定的入站')
-  } catch (e) {
-    toast.error(e.message || '拉取失败')
-  } finally {
-    probing.value = false
-  }
-}
-
-// 切换入站多选
-const toggleInbound = (proto, id) => {
-  if (!Array.isArray(form.value.inbounds[proto])) form.value.inbounds[proto] = []
-  const arr = form.value.inbounds[proto]
-  const idx = arr.indexOf(id)
-  if (idx >= 0) {
-    arr.splice(idx, 1)
-  } else {
-    arr.push(id)
-  }
-  // 自动用第一个选中的入站备注作节点名称
-  if (arr.length > 0) {
-    const opt = inboundOptions.value[proto]?.find((o) => o.id === arr[0])
-    if (opt && opt.remark) form.value.name = opt.remark
-  }
-}
-
-// 解析面板地址（如 https://panel.example.com:40924/admin-path/）
-// 自动拆出 scheme/host/port/web_base_path，拆不出的留空让用户手填。
-const parsePanelUrl = () => {
-  const raw = panelUrl.value.trim()
-  if (!raw) return
-  let url = raw
-  if (!/^https?:\/\//i.test(url)) url = 'https://' + url
-  try {
-    const u = new URL(url)
-    form.value.scheme = (u.protocol || 'https:').replace(':', '')
-    if (u.hostname) form.value.host = u.hostname
-    if (u.port) form.value.port = parseInt(u.port, 10)
-    const path = u.pathname.replace(/\/+$/, '')
-    form.value.web_base_path = path
-  } catch (e) {
-    toast.error('面板地址无法识别，请手动填写')
-  }
-}
-
 const load = async () => {
   // 过滤态要扫「全部服务器」：分页只给了当前页，第 2 页的命中会搜不到。
   if (isFiltering.value) {
@@ -501,7 +377,7 @@ const load = async () => {
 
 // 搜索词 / 任一筛选变化：过滤态下重拉全量，页码拨回第 1 页（过滤结果不翻页）
 let searchTimer = null
-watch([searchQuery, statusFilter, regionFilter, clientFilter], () => {
+watch([searchQuery, statusFilter, regionFilter], () => {
   clearTimeout(searchTimer)
   searchTimer = setTimeout(() => {
     const q = searchQuery.value.trim()
@@ -527,21 +403,19 @@ watch(() => route.query.q, (v) => {
   if (q !== searchQuery.value) searchQuery.value = q
 })
 
-// 有没有任何启用中的入站：xray 节点看 xray_inbounds、3x-ui 节点看 node_inbounds，
-// 后端 present 已统一成 {协议: [id...]} 形状，这里只数长度（仪表盘统计也复用它）
+// 有没有任何启用中的入站：后端 present 统一成 {协议: [id...]} 形状，这里只数长度
+// （仪表盘统计也复用它）
 const hasInbounds = (row) => Object.values(row?.inbounds || {}).some((arr) => Array.isArray(arr) && arr.length > 0)
 
 watch(page, load)
 
 const openCreate = () => {
   editing.value = null
-  panelUrl.value = ''
   xrayInfo.value = null
-  inboundOptions.value = emptyInbounds()
   form.value = {
-    name: '', driver_type: '3x-ui', host: '', host_v6: '', port: 443, scheme: 'https', web_base_path: '',
+    name: '', driver_type: 'xray', host: '', host_v6: '', port: 443, scheme: 'https', web_base_path: '',
     username: 'admin', password: '', api_key: '',
-    enabled: true, verify_ssl: false, inbounds: emptyInbounds(),
+    enabled: true, verify_ssl: false,
     region_id: '', capacity: '',
   }
   regionBaseline.value = null
@@ -553,8 +427,7 @@ const openCreate = () => {
 
 const openEdit = async (n) => {
   editing.value = n
-  panelUrl.value = `${n.scheme}://${n.host}:${n.port}${n.web_base_path || ''}`
-  // 拉取节点详情，回填解密后的 api_key（密码不回填，留空即不改）
+  // 拉取节点详情：表单回填基础字段，xrayInfo 回填安装命令 / 密钥 / 运行状态
   let detail = n
   try {
     detail = await adminApi.getNode(n.id)
@@ -562,12 +435,9 @@ const openEdit = async (n) => {
     // 拉取失败则用列表数据
   }
   form.value = {
-    name: detail.name, driver_type: detail.driver_type || '3x-ui',
-    host: detail.host, host_v6: detail.host_v6 || '', port: detail.port, scheme: detail.scheme,
-    web_base_path: detail.web_base_path,
-    username: detail.username, password: '', api_key: detail.api_key || '',
-    enabled: detail.enabled, verify_ssl: !!detail.verify_ssl,
-    inbounds: bindableInbounds(detail.inbounds),
+    name: detail.name, driver_type: detail.driver_type || 'xray',
+    host: detail.host, host_v6: detail.host_v6 || '',
+    enabled: detail.enabled,
     // 地区/容量：字段缺失（后端还没补）与明确为空都按「未设置」处理
     region_id: detail.region_id ?? '',
     capacity: detail.capacity ?? '',
@@ -576,13 +446,7 @@ const openEdit = async (n) => {
   capacityBaseline.value = detail.capacity ?? null
   // 建议容量（接口缺失时静默为空，弹窗里不显示这一行）
   await loadRecommend(detail.id ?? n.id)
-  // 用当前 id 作占位项，点「拉取入站」后替换为真实备注
-  const seed = (ids) => (Array.isArray(ids) ? ids : ids != null ? [ids] : []).map(id => ({ id, label: `当前入站 id:${id}（点拉取刷新名称）` }))
-  const options = emptyInbounds()
-  Object.keys(options).forEach((proto) => { options[proto] = seed(detail.inbounds?.[proto]) })
-  inboundOptions.value = options
-  xrayInfo.value = detail.driver_type === 'xray'
-    ? {
+  xrayInfo.value = {
         install_command: detail.install_command || '',
         node_secret_prefix: detail.node_secret_prefix || null,
         // 详情接口给全文（列表只给前 4 位）。密钥是 40 位定长串，挤在元信息行里看不全，
@@ -598,28 +462,23 @@ const openEdit = async (n) => {
         agent_latest: detail.agent_latest || null,
         agent_upgrade_pending: !!detail.agent_upgrade_pending,
         // issue #94 R5：BBR 运行态（agent 心跳上报，未上报 = null）
-        bbr: detail.bbr || null,
-      }
-    : null
+    bbr: detail.bbr || null,
+  }
   modalOpen.value = true
 }
 
 const save = async () => {
-  const xray = isXrayForm.value
-  if (!form.value.name || (!xray && !form.value.host)) {
-    toast.error(xray ? '名称必填' : '名称和主机必填')
+  if (!form.value.name) {
+    toast.error('名称必填')
     return
   }
   try {
-    // xray 节点只提交适用字段（面板连接/入站概念不适用）
-    const payload = xray
-      ? {
-          name: form.value.name, driver_type: 'xray', host: form.value.host || '',
-          // issue #88：IPv6 入口地址（可选）。空串提交 = 清空（后端存 driver_config.host_v6）。
-          host_v6: (form.value.host_v6 || '').trim(),
-          enabled: form.value.enabled,
-        }
-      : { ...form.value }
+    const payload = {
+      name: form.value.name, driver_type: 'xray', host: form.value.host || '',
+      // issue #88：IPv6 入口地址（可选）。空串提交 = 清空（后端存 driver_config.host_v6）。
+      host_v6: (form.value.host_v6 || '').trim(),
+      enabled: form.value.enabled,
+    }
     // 新建：地区/容量必须跟节点本体一起提交，后端 INSERT 一次落库；
     // 不能再走「先建裸机 → 再 PUT region」——那样新节点会把裸机全量可见的老用户快照成存量。
     // 编辑：仍走各自的 PUT 端点（见 saveRegionCapacity），不把这两个字段塞进 updateNode。
@@ -631,11 +490,6 @@ const save = async () => {
     } else {
       delete payload.region_id
       delete payload.capacity
-    }
-    // 编辑时空密码/api_key 不提交（保留原值）
-    if (editing.value && !xray) {
-      if (!payload.password) delete payload.password
-      if (!payload.api_key) delete payload.api_key
     }
     // 后端会说明「是否需要后台同步/初始化」以及去哪儿看进度，优先用它的文案
     const res = editing.value
@@ -654,7 +508,7 @@ const save = async () => {
     // 成功反馈：按钮短暂变对勾（Submit Morph 成功段），再关弹窗
     saved.value = true
     await load()
-    if (!editing.value && xray && res?.id) {
+    if (!editing.value && res?.id) {
       // 新建 xray 节点：直接进编辑态展示安装命令（一步复制）；按钮仍闪一下对勾
       setTimeout(() => { saved.value = false }, 900)
       await openEdit(res)
@@ -690,9 +544,7 @@ const test = async (n) => {
   testingId.value = n.id
   try {
     const r = await adminApi.testNode(n.id)
-    toast.success(n.driver_type === 'xray'
-      ? `服务器在线（心跳正常${r.latency_ms ? ` · ${r.latency_ms}ms` : ''}）`
-      : `连接正常 · ${r.latency_ms}ms`)
+    toast.success(`服务器在线（心跳正常${r.latency_ms ? ` · ${r.latency_ms}ms` : ''}）`)
     await load()
   } catch (e) {
     toast.error(e.message || '连接失败')
@@ -881,11 +733,10 @@ const loadCerts = async () => {
     ])
     certs.value = certRes?.certificates || []
     const allNodes = nodeRes || []
-    const xrayNodes = allNodes.filter((n) => n.driver_type === 'xray')
-    // 并发拉每台 xray 节点的入站，统计 tls_cert_id → 节点名
+    // 并发拉每台节点的入站，统计 tls_cert_id → 节点名
     const refs = {}
     await Promise.all(
-      xrayNodes.map(async (n) => {
+      allNodes.map(async (n) => {
         try {
           const res = await adminApi.listXrayInbounds(n.id)
           for (const ib of res?.inbounds || []) {
@@ -975,7 +826,7 @@ const onlineText = (n) => {
     return n.last_check_at ? `在线 · ${relativeTime(n.last_check_at)}` : '在线'
   }
   if (n.status === 'maintenance') return '维护中'
-  return n.driver_type === 'xray' ? '离线 · agent 未连接' : '离线'
+  return '离线 · agent 未连接'
 }
 
 // 速率格式化（监控快照用）
@@ -1022,9 +873,9 @@ const cardAddress = (n) => {
   return parts.length ? parts.join(' / ') : ''
 }
 
-/** 第二行的内核版本：xray 看内核版本，3x-ui 面板看面板驱动版本。 */
+/** 第二行的内核版本：没上报时显示「内核未上报」。 */
 const cardKernelText = (n) =>
-  n?.driver_type === 'xray' ? n.xray_version || '内核未上报' : n.driver_version || '—'
+  n?.xray_version || '内核未上报'
 
 /** 卡片右上角只放地区：字段缺失（后端还没补）时同样显示「—」，与表格列口径一致。 */
 const cardRegionText = (n) => regionText(n)
@@ -1038,7 +889,7 @@ const cardConns = (n) => {
 /**
  * 活跃人数：agent 心跳上报的 active_users（窗口内有流量的用户数）。
  * 与 conns（TCP 连接数）不是一回事——一个用户可能开多条连接。
- * 取不到（旧 agent / 非 xray 节点）显示「—」，不写成 0。
+ * 取不到（旧 agent）显示「—」，不写成 0。
  */
 const cardActiveUsers = (n) => {
   const v = n?.agent?.active_users ?? n?.metrics?.active_users
@@ -1085,7 +936,6 @@ onUnmounted(() => clearTimeout(searchTimer))
         <Input v-model="searchQuery" placeholder="搜索名称 / IP / 备注..." class="an-search" data-test="server-search" />
         <Select v-model="statusFilter" :options="statusFilterOptions" size="sm" wrapper-class="an-filter" data-test="status-filter" />
         <Select v-model="regionFilter" :options="regionFilterOptions" size="sm" wrapper-class="an-filter" data-test="region-filter" />
-        <Select v-model="clientFilter" :options="clientFilterOptions" size="sm" wrapper-class="an-filter" data-test="client-filter" />
         <Select v-model="sortKey" :options="sortOptions" size="sm" wrapper-class="an-filter" data-test="sort-select" />
         <Button variant="secondary" size="sm" @click="openCerts">
           <Icon name="key" :size="16" /> 证书
@@ -1151,7 +1001,7 @@ onUnmounted(() => clearTimeout(searchTimer))
             <span class="an-card-name">
               <span class="an-dot" :class="cardStatusDot(n)" :title="cardStatusText(n)" aria-hidden="true"></span>
               <span class="an-card-title" :title="n.name">{{ n.name }}</span>
-              <Badge v-if="n.driver_type === 'xray'" variant="info">xray</Badge>
+              <Badge variant="info">xray</Badge>
             </span>
             <span class="an-card-region">{{ cardRegionText(n) }}</span>
           </div>
@@ -1161,7 +1011,6 @@ onUnmounted(() => clearTimeout(searchTimer))
             <span v-if="cardAddress(n)" class="an-card-addr mono" :title="cardAddress(n)">{{ cardAddress(n) }}</span>
             <span>{{ cardKernelText(n) }}</span>
             <span
-              v-if="n.driver_type === 'xray'"
               :class="['an-agent-ver', { 'is-outdated': rowAgentOutdated(n) }]"
               :title="rowAgentTitle(n)"
             >agent {{ n.agent_version || '未上报' }}</span>
@@ -1220,16 +1069,16 @@ onUnmounted(() => clearTimeout(searchTimer))
           <tbody>
             <tr v-for="n in displayNodes" :key="n.id" data-test="server-row" @click="openDetail(n)">
               <td class="an-status-cell">
-                <Badge v-if="n.driver_type === 'xray' && !hasInbounds(n)" variant="warning" dot>未建入站</Badge>
+                <Badge v-if="!hasInbounds(n)" variant="warning" dot>未建入站</Badge>
                 <Badge v-else :variant="statusVariant(n.status)" dot>{{ n.status === 'online' ? '在线' : n.status === 'offline' ? '离线' : n.status }}</Badge>
-                <span v-if="n.driver_type === 'xray' && n.lag_seconds > 60" class="an-muted"> 滞后 {{ n.lag_seconds }}s</span>
+                <span v-if="n.lag_seconds > 60" class="an-muted"> 滞后 {{ n.lag_seconds }}s</span>
               </td>
               <!-- flex 容器必须放 td 内部的 div：direct td { display:flex } 会让该单元格
                    退出表格列模型，表头/表体列宽对不上（v3.5.0 起的错位 bug）。 -->
               <td>
                 <div class="an-name-cell">
                   <span class="an-name">{{ n.name }}</span>
-                  <Badge v-if="n.driver_type === 'xray'" variant="info">xray</Badge>
+                  <Badge variant="info">xray</Badge>
                   <span class="an-region">{{ regionText(n) }}</span>
                 </div>
               </td>
@@ -1239,9 +1088,8 @@ onUnmounted(() => clearTimeout(searchTimer))
               </td>
               <td class="mono">
                 <div class="an-version">
-                  <span class="an-version-kernel">{{ n.driver_type === 'xray' ? (n.xray_version || '内核未上报') : (n.driver_version || '—') }}</span>
+                  <span class="an-version-kernel">{{ n.xray_version || '内核未上报' }}</span>
                   <span
-                    v-if="n.driver_type === 'xray'"
                     :class="['an-agent-ver', { 'is-outdated': rowAgentOutdated(n) }]"
                     :title="rowAgentTitle(n)"
                   >agent {{ n.agent_version || '未上报' }}</span>
@@ -1250,7 +1098,7 @@ onUnmounted(() => clearTimeout(searchTimer))
               <td>
                 <div class="an-online-cell">
                   <span class="an-online">{{ onlineText(n) }}</span>
-                  <span v-if="n.driver_type === 'xray' && (n.agent || n.metrics)" class="an-metrics">
+                  <span v-if="n.agent || n.metrics" class="an-metrics">
                     CPU {{ (n.agent?.cpu ?? n.metrics?.cpu) != null ? Math.round(n.agent?.cpu ?? n.metrics?.cpu) + '%' : '—' }} · 内存
                     {{ (n.agent?.mem ?? n.metrics?.mem) != null ? Math.round(n.agent?.mem ?? n.metrics?.mem) + '%' : '—' }} · 连接 {{ n.agent?.conns ?? '—' }}
                   </span>
@@ -1296,18 +1144,12 @@ onUnmounted(() => clearTimeout(searchTimer))
 
     <Modal v-model="modalOpen" :title="editing ? '编辑服务器' : '新建服务器'" width="560px">
       <div class="ch-form">
-        <div class="an-grid">
-          <label class="an-field">
-            <span>服务器类型</span>
-            <Select v-model="form.driver_type" :options="driverTypeOptions" :disabled="!!editing" />
-          </label>
-          <label class="an-field">
-            <span>名称</span>
-            <Input v-model="form.name" :placeholder="isXrayForm ? '如 HK-01' : '选择入站后自动生成'" />
-          </label>
-        </div>
+        <label class="an-field">
+          <span>名称</span>
+          <Input v-model="form.name" placeholder="如 HK-01" />
+        </label>
 
-        <!-- 地区 / 容量：两种节点类型通用。地区决定这个节点收哪批用户（不设 = 全量下发），
+        <!-- 地区 / 容量：地区决定这个节点收哪批用户（不设 = 全量下发），
              容量是承载用户数上限（留空 = 不限）。两者各自一个端点，保存时按需单独提交。 -->
         <div class="an-grid">
           <label class="an-field">
@@ -1326,9 +1168,8 @@ onUnmounted(() => clearTimeout(searchTimer))
           <Button variant="ghost" size="sm" @click="adoptRecommend">采用</Button>
         </p>
 
-        <!-- ── xray 裸内核节点：一条安装命令装完，agent 自动注册 ── -->
-        <template v-if="isXrayForm">
-          <label class="an-field">
+        <!-- ── 裸内核节点：一条安装命令装完，agent 自动注册 ── -->
+        <label class="an-field">
             <span>服务器地址（VPS 公网 IP / 域名，用户连接用）</span>
             <Input v-model="form.host" mono placeholder="1.2.3.4" />
           </label>
@@ -1412,70 +1253,6 @@ onUnmounted(() => clearTimeout(searchTimer))
             </p>
           </template>
           <p v-else class="an-muted">保存后此处显示安装命令。新 VPS 粘贴执行即自动注册上线（GitHub 零依赖）。</p>
-        </template>
-
-        <!-- ── 3x-ui 面板节点 ── -->
-        <template v-else>
-          <label class="an-field an-panel-url">
-            <span>面板地址（粘贴完整 URL 自动解析，失焦后填充下方字段）</span>
-            <div class="an-panel-url-row">
-              <Input v-model="panelUrl" mono placeholder="https://your-panel.com:port/path/" @blur="parsePanelUrl" />
-              <Button variant="secondary" size="sm" @click="parsePanelUrl">解析</Button>
-            </div>
-          </label>
-
-          <div class="an-grid">
-            <label class="an-field">
-              <span>主机</span>
-              <Input v-model="form.host" placeholder="hk.example.com" />
-            </label>
-            <label class="an-field">
-              <span>端口</span>
-              <Input v-model="form.port" type="number" mono />
-            </label>
-            <label class="an-field">
-              <span>协议</span>
-              <Select v-model="form.scheme" :options="schemeOptions" />
-            </label>
-          </div>
-          <label class="an-field">
-            <span>webBasePath（面板路径前缀，如 /vNWY...，无则留空）</span>
-            <Input v-model="form.web_base_path" mono placeholder="/your-path（无则留空）" />
-          </label>
-          <div class="an-grid">
-            <label class="an-field">
-              <span>面板用户名</span>
-              <Input v-model="form.username" />
-            </label>
-            <label class="an-field">
-              <span>面板密码{{ editing ? '（留空不改）' : '' }}</span>
-              <Input v-model="form.password" type="password" />
-            </label>
-          </div>
-          <label class="an-field">
-            <span>API Token（Bearer，推荐）</span>
-            <Input v-model="form.api_key" mono />
-          </label>
-          <div class="an-grid">
-            <label v-for="proto in BIND_PROTOCOLS" :key="proto" class="an-field">
-              <span>{{ BIND_LABELS[proto] }} 入站（可多选）</span>
-              <div class="an-checkbox-list">
-                <label v-for="o in inboundOptions[proto]" :key="o.id" class="an-checkbox-item">
-                  <input type="checkbox" :checked="form.inbounds[proto].includes(o.id)" @change="toggleInbound(proto, o.id)" />
-                  <span>{{ o.label }} [id:{{ o.id }}]</span>
-                </label>
-                <span v-if="!inboundOptions[proto].length" class="an-muted">请先拉取入站列表</span>
-              </div>
-            </label>
-          </div>
-          <Button variant="secondary" size="sm" :loading="probing" class="an-probe-btn" @click="fetchInbounds">
-            <Icon name="refresh" :size="14" /> 拉取入站列表
-          </Button>
-          <label class="an-field ch-field-row">
-            <input v-model="form.verify_ssl" type="checkbox" />
-            <span>校验 SSL 证书（自签/证书链不全时关闭）</span>
-          </label>
-        </template>
 
         <label class="an-field ch-field-row">
           <input v-model="form.enabled" type="checkbox" />

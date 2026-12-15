@@ -137,7 +137,6 @@ func (d *UserDomain) Register(r gin.IRouter) {
 	r.POST("/users/:user/reset-password", d.userResetPassword)
 	// 重置订阅：换 token + uuid，旧订阅链接与旧节点凭据全部作废（用户定稿）。
 	r.POST("/users/:user/reset-subscription", d.userResetSubscription)
-	r.POST("/users/:user/protocol", d.userSwitchProtocol)
 	r.POST("/users/:user/renew", d.userRenew)
 
 	// ── 套餐 ──

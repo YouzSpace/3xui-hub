@@ -4,12 +4,8 @@ package admin
 // 逐条对齐 NodeController 的同名私有方法（字段顺序即 PHP 数组顺序）。
 
 import (
-	"context"
 	"net"
-	"sort"
-	"strconv"
 	"strings"
-	"controlhub-server/internal/driver/xray"
 
 	"github.com/gin-gonic/gin"
 )
@@ -212,17 +208,11 @@ func presentRealityRegistered(n *NodeRecord) bool {
 // 这里同样按入站出现顺序建键，避免多协议节点输出顺序与 PHP 不一致。
 func presentNodeInbounds(n *NodeRecord) *jsObj {
 	grouped := jo()
-	if n.IsXray() {
-		for _, ib := range n.XrayInbounds {
-			if !ib.Enabled {
-				continue
-			}
-			nodeAppendInboundID(grouped, ib.Protocol, ib.ID)
+	for _, ib := range n.XrayInbounds {
+		if !ib.Enabled {
+			continue
 		}
-		return grouped
-	}
-	for _, ib := range n.Inbounds {
-		nodeAppendInboundID(grouped, ib.Protocol, ib.InboundID)
+		nodeAppendInboundID(grouped, ib.Protocol, ib.ID)
 	}
 	return grouped
 }
@@ -242,7 +232,7 @@ func nodeAppendInboundID(grouped *jsObj, protocol string, id any) {
 
 func nodeDriverTypeOfRecord(n *NodeRecord) string {
 	if n.DriverType == "" {
-		return "3x-ui"
+		return "xray"
 	}
 	return n.DriverType
 }
@@ -440,7 +430,7 @@ func (d *NodeDomain) validateNode(c *gin.Context, input map[string]any, forUpdat
 	}
 
 	v := newNodeValidator(ctxOf(c), input)
-	v.field("driver_type", "sometimes", "in:3x-ui,xray")
+	v.field("driver_type", "sometimes", "in:xray")
 	v.field("name", nameRule, "string", "max:120")
 	v.field("host", hostRule, "string", "max:200")
 	// issue #88：IPv6 入口地址（可选）。裸地址或域名，长度上限与 host 一致。
@@ -478,156 +468,14 @@ func (d *NodeDomain) validateNode(c *gin.Context, input map[string]any, forUpdat
 	return true
 }
 
-// changesInitConfiguration 对齐 changesInitConfiguration()：连接信息或入站是否变化。
-func (d *NodeDomain) changesInitConfiguration(n *NodeRecord, input map[string]any, inboundsPresent bool, inbounds map[string][]int64) bool {
-	for _, field := range []string{"host", "port", "scheme", "web_base_path", "username", "password", "api_key", "verify_ssl"} {
-		val, present := input[field]
-		if !present {
-			continue
-		}
-		var current any
-		switch field {
-		case "host":
-			current = n.Host
-		case "port":
-			current = n.Port
-		case "scheme":
-			current = n.Scheme
-		case "web_base_path":
-			current = n.WebBasePath
-		case "username":
-			current = n.Username
-		case "password":
-			current = nullableStr(n.Password)
-		case "api_key":
-			current = nullableStr(n.APIKey)
-		case "verify_ssl":
-			current = n.VerifySSL
-		}
-		if !phpLooseEqual(val, current) {
-			return true
-		}
-	}
-
-	if !inboundsPresent {
-		return false
-	}
-	// 遍历「节点上实际有的协议 ∪ 表单里提交的协议」，不能写死 vless/trojan：
-	// 否则只改 hy2 等新协议入站时判不出配置变化，保存被当成「无改动」。
-	protos := map[string]bool{}
-	for _, ni := range n.Inbounds {
-		protos[ni.Protocol] = true
-	}
-	for proto := range inbounds {
-		protos[proto] = true
-	}
-	for proto := range protos {
-		if !int64SetsEqual(nodeInboundIDs(n, proto), inbounds[proto]) {
-			return true
-		}
-	}
-	return false
-}
-
-// phpLooseEqual 复刻 PHP 的 `!=` 松散比较（用于 changesInitConfiguration）。
-func phpLooseEqual(a, b any) bool {
-	if a == nil && b == nil {
-		return true
-	}
-	aNumeric := phpNumericPasses(a)
-	bNumeric := phpNumericPasses(b)
-	if aNumeric && bNumeric {
-		return phpNumberOf(a) == phpNumberOf(b)
-	}
-	if aNumeric != bNumeric {
-		// 一边数值一边非数值：PHP 8 里 "abc" != 1 → true（不等）
-		// 但 "" == 0、null == false 之类的空值比较仍相等。
-		if isEmptyPHPValue(a) || isEmptyPHPValue(b) {
-			return phpNumberOf(valueOrZero(a)) == phpNumberOf(valueOrZero(b))
-		}
-		return false
-	}
-	if aBool, ok := a.(bool); ok {
-		if bBool, ok := b.(bool); ok {
-			return aBool == bBool
-		}
-		return aBool == phpTruthyValue(b)
-	}
-	if bBool, ok := b.(bool); ok {
-		return phpTruthyValue(a) == bBool
-	}
-	return nodeScalarString(a) == nodeScalarString(b)
-}
-
-func valueOrZero(v any) any {
-	if v == nil {
-		return int64(0)
-	}
-	return v
-}
-
-func isEmptyPHPValue(v any) bool {
-	switch t := v.(type) {
-	case nil:
-		return true
-	case string:
-		return t == "" || t == "0"
-	case bool:
-		return !t
-	}
-	return false
-}
-
-func phpTruthyValue(v any) bool {
-	return nodeTruthy(v) || phpNumericPasses(v) && phpNumberOf(v) != 0
-}
-
-// nodeInboundIDs 取节点某协议已挂的入站（升序）。
-func nodeInboundIDs(n *NodeRecord, proto string) []int64 {
-	out := []int64{}
-	for _, ib := range n.Inbounds {
-		if ib.Protocol == proto {
-			out = append(out, ib.InboundID)
-		}
-	}
-	sortInt64s(out)
-	return out
-}
-
-// sortInt64s 升序排序（PHP sort() 对整数数组）。
-func sortInt64s(v []int64) {
-	for i := 1; i < len(v); i++ {
-		for j := i; j > 0 && v[j] < v[j-1]; j-- {
-			v[j], v[j-1] = v[j-1], v[j]
-		}
-	}
-}
-
-// int64SetsEqual 比较两个已排序序列是否相同（PHP 的 `$a !== $b`）。
-func int64SetsEqual(a, b []int64) bool {
-	aa := append([]int64{}, a...)
-	bb := append([]int64{}, b...)
-	sortInt64s(aa)
-	sortInt64s(bb)
-	if len(aa) != len(bb) {
-		return false
-	}
-	for i := range aa {
-		if aa[i] != bb[i] {
-			return false
-		}
-	}
-	return true
-}
-
 // ---- 表单取值 ----
 
-// nodeDriverTypeOf 取表单里的 driver_type（缺省 '3x-ui'）。
+// nodeDriverTypeOf 取表单里的 driver_type（缺省 'xray'）。
 func nodeDriverTypeOf(input map[string]any) string {
 	if s, ok := inputString(input["driver_type"]); ok && s != "" {
 		return s
 	}
-	return "3x-ui"
+	return "xray"
 }
 
 // nodeStringField 取字符串字段（缺失 → 空串）。
@@ -660,209 +508,3 @@ func multiplierInput(v any) *string {
 	// decimalString 已给出两位小数，与 MySQL decimal(6,2) 的落库结果一致。
 	return &s
 }
-
-// nodeInboundsOf 取表单里的入站（不区分是否出现过）。
-func nodeInboundsOf(input map[string]any) map[string][]int64 {
-	m, _ := nodeInboundsOfOK(input)
-	if m == nil {
-		m = map[string][]int64{}
-	}
-	return m
-}
-
-// nodeInboundsOfOK 取表单入站并返回「是否出现过 inbounds 键」。
-func nodeInboundsOfOK(input map[string]any) (map[string][]int64, bool) {
-	raw, present := input["inbounds"]
-	if !present || raw == nil {
-		return map[string][]int64{}, false
-	}
-	obj, isObj := raw.(map[string]any)
-	if !isObj {
-		return map[string][]int64{}, true
-	}
-	out := map[string][]int64{}
-	// 前端节点表单的入站分组已经是三列（vless / trojan / hysteria），3x-ui 还可能有
-	// vmess / shadowsocks。这里以前只认 vless、trojan，等于把用户勾上的 hysteria 入站
-	// 直接丢掉 —— 表现是「入站选好了，保存后再看用户数还是 0」，因为 node_inbounds
-	// 里没有这条记录，建号时按 users.protocol 查不到入站就整台跳过。
-	for proto, val := range obj {
-		if !isKnownInboundProtocol(proto) || val == nil {
-			continue
-		}
-		out[proto] = inboundIDList(val)
-	}
-	return out, true
-}
-
-// isKnownInboundProtocol 判断入站分组名是不是我们认识的协议（防止把表单里的杂键落库）。
-// 取值来自能力表：表里有的协议才是可落库的入站协议。
-func isKnownInboundProtocol(proto string) bool {
-	_, ok := lookupInboundProtocol(proto)
-	return ok
-}
-
-// inboundIDList 复刻 syncInbounds 的兼容口径：单值也接受（旧数据/前端过渡）。
-func inboundIDList(v any) []int64 {
-	switch t := v.(type) {
-	case []any:
-		out := make([]int64, 0, len(t))
-		for _, item := range t {
-			out = append(out, inputInt(item))
-		}
-		return out
-	case nil:
-		return []int64{}
-	default:
-		return []int64{inputInt(t)}
-	}
-}
-
-// selectedInboundIDs 对齐 selectedInboundIds()：两协议合并；全空返回 nil（= PHP 的 []）。
-func selectedInboundIDs(inbounds map[string][]int64) []int64 {
-	out := []int64{}
-	out = append(out, inbounds["vless"]...)
-	out = append(out, inbounds["trojan"]...)
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
-// ---- 任务派发 ----
-
-// dispatchNodeTask 把刚建好的 async_task 派进队列（对齐 PHP 的 dispatchAfterCommit）。
-//
-// 不派发的后果是任务永远停在 pending：item 不会执行、日志页看着在「处理中」、节点也永远
-// 不会被 FinalizeInitTask 启用。派发失败只记日志并保留任务行 —— 管理员可在日志页点重试
-// （重试接口走 task.Service.Retry，会重新派发）。
-//
-// 为什么在后台 goroutine 里派发：Service.Dispatch 会把 pending item 逐批 Enqueue，
-// 而队列的 channel 只有 256 缓冲 —— node_init 的 item 是「全部用户」（批 2），
-// 用户上千时同步派发会把 HTTP 请求线程卡在 Enqueue 上直到 worker 腾出空位，
-// 前端等到超时。任务行已经落库，派发只是通知 worker，异步化不影响正确性
-// （真正没派出去的，日志页重试能补）。
-func (d *NodeDomain) dispatchNodeTask(ctx context.Context, taskID uint64) {
-	if taskID == 0 || d.tasks == nil {
-		return
-	}
-	tasks := d.tasks
-	logger := d.logger
-	// 不能挂在请求 ctx 上：请求返回即取消，派发会半路断掉。
-	bg := context.WithoutCancel(ctx)
-	go func() {
-		if err := tasks.Dispatch(bg, taskID); err != nil {
-			logger.Printf("admin 派发节点任务失败 task=%d: %v", taskID, err)
-		}
-	}()
-}
-
-// submitNodeInit 对齐 NodeInitService::submit：按用户逐条建 item。
-func (d *NodeDomain) submitNodeInit(c *gin.Context, n *NodeRecord, shouldEnable bool) (*NodeTaskRecord, error) {
-	userIDs, err := d.store.AllUserIDs(ctxOf(c))
-	if err != nil {
-		return nil, err
-	}
-	itemKeys := make([]string, 0, len(userIDs))
-	for _, id := range userIDs {
-		itemKeys = append(itemKeys, "user:"+strconv.FormatUint(id, 10))
-	}
-	meta := phpEncode(jo("should_enable", shouldEnable, "node_name", n.Name))
-
-	task, err := d.store.CreateTask(ctxOf(c), TaskCreateInput{
-		Type:        "node_init",
-		SubjectType: "node",
-		SubjectID:   n.ID,
-		Meta:        meta,
-		MaxAttempts: 3,
-		ItemKeys:    itemKeys,
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	if len(userIDs) == 0 {
-		// 无用户：直接判终态（succeeded），enable 交给 FinalizeInitTask。
-		task, err = d.store.CompleteEmptyTask(ctxOf(c), task.ID)
-		if err != nil {
-			return nil, err
-		}
-		if err := d.store.FinalizeInitTask(ctxOf(c), n.ID, task.ID); err != nil {
-			return nil, err
-		}
-		return task, nil
-	}
-
-	// 有用户：必须派发执行体（NodeInitUserJob），否则任务永远停在 pending、节点永远不会启用。
-	d.dispatchNodeTask(ctxOf(c), task.ID)
-	return task, nil
-}
-
-// submitInboundSync 对齐 NodeInboundSyncService::submit：只取「变化协议下、有套餐」的用户。
-func (d *NodeDomain) submitInboundSync(c *gin.Context, n *NodeRecord, changed map[string][]int64) (*NodeTaskRecord, error) {
-	protocols := make([]string, 0, len(changed))
-	for proto := range changed {
-		protocols = append(protocols, proto)
-	}
-	userIDs, err := d.store.UserIDsWithPlanByProtocols(ctxOf(c), protocols)
-	if err != nil {
-		return nil, err
-	}
-	if len(userIDs) == 0 {
-		return nil, nil
-	}
-
-	changedJSON := jo()
-	// 遍历 changed 的全部协议键（不能写死 vless/trojan：hy2 等新入站会被丢掉，
-	// 保存节点后同步任务里没有它，那条入站就永远 0 客户端）。
-	protos := make([]string, 0, len(changed))
-	for proto := range changed {
-		protos = append(protos, proto)
-	}
-	sort.Strings(protos)
-	for _, proto := range protos {
-		arr := jsArr{}
-		for _, id := range changed[proto] {
-			arr = append(arr, id)
-		}
-		changedJSON.put(proto, arr)
-	}
-	meta := phpEncode(jo(
-		"action", "sync_inbounds",
-		"node_name", n.Name,
-		"inbounds", changedJSON,
-	))
-	itemKeys := make([]string, 0, len(userIDs))
-	for _, id := range userIDs {
-		itemKeys = append(itemKeys, "user:"+strconv.FormatUint(id, 10))
-	}
-
-	task, err := d.store.CreateTask(ctxOf(c), TaskCreateInput{
-		Type:        "node_action",
-		SubjectType: "node",
-		SubjectID:   n.ID,
-		Meta:        meta,
-		MaxAttempts: 3,
-		ItemKeys:    itemKeys,
-	})
-	if err != nil {
-		return nil, err
-	}
-	// 只派扫描（不是逐 item 派发）：请求内零面板请求，扫描时一次清单拿全量。
-	d.dispatchInboundSync(ctxOf(c), task.ID, n.ID)
-	return task, nil
-}
-
-// dispatchInboundSync 派发「入站同步扫描」：先拉一次清单做 diff，只有缺挂载的才 attach。
-// 不派发 = 用户永远不会出现在新入站上（保存节点时只落了一条 pending 任务）。
-func (d *NodeDomain) dispatchInboundSync(ctx context.Context, taskID, nodeID uint64) {
-	if taskID == 0 || d.tasks == nil {
-		return
-	}
-	if err := d.tasks.DispatchInboundScan(ctx, taskID, nodeID); err != nil {
-		d.logger.Printf("admin 派发入站同步扫描失败 task=%d node=%d: %v", taskID, nodeID, err)
-	}
-}
-
-// 编译期断言：本地引用的 xray 常量与包内实现保持一致（防止将来包重构时静默漂移）。
-var _ = xray.HeartbeatFreshSeconds
-var _ = context.Background

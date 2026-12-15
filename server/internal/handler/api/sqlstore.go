@@ -3,14 +3,13 @@ package api
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
 	"time"
 
-	"controlhub-server/internal/crypto"
 	"controlhub-server/internal/groupdispatch"
-	"encoding/json"
 )
 
 // sqlStore 是 Store 的 database/sql 实现。
@@ -322,12 +321,9 @@ func (s *sqlStore) OnlineNodesForProtocol(ctx context.Context, protocol string, 
 
 	query := `SELECT ` + nodeColumns + ` FROM nodes AS n
 		WHERE n.enabled = 1 AND n.status = 'online'
-		  AND (
-		    EXISTS (SELECT 1 FROM node_inbounds ni WHERE ni.node_id = n.id)
-		    OR (n.driver_type = 'xray'
-		        AND EXISTS (SELECT 1 FROM xray_inbounds xi
-		                    WHERE xi.node_id = n.id AND xi.enabled = 1))
-		  )
+		  AND n.driver_type = 'xray'
+		  AND EXISTS (SELECT 1 FROM xray_inbounds xi
+		              WHERE xi.node_id = n.id AND xi.enabled = 1)
 		  AND ` + visClause
 	args := append([]any{}, visArgs...)
 	query += `
@@ -354,12 +350,16 @@ func (s *sqlStore) OnlineNodesForProtocol(ctx context.Context, protocol string, 
 	// 一台机器可能因为在默认组里可见而进了列表，却把所有入站都划进了用户没勾的
 	// 严格组 —— 列表就会出现一个「点进去没有链接」的空节点。
 	// 判据复用 groupdispatch.InboundVisible，与订阅完全同一套口径。
+	access, err := s.userDefaultAccessSet(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
 	kept := make([]Node, 0, len(nodes))
 	for i := range nodes {
 		if err := s.loadNodeInbounds(ctx, &nodes[i]); err != nil {
 			return nil, err
 		}
-		if !nodeHasVisibleInbound(gscope, strictMap, &nodes[i]) {
+		if !nodeHasVisibleInbound(gscope, strictMap, &nodes[i], access[nodes[i].ID]) {
 			continue
 		}
 		kept = append(kept, nodes[i])
@@ -367,72 +367,46 @@ func (s *sqlStore) OnlineNodesForProtocol(ctx context.Context, protocol string, 
 	return kept, nil
 }
 
+// userDefaultAccessSet 返回该用户「默认组可见性」的节点集合：user_nodes 绑定 ∪ node_group_legacy 存量名单。
+func (s *sqlStore) userDefaultAccessSet(ctx context.Context, userID uint64) (map[uint64]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT node_id FROM user_nodes WHERE user_id = ?
+		UNION
+		SELECT node_id FROM node_group_legacy WHERE user_id = ?`, userID, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[uint64]bool{}
+	for rows.Next() {
+		var id uint64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
 // nodeHasVisibleInbound 判断「这台机器上是否至少有一条入站对当前用户可见」（issue #166）。
 //
-//   - 3x-ui 节点：入站在远端，按现有 node_inbounds 协议匹配即可 —— 保持老行为；
-//   - xray 节点：逐条跑 groupdispatch.InboundVisible（与订阅、渲染同一套口径）。
-//
+// 逐条跑 groupdispatch.InboundVisible（与订阅、渲染同一套口径）。
 // 不这么做的话，节点能进列表但没有链接：用户点进去是空的，客服还要解释一遍。
-func nodeHasVisibleInbound(scope *groupdispatch.Scope, strictMap map[int64]bool, n *Node) bool {
-	if n.DriverType != "xray" || len(n.XrayInbounds) == 0 {
+func nodeHasVisibleInbound(scope *groupdispatch.Scope, strictMap map[int64]bool, n *Node, userDefaultAccess bool) bool {
+	if len(n.XrayInbounds) == 0 {
 		return true
 	}
 	for _, ib := range n.XrayInbounds {
 		if groupdispatch.InboundVisible(scope, n.RegionID, int64(n.ID), ib.RegionID,
-			strictMap, int64(ib.ID), n.DispatchMode == "full") {
+			strictMap, int64(ib.ID), n.DispatchMode == "full", userDefaultAccess) {
 			return true
 		}
 	}
 	return false
 }
 
-// EnabledNodesForSwitch 对齐 ProtocolSwitchService 里 Node::where('enabled', true)->get()。
-func (s *sqlStore) EnabledNodesForSwitch(ctx context.Context) ([]Node, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+nodeColumns+` FROM nodes WHERE enabled = 1 ORDER BY id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	nodes := []Node{}
-	for rows.Next() {
-		n, err := scanNode(rows)
-		if err != nil {
-			return nil, err
-		}
-		nodes = append(nodes, *n)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	for i := range nodes {
-		if err := s.loadNodeInbounds(ctx, &nodes[i]); err != nil {
-			return nil, err
-		}
-	}
-	return nodes, nil
-}
-
-// loadNodeInbounds 一次性补齐 node_inbounds 与 xray_inbounds（两个小查询，避免 N+1）。
+// loadNodeInbounds 补齐 xray_inbounds。
 func (s *sqlStore) loadNodeInbounds(ctx context.Context, n *Node) error {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT protocol, inbound_id FROM node_inbounds WHERE node_id = ? ORDER BY id`, n.ID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var in NodeInbound
-		if err := rows.Scan(&in.Protocol, &in.InboundID); err != nil {
-			return err
-		}
-		n.Inbounds = append(n.Inbounds, in)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-
 	// NodeController 用 `with('xrayInbounds')` 取的是**无排序**的关联集合（MySQL 通常按主键返回），
 	// 端口取「该协议第一个启用入站」时必须与那个顺序一致，所以这里按 id 升序（不用 sort）。
 	xrows, err := s.db.QueryContext(ctx,
@@ -522,19 +496,6 @@ func parseIntJSONArray(raw sql.NullString) ([]int64, error) {
 		}
 	}
 	return out, nil
-}
-
-// decryptOptional 解密 nodes.password / nodes.api_key（Crypt::encryptString 密文）。
-// 明文存量/手工改库的情况按原样返回，与 Laravel accessor 的宽松口径一致。
-func decryptOptional(raw sql.NullString, appKey []byte) string {
-	if !raw.Valid || raw.String == "" {
-		return ""
-	}
-	plain, err := crypto.DecryptString(raw.String, appKey)
-	if err != nil {
-		return raw.String
-	}
-	return plain
 }
 
 // IsNoRows 让上层无需直接依赖 database/sql 判定「查无此行」。

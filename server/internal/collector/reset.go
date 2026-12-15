@@ -150,16 +150,5 @@ func (c *Collector) resetClientOnNodes(ctx context.Context, userID int64) error 
 // xray 驱动的 ResetClientTraffic 是 no-op（「绝对值快照 + 增量落账」口径下，
 // 清零 users 计数后下一轮 delta 会继续正常累计），与 PHP 一致。
 func (c *Collector) resetClientOnNode(ctx context.Context, node nodeRow, email string) error {
-	switch {
-	case node.isXray():
-		return c.xrayDriver(node).ResetClientTraffic(ctx, email)
-	case node.DriverType == "" || node.DriverType == "3x-ui":
-		client, err := c.threeXUiClient(node)
-		if err != nil {
-			return err
-		}
-		return client.ResetClientTraffic(ctx, email)
-	default:
-		return errUnsupportedDriver(node.DriverType)
-	}
+	return c.xrayDriver(node).ResetClientTraffic(ctx, email)
 }

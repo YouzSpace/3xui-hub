@@ -25,8 +25,8 @@ export default defineConfig({
     // jsdom 环境创建本身就贵（整套跑下来 environment 累计 200s+），核数开满时
     // Dashboard / NodeMonitor 这类重组件 mount 的用例会被挤到超时——是环境慢，
     // 不是断言失败。两者一起调，保证 make test 在跑完 Go 全量单测后的机器上稳定。
-    testTimeout: 20000,
+    testTimeout: 30000,
     minWorkers: 1,
-    maxWorkers: 4,
+    maxWorkers: 2,
   },
 })

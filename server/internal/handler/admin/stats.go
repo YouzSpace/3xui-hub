@@ -16,15 +16,6 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// StatsRevenue 是 revenue 的聚合结果。
-type StatsRevenue struct {
-	Timezone    string
-	TodayAmount string // decimal 两位，输出前按 round(..., 2) 规范
-	TodayOrders int64
-	TotalAmount string
-	TotalOrders int64
-}
-
 // StatsStore 是统计域对数据库的依赖（SQL 实现见 stats_sqlstore.go）。
 type StatsStore interface {
 	// RevenueToday / RevenueTotal 按 paid_at 阈值统计 status='paid'。

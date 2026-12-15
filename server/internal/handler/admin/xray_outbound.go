@@ -230,31 +230,7 @@ func (d *NodeDomain) xrayOutboundLink(c *gin.Context) {
 		return
 	}
 
-	// 1) 中转出站：优先取对方面板生成的完整链接（同 UserAdminService 的 email 口径）。
-	if ob.RelayTargetNodeID != nil && ob.RelayTargetInboundID != nil {
-		target, err := d.store.NodeByID(ctxOf(c), *ob.RelayTargetNodeID)
-		if err != nil && !d.noRowsToNotFoundSilent(err) {
-			d.failServer(c, "查询中转目标节点", err)
-			return
-		}
-		if target != nil && !target.IsXray() {
-			email := truncateRunes("relay_"+uInt64String(node.ID)+"_"+uInt64String(*ob.RelayTargetInboundID), 128)
-			links, err := d.ops.ThreeXClientLinks(ctxOf(c), target, email)
-			if err != nil {
-				d.logger.Printf("admin shareLink：读取 3x 面板 links 失败，回退本地生成: %v", err)
-			} else if len(links) > 0 {
-				d.success(c, jo(
-					"supported", true,
-					"link", links[0],
-					"links", stringsToJSArr(links),
-					"source", "3x",
-				))
-				return
-			}
-		}
-	}
-
-	// 2) 本地按协议生成；不支持的协议返回「不支持」说明（前端禁用按钮）。
+	// 本地按协议生成；不支持的协议返回「不支持」说明（前端禁用按钮）。
 	link, err := xrayGenerateOutboundLink(ob)
 	if err != nil {
 		d.fail(c, err.Error(), 400)
@@ -985,26 +961,19 @@ func (d *NodeDomain) deleteRelayOutbound(c *gin.Context, node *NodeRecord, ob *X
 			return false
 		}
 		if target != nil {
-			if target.IsXray() {
-				deleted, err := d.store.DeleteRelayClientsBySource(ctxOf(c), target.ID, *targetInboundID, node.ID)
-				if err != nil {
-					d.failServer(c, "清理中转凭据", err)
+			deleted, err := d.store.DeleteRelayClientsBySource(ctxOf(c), target.ID, *targetInboundID, node.ID)
+			if err != nil {
+				d.failServer(c, "清理中转凭据", err)
+				return false
+			}
+			if deleted > 0 {
+				if _, err := d.store.BumpConfigVersion(ctxOf(c), target.ID); err != nil {
+					d.failServer(c, "递增目标节点配置版本", err)
 					return false
 				}
-				if deleted > 0 {
-					if _, err := d.store.BumpConfigVersion(ctxOf(c), target.ID); err != nil {
-						d.failServer(c, "递增目标节点配置版本", err)
-						return false
-					}
-					if _, err := d.store.BumpConfigVersion(ctxOf(c), node.ID); err != nil {
-						d.failServer(c, "递增配置版本", err)
-						return false
-					}
-				}
-			} else {
-				email := truncateRunes("relay_"+uInt64String(node.ID)+"_"+uInt64String(*targetInboundID), 128)
-				if err := d.ops.ThreeXDeleteClient(ctxOf(c), target, email); err != nil {
-					d.logger.Printf("admin 清理 3x-ui 中转凭据失败（不阻断本地删除）: %v", err)
+				if _, err := d.store.BumpConfigVersion(ctxOf(c), node.ID); err != nil {
+					d.failServer(c, "递增配置版本", err)
+					return false
 				}
 			}
 		}
@@ -1027,58 +996,18 @@ func (d *NodeDomain) relayTargets(c *gin.Context, node *NodeRecord) (jsArr, erro
 
 	out := jsArr{}
 	for _, t := range targets {
-		if t.Node.IsXray() {
-			for _, in := range t.XrayInbounds {
-				if !in.Enabled {
-					continue
-				}
-				out = append(out, jo(
-					"node_id", t.Node.ID,
-					"node_name", t.Node.Name,
-					"inbound_id", in.ID,
-					"port", in.Port,
-					"protocol", in.Protocol,
-					"label", relayLabel(t.Node.Name, in.Port, in.Tag, in.Protocol),
-					"supported", in.Protocol != "shadowsocks",
-				))
-			}
-			continue
-		}
-
-		// 3x-ui 服务器：node_inbounds 只有 inbound_id/protocol，端口/入站名实时读面板。
-		meta := map[int64][2]any{}
-		inbounds, err := d.ops.ThreeXInbounds(ctxOf(c), &t.Node)
-		if err != nil {
-			d.logger.Printf("admin relay 候选：读取 3x 面板入站清单失败，降级为服务器名·协议: %v", err)
-			inbounds = nil
-		}
-		for _, in := range inbounds {
-			id := jsonInt(in["id"])
-			if id == 0 {
+		for _, in := range t.XrayInbounds {
+			if !in.Enabled {
 				continue
-			}
-			remark := strings.TrimSpace(nodeScalarString(in["remark"]))
-			if remark == "" {
-				remark = nodeScalarString(in["tag"])
-			}
-			meta[id] = [2]any{jsonInt(in["port"]), remark}
-		}
-
-		for _, row := range t.Inbounds {
-			var port any
-			label := relayLabel(t.Node.Name, 0, "", row.Protocol)
-			if info, ok := meta[row.InboundID]; ok {
-				port = info[0]
-				label = relayLabel(t.Node.Name, jsonInt(info[0]), nodeScalarString(info[1]), row.Protocol)
 			}
 			out = append(out, jo(
 				"node_id", t.Node.ID,
 				"node_name", t.Node.Name,
-				"inbound_id", row.InboundID,
-				"port", port,
-				"protocol", row.Protocol,
-				"label", label,
-				"supported", row.Protocol != "shadowsocks",
+				"inbound_id", in.ID,
+				"port", in.Port,
+				"protocol", in.Protocol,
+				"label", relayLabel(t.Node.Name, in.Port, in.Tag, in.Protocol),
+				"supported", in.Protocol != "shadowsocks",
 			))
 		}
 	}

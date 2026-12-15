@@ -261,7 +261,7 @@ func assertIDs(t *testing.T, label string, got, want []int64) {
 
 // TestEligibleUsersByGroupModel 是节点注入口径的验收用例（组级下发模型）：
 //
-//	裸机                        → 全量（隔离套餐用户除外）
+//	裸机                        → 全量（纯严格套餐用户除外）
 //	默认组：本组绑过某台          → 只看那一台（每人 1 台）
 //	严格组：套餐勾了才注入        → 没勾的一个都不注入
 //
@@ -280,13 +280,14 @@ func TestEligibleUsersByGroupModel(t *testing.T) {
 	t.Run("默认组：绑过本组某台→只看那一台", func(t *testing.T) {
 		// 101 上：u1 绑的就是它 → 可见；u2/u3 绑的是同组 102 → 不可见。
 		assertIDs(t, "默认组 101（仅 u1 绑它）", eligibleIDs(t, r, Node{ID: 101}), []int64{1})
-		// u3 的套餐勾了严格组 → 隔离套餐，默认组一律不发，所以他虽然在 102 上也不注入。
-		assertIDs(t, "默认组 102（u2 绑它；u3 是隔离套餐）", eligibleIDs(t, r, Node{ID: 102}), []int64{2})
+		// u3 的套餐勾了严格组且含本地节点 → 合并套餐，默认组口径与普通套餐一致：
+		// 他绑的就是 102 → 照常注入。
+		assertIDs(t, "默认组 102（u2/u3 绑它）", eligibleIDs(t, r, Node{ID: 102}), []int64{2, 3})
 	})
 
-	t.Run("裸机：全量（隔离套餐用户除外）", func(t *testing.T) {
-		// u3 的套餐 2 勾了严格组 8 → 隔离套餐，裸机不注入；u1/u2 是普通套餐。
-		assertIDs(t, "裸机 103", eligibleIDs(t, r, Node{ID: 103}), []int64{1, 2})
+	t.Run("裸机：全量（纯严格套餐用户除外）", func(t *testing.T) {
+		// u3 的套餐 2 勾了严格组 8 且含本地 → 合并套餐，裸机照常注入；u1/u2 是普通套餐。
+		assertIDs(t, "裸机 103", eligibleIDs(t, r, Node{ID: 103}), []int64{1, 2, 3})
 	})
 
 	t.Run("严格组：套餐勾了才注入", func(t *testing.T) {

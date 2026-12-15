@@ -58,7 +58,7 @@ func TestAllNodesInboundVisible(t *testing.T) {
 	g := UnrestrictedScope()
 	g.AllNodes = true
 	// 入站归属严格组 99、套餐没勾它 —— AllNodes 下仍可见。
-	if !InboundVisible(g, int64p(99), 1, int64p(99), map[int64]bool{99: true}, 500, false) {
+	if !InboundVisible(g, int64p(99), 1, int64p(99), map[int64]bool{99: true}, 500, false, false) {
 		t.Fatal("AllNodes 打开时任意入站都应可见")
 	}
 }

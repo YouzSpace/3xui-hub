@@ -142,6 +142,12 @@ var region31DDL = []string{
 		plan_id bigint unsigned DEFAULT NULL,
 		enabled tinyint(1) NOT NULL DEFAULT 1,
 		traffic_disabled_at timestamp NULL DEFAULT NULL,
+		deleted_at timestamp NULL DEFAULT NULL,
+		expired_at timestamp NULL DEFAULT NULL,
+		traffic_limit bigint NOT NULL DEFAULT 0,
+		traffic_used bigint NOT NULL DEFAULT 0,
+		monthly_traffic_limit bigint NOT NULL DEFAULT 0,
+		monthly_traffic_used bigint NOT NULL DEFAULT 0,
 		PRIMARY KEY (id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	`CREATE TABLE xray_certificates (

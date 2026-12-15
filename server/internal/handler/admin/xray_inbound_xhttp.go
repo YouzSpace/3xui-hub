@@ -74,7 +74,6 @@ func xhttpSettings(input map[string]any) *jsObj {
 	return jo()
 }
 
-
 // headerLinesFrom 对齐 headerLinesFrom()：header map → "Key: Value" 行文本（值数组取首个）。
 func headerLinesFrom(raw any) string {
 	obj, ok := raw.(*jsObj)

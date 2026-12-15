@@ -61,7 +61,7 @@ const pct = (used, total) => {
   return Math.round((u / t) * 100)
 }
 const statusVariant = (s) => ({ online: 'success', offline: 'danger', maintenance: 'warning' }[s] || 'info')
-const driverLabel = (t) => (t === '3xui' ? '3x-ui' : (t || '—'))
+const driverLabel = () => 'xray'
 const regionName = (id) => regions.value.find((r) => r.id === id)?.name || ''
 const capText = (v) => (v == null || v === 0 ? '不限' : v)
 

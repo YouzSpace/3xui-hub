@@ -435,6 +435,9 @@ func TestRegion09NodeRegionAndCapacity(t *testing.T) {
 	if _, err := db.Exec("INSERT INTO nodes (name, host, driver_type, status) VALUES ('hk-1','1.1.1.1','xray','online')"); err != nil {
 		t.Fatalf("造节点失败: %v", err)
 	}
+	if _, err := db.Exec("INSERT INTO users (id, plan_id) VALUES (1,1),(2,1),(3,1)"); err != nil {
+		t.Fatalf("造用户失败: %v", err)
+	}
 	if _, err := db.Exec("INSERT INTO user_nodes (user_id, node_id) VALUES (1,1),(2,1),(3,1)"); err != nil {
 		t.Fatalf("造绑定失败: %v", err)
 	}
@@ -571,6 +574,7 @@ func TestRegion09Overview(t *testing.T) {
 	for _, stmt := range []string{
 		"INSERT INTO regions (name, sort) VALUES ('香港', 1), ('日本', 2)",
 		"INSERT INTO nodes (name, host, status, capacity, region_id) VALUES ('hk-1','1.1.1.1','online',10,1), ('hk-2','2.2.2.2','online',20,1), ('jp-1','3.3.3.3','online',NULL,2), ('old-1','4.4.4.4','offline',NULL,NULL)",
+		"INSERT INTO users (id, plan_id) VALUES (1,1),(2,1),(3,1)",
 		"INSERT INTO user_nodes (user_id, node_id) VALUES (1,1),(2,1),(2,2),(3,3)",
 	} {
 		if _, err := db.Exec(stmt); err != nil {
@@ -621,5 +625,57 @@ func TestRegion09Overview(t *testing.T) {
 	// 未归属节点的 region_id 必须是 null（前端据此显示「未归属（全量）」）。
 	if data.Unassigned[0].RegionID != nil {
 		t.Fatalf("未归属节点的 region_id 应为 null，实际 %v", *data.Unassigned[0].RegionID)
+	}
+}
+
+// 地区列表 + 总览的地区行只数「有效套餐用户」的绑定（与 NodeTotals / 告警同口径）：
+// 过期 / 无套餐用户的 user_nodes 行既不算 user_count 也不算 capacity_used。
+func TestRegion09ListCountsOnlyUsableUsers(t *testing.T) {
+	db := newRegion09DB(t, "ch_region09_usable")
+	engine := newRegion09Router(t, db)
+
+	for _, stmt := range []string{
+		"INSERT INTO regions (name, sort) VALUES ('香港', 1)",
+		"INSERT INTO nodes (name, host, status, capacity, region_id) VALUES ('hk-1','1.1.1.1','online',10,1)",
+		// 1、2 有效；3 过期；4 无套餐；5 禁用。
+		"INSERT INTO users (id, plan_id, expired_at, enabled) VALUES (1,1,NULL,1),(2,1,NULL,1),(3,1,'2020-01-01 00:00:00',1),(4,NULL,NULL,1),(5,1,NULL,0)",
+		"INSERT INTO user_nodes (user_id, node_id) VALUES (1,1),(2,1),(3,1),(4,1),(5,1)",
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("造数据失败: %v\nSQL: %s", err, stmt)
+		}
+	}
+
+	list := region09DecodeRegions(t, region09Call(t, engine, http.MethodGet, "/admin-api/regions", "").Data)
+	if len(list) != 1 || list[0].UserCount != 2 || list[0].CapacityUsed != 2 {
+		t.Fatalf("地区列表应只数 2 个有效套餐用户，实际 %+v", list)
+	}
+	if list[0].NodeCount != 1 || list[0].CapacityTotal != 10 {
+		t.Fatalf("节点数 / 容量合计不应受影响: %+v", list[0])
+	}
+
+	nodes := region09DecodeNodes(t, region09Call(t, engine, http.MethodGet, "/admin-api/regions/1/nodes", "").Data)
+	if len(nodes) != 1 || nodes[0].BoundUsers != 2 {
+		t.Fatalf("地区内节点的 bound_users 应同为 2，实际 %+v", nodes)
+	}
+
+	resp := region09Call(t, engine, http.MethodGet, "/admin-api/regions/overview", "")
+	if resp.Code != 0 {
+		t.Fatalf("总览失败: code=%d msg=%s", resp.Code, resp.Msg)
+	}
+	var data struct {
+		CapacityUsed int64             `json:"capacity_used"`
+		BoundUsers   int64             `json:"bound_users"`
+		Regions      []region09Summary `json:"regions"`
+	}
+	if err := json.Unmarshal(resp.Data, &data); err != nil {
+		t.Fatalf("解析总览失败: %v（data=%s）", err, resp.Data)
+	}
+	if data.CapacityUsed != 2 || data.BoundUsers != 2 {
+		t.Fatalf("总览全局口径应只数 2 个有效用户，实际 capacity_used=%d bound_users=%d",
+			data.CapacityUsed, data.BoundUsers)
+	}
+	if len(data.Regions) != 1 || data.Regions[0].CapacityUsed != 2 || data.Regions[0].UserCount != 2 {
+		t.Fatalf("总览的地区行应只数 2 个有效用户，实际 %+v", data.Regions)
 	}
 }

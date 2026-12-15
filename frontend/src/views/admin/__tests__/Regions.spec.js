@@ -28,10 +28,10 @@ const REGIONS = [
 ]
 
 const NODES = [
-  { id: 11, name: 'hk-1', host: 'hk1.example.com', driver_type: '3xui', status: 'online', capacity: 2000, bound_users: 600, region_id: 1 },
+  { id: 11, name: 'hk-1', host: 'hk1.example.com', driver_type: 'xray', status: 'online', capacity: 2000, bound_users: 600, region_id: 1 },
   { id: 12, name: 'hk-2', host: 'hk2.example.com', driver_type: 'xray', status: 'offline', capacity: 2000, bound_users: 300, region_id: 1 },
   { id: 13, name: 'jp-1', host: 'jp1.example.com', driver_type: 'xray', status: 'online', capacity: null, bound_users: 60, region_id: 2 },
-  { id: 14, name: 'free-1', host: 'f1.example.com', driver_type: '3xui', status: 'online', capacity: null, bound_users: 5, region_id: null },
+  { id: 14, name: 'free-1', host: 'f1.example.com', driver_type: 'xray', status: 'online', capacity: null, bound_users: 5, region_id: null },
 ]
 
 // 卡片口径：已绑用户走 bound_users（去重人数），使用率 = capacity_used(席位)/capacity_total。

@@ -7,7 +7,7 @@ import { mount, flushPromises } from '@vue/test-utils'
  * 盯三件容易回归的事：
  *  ① 三类模板各自成表，数据从一次 GET /admin-api/xray-templates 拆开渲染；
  *  ② 编辑弹窗里的 JSON 列提交前先校验 —— 格式错只提示、不发请求；
- *  ③ 套用只列 xray 节点（3x-ui 节点没有模板的落表），逐节点结果要显示「跳过 + 原因」。
+ *  ③ 套用列出全部节点，逐节点结果要显示「跳过 + 原因」。
  */
 
 const { adminApi, toast } = vi.hoisted(() => ({
@@ -34,7 +34,7 @@ const TEMPLATES = {
 
 const NODES = [
   { id: 1, name: 'HK-1', driver_type: 'xray' },
-  { id: 2, name: 'JP-面板机', driver_type: '3x-ui' },
+  { id: 2, name: 'JP-2', driver_type: 'xray' },
 ]
 
 beforeEach(() => {
@@ -143,7 +143,7 @@ describe('TemplatePanel.vue — 配置模板', () => {
     wrapper.unmount()
   })
 
-  it('套用：只列 xray 节点，逐节点结果展示「跳过 + 原因」', async () => {
+  it('套用：列出全部节点，逐节点结果展示「跳过 + 原因」', async () => {
     adminApi.applyXrayTemplates = vi.fn(() =>
       Promise.resolve({
         results: [
@@ -156,11 +156,11 @@ describe('TemplatePanel.vue — 配置模板', () => {
     )
     const wrapper = await mountPanel()
 
-    // 节点多选只列 driver_type=xray 的
+    // 节点多选列出全部节点
     const nodeBoxes = wrapper.findAll('.xt-node')
-    expect(nodeBoxes).toHaveLength(1)
+    expect(nodeBoxes).toHaveLength(2)
     expect(nodeBoxes[0].text()).toContain('HK-1')
-    expect(wrapper.text()).not.toContain('JP-面板机')
+    expect(nodeBoxes[1].text()).toContain('JP-2')
 
     const box = nodeBoxes[0].find('input[type="checkbox"]')
     box.element.checked = true

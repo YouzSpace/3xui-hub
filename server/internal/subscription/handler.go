@@ -290,25 +290,6 @@ func isFormatEnabled(format Format, cfg *siteConfigReader) bool {
 	}
 }
 
-// GenerateForToken 是 handler 之外（例如测试/内部调用）复用的一条便捷路径：
-// 按 token 取用户并生成指定格式。走同一条缓存路径，同一 token+format 不会重复打面板。
-func (h *Handler) GenerateForToken(ctx context.Context, token string, format Format) (string, error) {
-	body, _, err := h.GenerateForTokenWithSkipped(ctx, token, format)
-	return body, err
-}
-
-// GenerateForTokenWithSkipped 同 GenerateForToken，额外返回被跳过的节点数。
-func (h *Handler) GenerateForTokenWithSkipped(ctx context.Context, token string, format Format) (string, int, error) {
-	user, err := h.Repo.UserByToken(ctx, token)
-	if err != nil {
-		return "", 0, err
-	}
-	if user == nil {
-		return "", 0, &Error{Message: "用户不存在", Code: 404}
-	}
-	return h.renderCached(ctx, token, user, format)
-}
-
 // generate 调实际生成入口（generator 未注入时回落到 Service.generate）。
 func (h *Handler) generate(ctx context.Context, user *User, format Format) (generateOutcome, error) {
 	if h.generator != nil {

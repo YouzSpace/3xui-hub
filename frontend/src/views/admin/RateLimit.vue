@@ -108,7 +108,7 @@ const GROUPS = [
     key: 'payment_ops',
     title: '支付与用户操作',
     enableKey: 'rate_payment_ops_enabled',
-    tip: '查询支付状态、重试支付、创建重置、同步流量这些操作，同一 IP 每分钟合计上限。',
+    tip: '查询支付状态、重试支付、创建重置这些操作，同一 IP 每分钟合计上限。',
     params: [
       { key: 'rate_payment_ops_per_minute', label: '每 IP 每分钟', unit: '次', def: '20' },
     ],

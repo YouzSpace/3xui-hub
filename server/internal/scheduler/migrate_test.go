@@ -314,3 +314,96 @@ func driverConfigVersion(t *testing.T, db *sql.DB, nodeID int64) int64 {
 	}
 	return 0
 }
+
+// 换服务器（整机退役）：源节点 user_nodes 全部搬空后，默认组的存量名单必须随迁到目标机，
+// 否则老用户（只有存量名单、没有 user_nodes）换机后永远看不到新机。
+func TestMigrateMovesLegacyMembersOnRetire(t *testing.T) {
+	s, db := newTestScheduler(t, nil)
+
+	addRegion(t, db, 78, "香港", 1)
+	addNode(t, db, 780, 78, -1, true, "online")
+	addNode(t, db, 781, 78, -1, true, "online")
+	for _, uid := range []int64{1, 2, 3} {
+		mustExec(t, db, "INSERT INTO node_group_legacy (node_id, user_id) VALUES (780, ?)", uid)
+	}
+	// 用户 4 已经绑在同组另一台（781）上：不该再写存量（与 LegacyUserSet 同口径）。
+	mustExec(t, db, "INSERT INTO node_group_legacy (node_id, user_id) VALUES (780, 4)")
+	mustExec(t, db, "INSERT INTO user_nodes (user_id, node_id) VALUES (4, 781)")
+	seedDriverConfig(t, db, 780, `{"config_version":5}`)
+	seedDriverConfig(t, db, 781, `{"config_version":5}`)
+
+	moved, err := s.Migrate(context.Background(), 780, 781, 0)
+	if err != nil {
+		t.Fatalf("迁移失败: %v", err)
+	}
+	if moved != 0 {
+		t.Fatalf("源节点没有 user_nodes，应搬 0 个绑定用户，实际 %d", moved)
+	}
+
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM node_group_legacy WHERE node_id = 780"); n != 0 {
+		t.Fatalf("源节点存量名单应清空，实际剩 %d 行", n)
+	}
+	for _, uid := range []int64{1, 2, 3} {
+		if n := scalarInt(t, db,
+			"SELECT COUNT(*) FROM node_group_legacy WHERE node_id = 781 AND user_id = ?", uid); n != 1 {
+			t.Fatalf("老用户 %d 的存量名单应迁到 781，实际 %d 行", uid, n)
+		}
+	}
+	if n := scalarInt(t, db,
+		"SELECT COUNT(*) FROM node_group_legacy WHERE node_id = 781 AND user_id = 4"); n != 0 {
+		t.Fatalf("已在同组绑定的用户 4 不该写存量，实际 %d 行", n)
+	}
+	// 存量名单变了（下发名单也跟着变）→ 两台都要 bump，让节点立刻重拉。
+	for _, nodeID := range []int64{780, 781} {
+		if got := driverConfigVersion(t, db, nodeID); got != 6 {
+			t.Fatalf("迁移存量后节点 %d 的 config_version 应为 6（5+1），实际 %d", nodeID, got)
+		}
+	}
+}
+
+// 部分迁移（源节点还有绑定用户）不能动存量名单：源机还在继续服务。
+func TestMigrateKeepsLegacyWhenSourceStillBound(t *testing.T) {
+	s, db := newTestScheduler(t, nil)
+
+	addRegion(t, db, 79, "香港", 1)
+	addNode(t, db, 790, 79, -1, true, "online")
+	addNode(t, db, 791, 79, -1, true, "online")
+	addUsers(t, db, 1, 2, "2020-01-01 00:00:00")
+	bindUsers(t, db, 790, 1, 2)
+	mustExec(t, db, "INSERT INTO node_group_legacy (node_id, user_id) VALUES (790, 3)")
+
+	moved, err := s.Migrate(context.Background(), 790, 791, 1)
+	if err != nil {
+		t.Fatalf("迁移失败: %v", err)
+	}
+	if moved != 1 {
+		t.Fatalf("应只迁 1 个绑定用户，实际 %d", moved)
+	}
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM node_group_legacy WHERE node_id = 790 AND user_id = 3"); n != 1 {
+		t.Fatalf("部分迁移时源节点存量名单应原样保留，实际 %d 行", n)
+	}
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM node_group_legacy WHERE node_id = 791"); n != 0 {
+		t.Fatalf("部分迁移时目标节点不应写存量名单，实际 %d 行", n)
+	}
+}
+
+// 严格组不使用存量名单：源节点搬空也不要把存量行搬过去。
+func TestMigrateDoesNotMoveLegacyForStrictGroup(t *testing.T) {
+	s, db := newTestScheduler(t, nil)
+
+	addRegion(t, db, 80, "严格组", 1)
+	mustExec(t, db, "UPDATE regions SET strict = 1 WHERE id = 80")
+	addNode(t, db, 800, 80, -1, true, "online")
+	addNode(t, db, 801, 80, -1, true, "online")
+	mustExec(t, db, "INSERT INTO node_group_legacy (node_id, user_id) VALUES (800, 1)")
+
+	if _, err := s.Migrate(context.Background(), 800, 801, 0); err != nil {
+		t.Fatalf("迁移失败: %v", err)
+	}
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM node_group_legacy WHERE node_id = 800"); n != 1 {
+		t.Fatalf("严格组的存量名单不应被搬动，实际源节点剩 %d 行", n)
+	}
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM node_group_legacy WHERE node_id = 801"); n != 0 {
+		t.Fatalf("严格组目标节点不应写存量名单，实际 %d 行", n)
+	}
+}
