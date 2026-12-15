@@ -57,10 +57,13 @@ func (c *PaymentConfig) toDriverConfig() payment.Config {
 // 与 api.Plan 的区别：金额是 decimal(10,2) 的**字符串**（Price/ResetPrice），
 // 支付链路全程不出现 float64 —— 见 contracts/data-contract.md §3。
 type PlanRow struct {
-	ID             uint64
-	Name           string
-	Type           string // period | total
-	IsActive       bool
+	ID       uint64
+	Name     string
+	Type     string // period | total
+	IsActive bool
+	// Deleted = 套餐已被管理员软删除（plans.deleted_at 非空）。已购用户仍可用，
+	// 但新下单/余额购买必须拒绝；重置流量与已支付订单完成不受影响。
+	Deleted        bool
 	Months         sql.NullInt64
 	MonthlyTraffic sql.NullInt64
 	PeriodTraffic  sql.NullInt64
@@ -69,8 +72,8 @@ type PlanRow struct {
 	ResetPrice     string
 	// ResetEnabled 是「允许用户自助重置流量」开关（plans.reset_enabled）。
 	// 关闭时 CreateResetOrder 直接拒绝（用户端也不显示按钮）。
-	ResetEnabled   bool
-	IncludeLocal   bool
+	ResetEnabled bool
+	IncludeLocal bool
 }
 
 // IsPeriod 对齐 Plan::isPeriod()。
@@ -337,6 +340,9 @@ type PaymentServiceOptions struct {
 	// PruneUserNodes 在换套餐后清掉「新套餐不允许地区」的绑定（#地区功能-15）；为空时跳过。
 	// 排在 AssignUserNodes 之前：先清违规绑定、再按新套餐补齐。失败同样只记日志。
 	PruneUserNodes UserNodePruner
+	// PurgePlan 在换套餐后尝试清理已软删除且无人引用的旧套餐；为空时跳过。
+	// 失败只记日志 —— 钱已经收了，清理失败不能把订单完成打回 FAIL。
+	PurgePlan func(ctx context.Context, planID uint64) error
 	// Cache 用于恢复邮件通知标记（restoreReminders）；为空时跳过。
 	Cache PaymentCache
 	// SiteConfigs 读 site_configs（invite_discount / redeem_discount / invite_enabled 等）。

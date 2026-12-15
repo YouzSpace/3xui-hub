@@ -291,6 +291,10 @@ func (d *UserDomain) userStore(c *gin.Context) {
 	if in.PlanID != nil {
 		plan, err := d.users.UserPlanByID(ctxOf(c), *in.PlanID)
 		if err == nil && plan != nil {
+			if plan.Deleted {
+				d.failValidation(c, "所选套餐已删除")
+				return
+			}
 			if plan.Type == "period" {
 				in.TrafficLimit = derefInt64(plan.PeriodTraffic)
 				in.MonthlyTrafficLimit = derefInt64(plan.MonthlyTraffic)
@@ -355,6 +359,18 @@ func (d *UserDomain) userUpdate(c *gin.Context) {
 		} else {
 			id := uint64(inputInt(raw))
 			newPlanID = &id
+		}
+	}
+	// 已软删除的套餐不能再分配给用户；用户原本就绑着这个套餐（改邮箱等其它字段）则放行。
+	if newPlanID != nil && !samePlanID(oldPlanID, newPlanID) {
+		plan, err := d.users.UserPlanByID(ctxOf(c), *newPlanID)
+		if err != nil {
+			d.failServer(c, "读取套餐", err)
+			return
+		}
+		if plan.Deleted {
+			d.failValidation(c, "所选套餐已删除")
+			return
 		}
 	}
 
@@ -443,6 +459,8 @@ func (d *UserDomain) userUpdate(c *gin.Context) {
 
 	planChanged := !samePlanID(oldPlanID, newPlanID)
 	if planChanged {
+		// 用户已经离开旧套餐：若旧套餐已软删除且这是最后一个引用者，顺手物理清理。
+		d.purgePlanIfUnused(ctxOf(c), oldPlanID)
 		// 切换套餐：重算流量/到期（同步），节点侧 client 交给后台异步任务。
 		//
 		// 为什么异步：一次下发要走两轮全节点（provision + 开关），线上 3–5 秒；
@@ -539,6 +557,7 @@ func (d *UserDomain) userDestroy(c *gin.Context) {
 		d.failServer(c, "删除用户", err)
 		return
 	}
+	d.purgePlanIfUnused(ctxOf(c), u.PlanID)
 	d.success(c, nil, "已删除")
 }
 
@@ -919,6 +938,17 @@ func (d *UserDomain) assignUserNodes(ctx context.Context, userID uint64) {
 	}
 	if err := d.assignNodes(ctx, userID); err != nil {
 		d.logger.Printf("admin 地区节点分配失败 user=%d（可在改绑里补）: %v", userID, err)
+	}
+}
+
+// purgePlanIfUnused 尝试物理清理用户刚离开的旧套餐（仅对已软删除且无人引用的套餐生效）。
+// 清理失败只记日志：不影响用户本次操作，后续再有用户离开该套餐时会再次触发。
+func (d *UserDomain) purgePlanIfUnused(ctx context.Context, planID *uint64) {
+	if d.purgePlan == nil || planID == nil {
+		return
+	}
+	if err := d.purgePlan(ctx, *planID); err != nil {
+		d.logger.Printf("admin 清理旧套餐失败 plan=%d: %v", *planID, err)
 	}
 }
 

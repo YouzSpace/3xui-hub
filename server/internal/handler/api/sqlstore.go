@@ -145,7 +145,7 @@ func (s *sqlStore) PlanByID(ctx context.Context, id uint64) (*Plan, error) {
 // ActivePlans 对齐 PlanController::index：is_active=1 按 price 升序（同价按主键，保证稳定）。
 func (s *sqlStore) ActivePlans(ctx context.Context) ([]Plan, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+planColumns+` FROM plans WHERE is_active = 1 ORDER BY price, id`)
+		`SELECT `+planColumns+` FROM plans WHERE is_active = 1 AND deleted_at IS NULL ORDER BY price, id`)
 	if err != nil {
 		return nil, err
 	}

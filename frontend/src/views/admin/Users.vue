@@ -118,8 +118,23 @@ const fmtBytes = (b) => {
 
 // 选中的套餐对象
 const selectedPlan = computed(() => plans.value.find(p => p.id === form.value.plan_id) || null)
+// 正在编辑的用户若绑着已删除套餐：下拉里补一条只读回显，避免显示成「未选择套餐」，
+// 也避免管理员在不知情时把用户改去别的套餐。切换到其他套餐后这条选项自然消失。
+/**
+ * @returns {{ label: string, value: number } | null}
+ */
+const deletedPlanOption = computed(() => {
+  const u = editing.value
+  if (!u || !u.plan_id || form.value.plan_id !== u.plan_id) return null
+  if (plans.value.some((p) => p.id === u.plan_id)) return null
+  return {
+    label: `${u.plan_name || `套餐 #${u.plan_id}`}（已删除，现有用户可继续使用）`,
+    value: u.plan_id,
+  }
+})
 const planOptions = computed(() => [
   { label: '不绑定套餐（无流量）', value: null },
+  ...(deletedPlanOption.value ? [deletedPlanOption.value] : []),
   ...plans.value.map((p) => ({
     label: `${p.name}（${p.type === 'period' ? `周期${p.months}个月` : '总量'}）`,
     value: p.id,

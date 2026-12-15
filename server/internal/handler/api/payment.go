@@ -104,6 +104,10 @@ func (h *PaymentHandlers) handlePaymentCreate(c *gin.Context) {
 		fail(c, "套餐不存在", 400)
 		return
 	}
+	if plan.Deleted {
+		fail(c, "套餐不存在", 400)
+		return
+	}
 	if !plan.IsActive {
 		fail(c, "该套餐已下架", 400)
 		return

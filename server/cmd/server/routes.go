@@ -27,6 +27,7 @@ import (
 	"controlhub-server/internal/httpx"
 	"controlhub-server/internal/metrics"
 	"controlhub-server/internal/nodeapi"
+	"controlhub-server/internal/planpurge"
 	"controlhub-server/internal/scheduler"
 	"controlhub-server/internal/subscription"
 	"controlhub-server/internal/task"
@@ -160,6 +161,15 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 		Store:  adminStore,
 		Logger: logger,
 	})
+	// 旧套餐软删除后，等不再被任何用户引用时物理删除（保留历史订单名称快照）。
+	// db 为 nil 只会出现在只测路由/中间件的单测里，此时清理为空操作。
+	purgeDeletedPlan := func(ctx context.Context, planID uint64) error {
+		if db == nil {
+			return nil
+		}
+		_, err := planpurge.PurgeIfUnused(ctx, db, planID)
+		return err
+	}
 	paySvc := api.NewPaymentService(payStore, api.PaymentServiceOptions{
 		Panel:       NewPaymentPanelSyncer(col, admin.NewAdminUserSQLStore(db), userDelivery, logger),
 		TGSender:    tgSender,
@@ -173,6 +183,7 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 		},
 		// 换套餐后先清掉新套餐不允许地区的绑定，再由上面这步按新套餐补齐（#地区功能-15）。
 		PruneUserNodes: sched.PrunePlanRegions,
+		PurgePlan:      purgeDeletedPlan,
 	}, logger)
 	payHandlers := api.NewPaymentHandlers(apiHandler, payStore, paySvc)
 	payHandlers.RegisterPayment(r)
@@ -326,6 +337,7 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 			return err
 		},
 		PruneNodes: sched.PrunePlanRegions,
+		PurgePlan:  purgeDeletedPlan,
 		Notifier:   api.NewUserNotifier(userHub, logger),
 		Alerts:     alertRestorer{notifier: sceneNotifier},
 		Logger:     logger,

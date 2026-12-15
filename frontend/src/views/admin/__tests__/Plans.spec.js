@@ -78,6 +78,7 @@ beforeEach(() => {
   adminApi.listRegionPorts = vi.fn(() => Promise.resolve({ inbounds: [] }))
   adminApi.createPlan = vi.fn(() => Promise.resolve({ id: 100 }))
   adminApi.updatePlan = vi.fn(() => Promise.resolve({}))
+  adminApi.deletePlan = vi.fn(() => Promise.resolve({}))
   vi.stubGlobal('confirm', vi.fn(() => true))
 })
 
@@ -138,6 +139,22 @@ describe('Plans.vue — 隔离组列', () => {
     expect(grantsCell(wrapper, '两个隔离组').text()).toContain('已选 2 个组')
     expect(grantsCell(wrapper, '月度100G').text()).toBe('无（仅默认组）')
     expect(toast.error).not.toHaveBeenCalled()
+  })
+})
+
+describe('Plans.vue — 删除套餐', () => {
+  it('确认后调用 deletePlan 并重新加载列表', async () => {
+    const wrapper = await mountPage()
+    const row = rowOf(wrapper, '月度100G')
+    const btn = row.findAll('button').find((b) => b.attributes('title') === '删除')
+    expect(btn, '套餐行应有删除按钮').toBeTruthy()
+
+    await btn.trigger('click')
+    await flushPromises()
+
+    expect(adminApi.deletePlan).toHaveBeenCalledWith(7)
+    expect(adminApi.listPlans.mock.calls.length).toBeGreaterThanOrEqual(2)
+    expect(toast.success).toHaveBeenCalled()
   })
 })
 

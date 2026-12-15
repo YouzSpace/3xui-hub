@@ -124,6 +124,7 @@ export const adminApi = {
   updatePlan: (id, data) => client.put(`/admin-api/plans/${id}`, data),
   deactivatePlan: (id) => client.post(`/admin-api/plans/${id}/deactivate`),
   activatePlan: (id) => client.post(`/admin-api/plans/${id}/activate`),
+  deletePlan: (id) => client.delete(`/admin-api/plans/${id}`),
 
   // 设置
   getSettings: () => client.get('/admin-api/settings'),

@@ -124,6 +124,9 @@ func (s *PaymentService) PayPlanWithBalance(ctx context.Context, user *User, pla
 	if err != nil || plan == nil {
 		return nil, NewPaymentError("套餐不存在")
 	}
+	if plan.Deleted {
+		return nil, NewPaymentError("套餐不存在")
+	}
 	if !plan.IsActive {
 		return nil, NewPaymentError("该套餐已下架")
 	}
