@@ -83,6 +83,26 @@ func (s *BalanceService) DeductForOrder(ctx context.Context, in BalancePayInput)
 	return s.store.PayOrderWithBalance(ctx, in)
 }
 
+// Balance 读用户当前余额（分）。
+func (s *BalanceService) Balance(ctx context.Context, userID uint64) (int64, error) {
+	return s.store.UserBalance(ctx, userID)
+}
+
+// FindRecentOrder 查窗口内同用户同套餐的最新余额支付订单（pending/paid）。
+func (s *BalanceService) FindRecentOrder(ctx context.Context, userID, planID uint64, since time.Time) (*Order, error) {
+	return s.store.FindRecentBalanceOrder(ctx, userID, planID, since)
+}
+
+// CreatePendingOrder 创建或复用窗口内的 pending 余额支付订单。
+func (s *BalanceService) CreatePendingOrder(ctx context.Context, in BalancePayInput, since time.Time) (*Order, error) {
+	return s.store.CreatePendingBalanceOrder(ctx, in, since)
+}
+
+// PayPendingOrder 支付 pending 余额订单（幂等：同一订单只会扣款一次）。
+func (s *BalanceService) PayPendingOrder(ctx context.Context, orderID uint64, in BalancePayInput) (*Order, bool, error) {
+	return s.store.PayPendingBalanceOrder(ctx, orderID, in)
+}
+
 // CreditRecharge 充值订单到账：把订单金额加到余额上（幂等，重复回调不会重复加钱）。
 // tradeNo 是网关回传的交易号，随到账事务一并落进 orders.trade_no（查单/免费场景为空）。
 func (s *BalanceService) CreditRecharge(ctx context.Context, order *Order, tradeNo sql.NullString) (bool, int64, error) {

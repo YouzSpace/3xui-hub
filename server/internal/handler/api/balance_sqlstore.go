@@ -209,10 +209,11 @@ func insertBalancePaidOrder(ctx context.Context, tx *sql.Tx, in BalancePayInput,
 	res, err := tx.ExecContext(ctx,
 		`INSERT INTO orders (order_no, user_id, order_type, plan_id, amount, original_amount,
 		                     discount_code_id, discount_amount, status, payment_config_id,
-		                     payment_driver_type, trade_no, paid_at, pay_ip, created_at, updated_at)
-		 VALUES (?, ?, 'plan', ?, ?, ?, ?, ?, 'paid', NULL, 'balance', NULL, ?, ?, ?, ?)`,
+		                     payment_driver_type, trade_no, paid_at, pay_ip, pay_expires_at,
+		                     created_at, updated_at)
+		 VALUES (?, ?, 'plan', ?, ?, ?, ?, ?, 'paid', NULL, 'balance', NULL, ?, ?, ?, ?, ?)`,
 		in.OrderNo, in.UserID, in.PlanID, amount.String(), original.String(),
-		in.DiscountCodeID, discount, now, payIP, now, now)
+		in.DiscountCodeID, discount, now, payIP, in.PayExpiresAt, now, now)
 	if err != nil {
 		return nil, err
 	}
@@ -298,6 +299,171 @@ func (s *PaymentSQLStore) CreditRechargeOrder(ctx context.Context, in CreditRech
 		return false, 0, err
 	}
 	return true, balance, nil
+}
+
+// FindRecentBalanceOrder 查该用户+套餐在 since 之后创建的最新一笔余额支付订单
+// （status 为 pending/paid）。用于余额支付连点幂等：窗口内已有单则复用，不新建。
+func (s *PaymentSQLStore) FindRecentBalanceOrder(ctx context.Context, userID, planID uint64, since time.Time) (*Order, error) {
+	o, err := scanOrder(s.db.QueryRowContext(ctx,
+		`SELECT `+orderColumns+` FROM orders
+		 WHERE user_id = ? AND plan_id = ? AND payment_driver_type = 'balance'
+		   AND status IN ('pending', 'paid') AND created_at >= ?
+		 ORDER BY id DESC LIMIT 1`, userID, planID, since.UTC()))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return o, err
+}
+
+// CreatePendingBalanceOrder 建一笔 pending 的余额支付订单。
+//
+// 事务内先锁用户行，再复查 since 之后的余额支付订单：已有则直接返回原单，
+// 保证并发连点也只会落一笔（与 PayOrderWithBalance 的用户行锁顺序一致，无死锁环）。
+func (s *PaymentSQLStore) CreatePendingBalanceOrder(ctx context.Context, in BalancePayInput, since time.Time) (*Order, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var locked sql.NullInt64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT balance FROM users WHERE id = ? FOR UPDATE`, in.UserID).Scan(&locked); err != nil {
+		return nil, err
+	}
+
+	existing, err := scanOrder(tx.QueryRowContext(ctx,
+		`SELECT `+orderColumns+` FROM orders
+		 WHERE user_id = ? AND plan_id = ? AND payment_driver_type = 'balance'
+		   AND status IN ('pending', 'paid') AND created_at >= ?
+		 ORDER BY id DESC LIMIT 1`, in.UserID, in.PlanID, since.UTC()))
+	if err == nil {
+		return existing, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+
+	now := in.Now.UTC()
+	amount := money{cents: in.AmountCents}
+	original := money{cents: in.OriginalCents}
+	var discount any
+	if in.DiscountCents > 0 {
+		discount = money{cents: in.DiscountCents}.String()
+	}
+	var payIP any
+	if in.PayIP != "" {
+		payIP = in.PayIP
+	}
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO orders (order_no, user_id, order_type, plan_id, amount, original_amount,
+		                     discount_code_id, discount_amount, status, payment_config_id,
+		                     payment_driver_type, trade_no, pay_ip, pay_expires_at, created_at, updated_at)
+		 VALUES (?, ?, 'plan', ?, ?, ?, ?, ?, 'pending', NULL, 'balance', NULL, ?, ?, ?, ?)`,
+		in.OrderNo, in.UserID, in.PlanID, amount.String(), original.String(),
+		in.DiscountCodeID, discount, payIP, in.PayExpiresAt, now, now)
+	if err != nil {
+		return nil, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &Order{
+		ID:             uint64(id),
+		OrderNo:        in.OrderNo,
+		UserID:         in.UserID,
+		OrderType:      "plan",
+		PlanID:         nullInt64(int64(in.PlanID)),
+		Amount:         amount.String(),
+		OriginalAmount: nullStr(original.String()),
+		DiscountCodeID: in.DiscountCodeID,
+		DiscountAmount: nullStrMaybe(discountString(in.DiscountCents)),
+		Status:         "pending",
+		PayIP:          sql.NullString{String: in.PayIP, Valid: in.PayIP != ""},
+		PayExpiresAt:   in.PayExpiresAt,
+		CreatedAt:      now,
+	}, nil
+}
+
+// PayPendingBalanceOrder 用余额支付一笔 pending 订单：条件 UPDATE 订单 pending→paid +
+// 条件扣款（WHERE balance >= ?），两者在同一事务里，保证同一订单只成功扣款一次。
+// changed=false 表示订单此前已被另一请求支付完成，调用方不再扣款/开通。
+func (s *PaymentSQLStore) PayPendingBalanceOrder(ctx context.Context, orderID uint64, in BalancePayInput) (*Order, bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var locked sql.NullInt64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT balance FROM users WHERE id = ? FOR UPDATE`, in.UserID).Scan(&locked); err != nil {
+		return nil, false, err
+	}
+
+	now := in.Now.UTC()
+	order, err := scanOrder(tx.QueryRowContext(ctx,
+		`SELECT `+orderColumns+` FROM orders WHERE id = ? FOR UPDATE`, orderID))
+	if err != nil {
+		return nil, false, err
+	}
+	if order.Status != "pending" {
+		return order, false, nil
+	}
+	amountCents := mustMoney(order.Amount).cents
+	if err := checkBalance(locked.Int64, amountCents); err != nil {
+		return nil, false, err
+	}
+
+	res, err := tx.ExecContext(ctx,
+		`UPDATE orders SET status = 'paid', paid_at = ?, updated_at = ? WHERE id = ? AND status = 'pending'`,
+		now, now, orderID)
+	if err != nil {
+		return nil, false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return nil, false, err
+	}
+	if affected == 0 {
+		return order, false, nil
+	}
+
+	if amountCents > 0 {
+		u, err := tx.ExecContext(ctx,
+			`UPDATE users SET balance = COALESCE(balance, 0) - ?, updated_at = ?
+			 WHERE id = ? AND COALESCE(balance, 0) >= ?`,
+			amountCents, now, in.UserID, amountCents)
+		if err != nil {
+			return nil, false, err
+		}
+		if n, err := u.RowsAffected(); err != nil {
+			return nil, false, err
+		} else if n == 0 {
+			return nil, false, ErrBalanceInsufficient
+		}
+		balanceAfter, err := userBalanceIn(ctx, tx, in.UserID)
+		if err != nil {
+			return nil, false, err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO balance_logs (user_id, amount, type, order_id, balance_after, note, created_at)
+			 VALUES (?, ?, 'consume', ?, ?, ?, ?)`,
+			in.UserID, -amountCents, orderID, balanceAfter, in.Note, now); err != nil {
+			return nil, false, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, false, err
+	}
+	order.Status = "paid"
+	order.PaidAt = sql.NullTime{Time: now, Valid: true}
+	return order, true, nil
 }
 
 var _ BalanceStore = (*PaymentSQLStore)(nil)

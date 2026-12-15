@@ -71,6 +71,7 @@ type BalancePayInput struct {
 	DiscountCents  int64
 	Note           string // 流水备注（如「余额支付-月付套餐」）
 	PayIP          string
+	PayExpiresAt   sql.NullTime
 	Now            time.Time
 }
 
@@ -105,4 +106,13 @@ type BalanceStore interface {
 	// CreditRechargeOrder 把充值订单置 paid 并把钱加到余额上（幂等：已 paid 不重复加）。
 	// 返回 credited=false 表示该订单此前已完成。
 	CreditRechargeOrder(ctx context.Context, in CreditRechargeInput) (credited bool, balance int64, err error)
+	// FindRecentBalanceOrder 取该用户+套餐在 since 之后创建的最新一笔余额支付订单
+	// （status 为 pending/paid，用于连点幂等复用）。
+	FindRecentBalanceOrder(ctx context.Context, userID, planID uint64, since time.Time) (*Order, error)
+	// CreatePendingBalanceOrder 建一笔 pending 的余额支付订单；事务内锁用户行并复查
+	// since 之后的余额支付订单，有则直接返回原单（并发创建也只会落一笔）。
+	CreatePendingBalanceOrder(ctx context.Context, in BalancePayInput, since time.Time) (*Order, error)
+	// PayPendingBalanceOrder 用余额支付一笔 pending 订单：条件 UPDATE 订单 pending→paid
+	// 并条件扣款，保证同一订单只成功扣款一次；changed=false 表示订单此前已支付。
+	PayPendingBalanceOrder(ctx context.Context, orderID uint64, in BalancePayInput) (*Order, bool, error)
 }

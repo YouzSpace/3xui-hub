@@ -146,6 +146,86 @@ func (f *fakeBalanceStore) PayOrderWithBalance(_ context.Context, in BalancePayI
 	return order, nil
 }
 
+func (f *fakeBalanceStore) FindRecentBalanceOrder(_ context.Context, userID, planID uint64, since time.Time) (*Order, error) {
+	for i := len(f.orders) - 1; i >= 0; i-- {
+		o := f.orders[i]
+		if o.UserID != userID || !o.PlanID.Valid || uint64(o.PlanID.Int64) != planID {
+			continue
+		}
+		if o.Status != "pending" && o.Status != "paid" {
+			continue
+		}
+		if o.CreatedAt.Before(since.UTC()) {
+			continue
+		}
+		return o, nil
+	}
+	return nil, nil
+}
+
+func (f *fakeBalanceStore) CreatePendingBalanceOrder(_ context.Context, in BalancePayInput, since time.Time) (*Order, error) {
+	for i := len(f.orders) - 1; i >= 0; i-- {
+		o := f.orders[i]
+		if o.UserID != in.UserID || !o.PlanID.Valid || uint64(o.PlanID.Int64) != in.PlanID {
+			continue
+		}
+		if (o.Status == "pending" || o.Status == "paid") && !o.CreatedAt.Before(since.UTC()) {
+			return o, nil
+		}
+	}
+	order := &Order{
+		ID:             uint64(len(f.orders) + 1),
+		OrderNo:        in.OrderNo,
+		UserID:         in.UserID,
+		OrderType:      "plan",
+		PlanID:         nullInt64(int64(in.PlanID)),
+		Amount:         money{cents: in.AmountCents}.String(),
+		OriginalAmount: nullStr(money{cents: in.OriginalCents}.String()),
+		DiscountCodeID: in.DiscountCodeID,
+		Status:         "pending",
+		CreatedAt:      in.Now,
+	}
+	f.orders = append(f.orders, order)
+	f.orderStatus[order.ID] = "pending"
+	return order, nil
+}
+
+func (f *fakeBalanceStore) PayPendingBalanceOrder(_ context.Context, orderID uint64, in BalancePayInput) (*Order, bool, error) {
+	var order *Order
+	for _, o := range f.orders {
+		if o.ID == orderID {
+			order = o
+			break
+		}
+	}
+	if order == nil {
+		return nil, false, sql.ErrNoRows
+	}
+	if order.Status != "pending" {
+		return order, false, nil
+	}
+	f.balances[in.UserID] -= in.AmountCents
+	balance := f.balances[in.UserID]
+	f.lastPay = in
+	order.Status = "paid"
+	order.PaidAt = sql.NullTime{Time: in.Now, Valid: true}
+	f.orderStatus[order.ID] = "paid"
+	if in.AmountCents > 0 {
+		f.nextLogID++
+		f.logs = append(f.logs, BalanceLog{
+			ID:           f.nextLogID,
+			UserID:       int64(in.UserID),
+			Amount:       -in.AmountCents,
+			Type:         "consume",
+			OrderID:      nullInt64(int64(order.ID)),
+			BalanceAfter: balance,
+			Note:         sql.NullString{String: in.Note, Valid: true},
+			CreatedAt:    sql.NullTime{Time: in.Now, Valid: true},
+		})
+	}
+	return order, true, nil
+}
+
 func (f *fakeBalanceStore) CreditRechargeOrder(_ context.Context, in CreditRechargeInput) (bool, int64, error) {
 	f.lastRechargeTradeNo = in.TradeNo
 	if f.orderStatus[in.OrderID] == "paid" {
