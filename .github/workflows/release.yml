@@ -62,14 +62,17 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
-      # agent 版本号从 manifest 读。hooks 是子进程，导出变量回传不到 goreleaser 进程，
-      # 所以在 step 里读出来写进 GITHUB_ENV，由 .goreleaser.yaml 的 {{ .Env.AGENT_VERSION }} 用。
+      # agent 版本号从 manifest 读。prepare-agent.sh 用它做 -X main.agentVersion，
+      # 保证包内二进制的版本与清单一致（agent 版本不跟 tag 走：面板发版而 agent 没变时不重复升级）。
       - name: 读取 agent 版本（manifest 的 agent.version，不跟 tag）
         run: |
           AGENT_VER=$(python3 -c "import json;print(json.load(open('assets/manifest.json'))['agent']['version'])")
           echo "agent 版本：$AGENT_VER"
           echo "AGENT_VERSION=$AGENT_VER" >> "$GITHUB_ENV"
 
+      # GoReleaser 的 before.hooks 会跑 scripts/prepare-agent.sh：
+      # 编译 agent → 回写 manifest 的 sha256/size/url → 归档时打进包。
+      # 因此包内清单与包内 agent 二进制同源，不再需要「发布后再回写」来补救。
       - name: GoReleaser
         uses: goreleaser/goreleaser-action@v7
         with:
@@ -80,7 +83,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   manifest:
-    name: 回写 agent manifest
+    name: 校验并回写 agent manifest
     needs: release
     runs-on: ubuntu-latest
     permissions:
@@ -105,35 +108,63 @@ jobs:
         run: |
           mkdir -p dist
           gh release download "$TAG" --pattern controlhub-agent-linux-64 --dir dist --clobber
+          gh release download "$TAG" --pattern "controlhub-${{ steps.version.outputs.version }}-linux-amd64.tar.gz" --dir dist --clobber
 
-      # 只更新 sha256/size/url，version 保持（本地只在 agent 源码真变时 bump）
-      - name: 更新 manifest 的 agent 段
+      # 发布包里的清单必须与实际 agent 字节一致 —— 这是本次修复的验收闸门，
+      # 一旦打包前后再次错位（比如有人把 prepare-agent.sh 从 hooks 里去掉），
+      # 这里必须红，而不是像以前那样静默把旧清单发出去。
+      - name: 校验发布包内的 manifest 与实际 agent 一致
+        env:
+          TAG: v${{ steps.version.outputs.version }}
         run: |
           python3 - <<'PY'
-          import hashlib, json
-          tag = "${{ steps.version.outputs.version }}"
+          import hashlib, json, sys, tarfile
+          ver = "${{ steps.version.outputs.version }}"
           fname = "controlhub-agent-linux-64"
           data = open(f"dist/{fname}", "rb").read()
           sha = hashlib.sha256(data).hexdigest()
           size = len(data)
-          p = "assets/manifest.json"
-          with open(p, encoding="utf-8") as f:
+
+          with tarfile.open(f"dist/controlhub-{ver}-linux-amd64.tar.gz") as tf:
+              packaged = json.load(tf.extractfile("assets/manifest.json"))
+          entry = packaged["agent"]["assets"][0]
+
+          problems = []
+          if entry["sha256"].lower() != sha:
+              problems.append(f"manifest.sha256 包内={entry['sha256'][:16]}… 实际={sha[:16]}…")
+          if entry["size"] != size:
+              problems.append(f"manifest.size 包内={entry['size']} 实际={size}")
+
+          with tarfile.open(f"dist/controlhub-{ver}-linux-amd64.tar.gz") as tf:
+              bundled = tf.extractfile(f"assets/node-bin/agent/{fname}")
+              if bundled is None:
+                  problems.append("包内缺少 assets/node-bin/agent/" + fname)
+              else:
+                  bundled_sha = hashlib.sha256(bundled.read()).hexdigest()
+                  if bundled_sha != sha:
+                      problems.append(f"包内二进制 sha256={bundled_sha[:16]}… 与资产 {sha[:16]}… 不符")
+
+          if problems:
+              print("::error::发布包与 agent 资产不一致：" + "；".join(problems))
+              sys.exit(1)
+          print(f"校验通过：sha256={sha[:16]}… size={size}（manifest 与包内二进制一致）")
+
+          with open("assets/manifest.json", encoding="utf-8") as f:
               m = json.load(f)
-          ver = m["agent"]["version"]  # agent 版本保持（本地只在 agent 源码变时 bump）
           m["agent"] = {
-              "version": ver,
+              "version": packaged["agent"]["version"],
               "assets": [{
                   "arch": "linux-64",
                   "file": fname,
                   "sha256": sha,
                   "size": size,
-                  "url": f"https://github.com/YouzSpace/3xui-hub/releases/download/v{tag}/{fname}",
+                  "url": f"https://github.com/${{ github.repository }}/releases/download/v{ver}/{fname}",
               }],
           }
-          with open(p, "w", encoding="utf-8") as f:
+          with open("assets/manifest.json", "w", encoding="utf-8") as f:
               json.dump(m, f, indent=2, ensure_ascii=False)
               f.write("\n")
-          print(f"manifest agent 段已更新（version={ver}，sha256={sha[:16]}…）")
+          print("manifest 已按实际资产重算")
           PY
 
       - name: 回写 manifest 到仓库

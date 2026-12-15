@@ -23,6 +23,9 @@ before:
     # npm --prefix 而不是 cd，Windows 本机（cmd）与 Linux CI 都能跑。
     - npm --prefix frontend ci
     - npm --prefix frontend run build
+    # agent 在打包前构建并把 sha256/size/url 写进 assets/manifest.json：
+    # 包内清单必须与包内二进制同源，否则全新安装会拉到旧 agent、升级会 checksum mismatch。
+    - bash scripts/prepare-agent.sh
 
 builds:
   # 面板后端：版本号 = tag 去 v 前缀（workflow 里由 GoReleaser 从 git tag 取）
@@ -44,31 +47,13 @@ builds:
       - -s -w
       - -X main.Version={{ .Version }}
 
-  # 节点 agent：版本号不跟 tag，由 workflow 从 manifest 读出后经 AGENT_VERSION 传入
-  # （hooks 是子进程，导出的变量无法回传给 goreleaser 进程，所以用环境变量而不是 hook 提取）。
-  # -buildvcs=false + -buildid= 固定二进制哈希，保证同一个 agent 版本重复编译 sha256 不变。
-  - id: agent
-    dir: agent
-    main: .
-    binary: controlhub-agent
-    env:
-      - CGO_ENABLED=0
-    flags:
-      - -trimpath
-      - -buildvcs=false
-    goos:
-      - linux
-    goarch:
-      - amd64
-    ldflags:
-      - -s -w
-      - -buildid=
-      # AGENT_VERSION 没设（本地随手 build）时保留代码里的默认 "dev"，不写空字符串。
-      # 用 index .Env 而不是 .Env.AGENT_VERSION：后者在变量缺失时模板直接报错。
-      - '{{ if index .Env "AGENT_VERSION" }}-X main.agentVersion={{ index .Env "AGENT_VERSION" }}{{ end }}'
+  # 节点 agent 不再由 goreleaser 编译：scripts/prepare-agent.sh 在打包前产出唯一一份，
+  # 打进部署整包（assets/node-bin/agent/）并经 release.extra_files 作为独立资产上传。
+  # 一次编译保证包内 manifest 的 sha256 与实际字节永远一致。
 
-# server / agent 仍出裸二进制（用户服务器直接 wget，脚本按上面那些固定名字拼 URL）；
-# 另出一份部署整包 tar.gz：装完不再 clone 仓库，包内自带后端二进制、3hub、建表 SQL 与节点资产。
+# server 仍出裸二进制（用户服务器直接 wget，脚本按固定名字拼 URL）；
+# 另出一份部署整包 tar.gz：装完不再 clone 仓库，包内自带后端二进制、3hub、建表 SQL、
+# 节点脚本与 agent 二进制（离线可装）。
 archives:
   - id: server-binary
     ids:
@@ -76,13 +61,6 @@ archives:
     formats:
       - binary
     name_template: controlhub-server-linux-{{ .Arch }}
-  - id: agent-binary
-    ids:
-      - agent
-    formats:
-      - binary
-    # agent 只有一个架构，名字沿用历史的「linux-64」（不是 linux-amd64）
-    name_template: controlhub-agent-linux-64
 
   # 部署整包：一个架构一个包，包名 controlhub-<ver>-linux-<arch>.tar.gz。
   # 包内路径固定（install.sh / 3hub 按这些路径解压）：
@@ -125,6 +103,12 @@ archives:
         dst: assets/node-agent.sh
         info:
           mode: 0755
+      # agent 二进制随包分发：install.sh / 3hub 会把它落到 shared/assets/node-bin/agent/，
+      # 面板直接下发本地这份（sha256 与包内 manifest 同源），不依赖 GitHub 可达。
+      - src: build/agent/controlhub-agent-linux-64
+        dst: assets/node-bin/agent/controlhub-agent-linux-64
+        info:
+          mode: 0755
 
 checksum:
   name_template: checksums.txt
@@ -136,6 +120,10 @@ release:
   # 带 -rc/-beta 后缀的 tag 自动标为预发布
   prerelease: auto
   name_template: '{{ .Tag }}'
+  # agent 由 prepare-agent.sh 产出（goreleaser 不再编译它），作为独立 Release 资产上传：
+  # 文件名取路径 basename，正好是 controlhub-agent-linux-64。
+  extra_files:
+    - glob: build/agent/controlhub-agent-linux-64
 
 # Release notes 交给 GitHub 自动生成（等价于旧 release.yml 的 generate_release_notes）
 changelog:

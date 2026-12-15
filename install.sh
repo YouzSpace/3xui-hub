@@ -819,13 +819,21 @@ deploy_project() {
 
     # 节点资产放 shared/assets：go 后端按 NODE_ASSET_ROOT 读，升级换版本不丢
     # （运行时会往 geo/、node-bin/ 里下载缓存，绝不能放在 releases/<ver>/ 里）
-    mkdir -p "$ASSET_DIR/geo" "$ASSET_DIR/node-bin" "$STORAGE_DIR"
+    mkdir -p "$ASSET_DIR/geo" "$ASSET_DIR/node-bin/agent" "$STORAGE_DIR"
     local f
     for f in manifest.json node-install.sh node-agent.sh; do
         [ -f "${rel}/assets/${f}" ] || error_exit "安装包内容不完整（缺 assets/${f}）"
         cp -f "${rel}/assets/${f}" "${ASSET_DIR}/${f}"
     done
     chmod +x "${ASSET_DIR}/node-install.sh" "${ASSET_DIR}/node-agent.sh"
+
+    # agent 二进制随包分发：manifest 的 sha256 就是按这份字节算的，落到本地后面板直接下发，
+    # 不依赖 GitHub 可达，也不会出现「清单说新版本、缓存还是旧文件」的错位。
+    if [ -f "${rel}/assets/node-bin/agent/controlhub-agent-linux-64" ]; then
+        cp -f "${rel}/assets/node-bin/agent/controlhub-agent-linux-64" \
+            "${ASSET_DIR}/node-bin/agent/controlhub-agent-linux-64"
+        chmod 0755 "${ASSET_DIR}/node-bin/agent/controlhub-agent-linux-64"
+    fi
 
     success "项目部署完成（v${ver}）"
 }

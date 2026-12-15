@@ -1166,6 +1166,18 @@ _sync_bundled_assets() {
                 chmod +x "${ASSET_DIR}/${f}" 2>/dev/null || true
         fi
     done
+
+    # agent 二进制：manifest 的 sha256 按这份字节算，必须一起同步 ——
+    # 只更新清单不更新二进制，面板就会拒发（checksum mismatch），节点装不上 agent。
+    local bundled_agent="${src_dir}/node-bin/agent/controlhub-agent-linux-64"
+    if [ -f "$bundled_agent" ]; then
+        mkdir -p "${ASSET_DIR}/node-bin/agent"
+        if [ ! -f "${ASSET_DIR}/node-bin/agent/controlhub-agent-linux-64" ] || \
+           ! cmp -s "$bundled_agent" "${ASSET_DIR}/node-bin/agent/controlhub-agent-linux-64"; then
+            cp -f "$bundled_agent" "${ASSET_DIR}/node-bin/agent/controlhub-agent-linux-64" && \
+                chmod 0755 "${ASSET_DIR}/node-bin/agent/controlhub-agent-linux-64" || true
+        fi
+    fi
 }
 
 # 检出部署布局参数。
