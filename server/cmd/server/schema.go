@@ -410,6 +410,8 @@ func ensureSchema(db *sql.DB) error {
 		// 流量归档行冗余用户名：归档表刻意不带外键（节点删了行要留），用户被删后就只剩
 		// user_id 无法对账，所以删节点时把用户名一起抄一份。
 		{"user_traffic_daily_archive", "user_name", "varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '归档时的用户名（用户行可能随后删除）'"},
+		// 重置流量订单已加流量标记：下单/回调重复或并发时只加一次流量（AddResetTraffic 幂等闸门）。
+		{"orders", "reset_traffic_applied", "int NOT NULL DEFAULT 0 COMMENT '重置流量已加次数（仅0时允许加，幂等）'"},
 	}
 	for _, c := range columns {
 		if err := ensureColumn(db, c.table, c.column, c.definition); err != nil {
@@ -459,6 +461,53 @@ func ensureSchema(db *sql.DB) error {
 	}
 	for _, idx := range indexes {
 		if err := ensureIndex(db, idx.table, idx.name, idx.definition); err != nil {
+			return err
+		}
+	}
+
+	// 修正脏数据：2FA 开关开着但密钥为空的老账号。登录侧现在对「开关开 + 密钥缺失」
+	// 一律拒绝（不再静默跳过 2FA），不修正的话这些账号升级后会永久登不进去。
+	// 幂等：已关闭的行不再命中；表/列不存在直接跳过（最小测试库没有 admins）。
+	if hasAdmins, err := tableExists(db, "admins"); err != nil {
+		return err
+	} else if hasAdmins {
+		var cols int
+		if err := db.QueryRow(
+			"SELECT COUNT(*) FROM information_schema.COLUMNS " +
+				"WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'admins' " +
+				"AND COLUMN_NAME IN ('google2fa_enabled','google2fa_secret')").Scan(&cols); err != nil {
+			return fmt.Errorf("检查 admins 2FA 列失败: %w", err)
+		}
+		if cols == 2 {
+			if _, err := db.Exec(
+				"UPDATE admins SET google2fa_enabled = 0 " +
+					"WHERE google2fa_enabled = 1 AND (google2fa_secret IS NULL OR google2fa_secret = '')"); err != nil {
+				return fmt.Errorf("修正异常 2FA 配置失败: %w", err)
+			}
+		}
+	}
+
+	// 邀请奖励兑换码的幂等键：rewardInviter 先查后插，并发回调下两路都可能查不到
+	// 已有兑换码 → 各插一张（同一订单的邀请人拿到两张）。唯一索引把第二路挡在写库
+	// 这一步，应用层撞 1062 视为幂等成功（payment_service.go rewardInviter）。
+	// discount_codes 只由 schema.sql 建（某些最小测试库没有这张表），先判表存在。
+	if hasDiscountCodes, err := tableExists(db, "discount_codes"); err != nil {
+		return err
+	} else if hasDiscountCodes {
+		// 老库可能存在重复 source_order_id（应用层竞态留下的），直接建唯一索引会
+		// 失败并阻断启动。先把同一订单多发的兑换码里后到的那几张的来源订单置空
+		// （兑换码本身保留、仍可用），只留最早一张，再建索引。
+		if _, err := db.Exec(
+			"UPDATE discount_codes dc JOIN (" +
+				"SELECT source_order_id, MIN(id) AS keep_id FROM discount_codes " +
+				"WHERE source_order_id IS NOT NULL " +
+				"GROUP BY source_order_id HAVING COUNT(*) > 1" +
+				") d ON d.source_order_id = dc.source_order_id " +
+				"SET dc.source_order_id = NULL WHERE dc.id <> d.keep_id"); err != nil {
+			return fmt.Errorf("清理重复邀请奖励兑换码失败: %w", err)
+		}
+		if err := ensureIndex(db, "discount_codes",
+			"discount_codes_source_order_id_unique", "UNIQUE (`source_order_id`)"); err != nil {
 			return err
 		}
 	}

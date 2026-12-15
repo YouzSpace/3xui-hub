@@ -124,7 +124,8 @@ CREATE TABLE `discount_codes` (
   UNIQUE KEY `discount_codes_code_unique` (`code`),
   KEY `discount_codes_user_id_source_index` (`user_id`,`source`),
   KEY `discount_codes_source_status_index` (`source`,`status`),
-  KEY `discount_codes_folder_id_index` (`folder_id`)
+  KEY `discount_codes_folder_id_index` (`folder_id`),
+  UNIQUE KEY `discount_codes_source_order_id_unique` (`source_order_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Table: domains
@@ -365,6 +366,7 @@ CREATE TABLE `orders` (
   `currency` varchar(8) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'CNY',
   `status` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'pending' COMMENT 'pending/paid/failed/expired',
   `payment_config_id` bigint unsigned DEFAULT NULL,
+  `reset_traffic_applied` int NOT NULL DEFAULT '0' COMMENT '重置流量已加次数（仅0时允许加，幂等）',
   `payment_driver_type` varchar(32) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `payment_metadata` json DEFAULT NULL,
   `trade_no` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '第三方交易号',
