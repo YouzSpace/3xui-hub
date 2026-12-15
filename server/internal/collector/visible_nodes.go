@@ -4,6 +4,7 @@ package collector
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 
 	"controlhub-server/internal/groupdispatch"
@@ -39,6 +40,88 @@ func (c *Collector) VisibleNodeIDs(ctx context.Context, userID uint64) (map[int6
 		var id int64
 		if err := rows.Scan(&id); err != nil {
 			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
+// VisibleInboundIDs 返回「按该用户当前套餐，逐入站口径可见的入站 id 集合」（按 node id 分组）。
+//
+// 与 groupdispatch.InboundVisible 同一套口径（订阅、渲染、节点列表同源）。
+// 用户级动作（ProvisionUser 的 adu、toggleClient 的 adu/rmu）不能只按节点级
+// VisibleNodeIDs 过滤 —— 一台机器上可能只有一部分入站对这个人可见
+// （例如 US11 只给勾了家宽的人 3 条家宽入站，其他 2 条普通入站是均衡组的）。
+// 只按节点放行会把同机全部入站都下发给这个人（越权）。
+func (c *Collector) VisibleInboundIDs(ctx context.Context, userID uint64) (map[int64]map[int64]bool, error) {
+	scope, err := groupdispatch.LoadScope(ctx, c.db, userID)
+	if err != nil {
+		return nil, fmt.Errorf("读取套餐组级范围失败: %w", err)
+	}
+	strictMap, err := groupdispatch.RegionStrictMap(ctx, c.db)
+	if err != nil {
+		return nil, fmt.Errorf("读取地区严格模式失败: %w", err)
+	}
+	access, err := c.userDefaultAccessSet(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := c.db.QueryContext(ctx, `
+		SELECT xi.id, xi.node_id, xi.region_id, n.region_id, n.dispatch_mode
+		FROM xray_inbounds xi
+		JOIN nodes n ON n.id = xi.node_id
+		WHERE xi.enabled = 1`)
+	if err != nil {
+		return nil, fmt.Errorf("查询可见入站失败: %w", err)
+	}
+	defer rows.Close()
+
+	out := map[int64]map[int64]bool{}
+	for rows.Next() {
+		var (
+			inboundID, nodeID int64
+			ibRegion, nodeReg sql.NullInt64
+			dispatch          sql.NullString
+		)
+		if err := rows.Scan(&inboundID, &nodeID, &ibRegion, &nodeReg, &dispatch); err != nil {
+			return nil, err
+		}
+		var nodePtr, ibPtr *int64
+		if nodeReg.Valid {
+			v := nodeReg.Int64
+			nodePtr = &v
+		}
+		if ibRegion.Valid {
+			v := ibRegion.Int64
+			ibPtr = &v
+		}
+		if !groupdispatch.InboundVisible(scope, nodePtr, nodeID, ibPtr, strictMap, inboundID,
+			dispatch.String == "full", access[nodeID]) {
+			continue
+		}
+		if out[nodeID] == nil {
+			out[nodeID] = map[int64]bool{}
+		}
+		out[nodeID][inboundID] = true
+	}
+	return out, rows.Err()
+}
+
+// userDefaultAccessSet 返回该用户「默认组可见性」的节点集合：user_nodes 绑定 ∪ node_group_legacy 存量名单。
+func (c *Collector) userDefaultAccessSet(ctx context.Context, userID uint64) (map[int64]bool, error) {
+	rows, err := c.db.QueryContext(ctx, `
+		SELECT node_id FROM user_nodes WHERE user_id = ?
+		UNION
+		SELECT node_id FROM node_group_legacy WHERE user_id = ?`, userID, userID)
+	if err != nil {
+		return nil, fmt.Errorf("查询用户默认组访问集失败: %w", err)
+	}
+	defer rows.Close()
+	out := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("读取用户默认组访问集失败: %w", err)
 		}
 		out[id] = true
 	}

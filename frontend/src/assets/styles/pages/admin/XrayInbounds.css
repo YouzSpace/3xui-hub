@@ -510,3 +510,16 @@
 /* 表单栅格对齐：标签统一占两行高度，长标签换行时不会把输入框挤下去 */
 .an-grid { align-items: start; }
 .an-grid > .an-field > span:first-child { display: block; min-height: 2.6em; line-height: 1.35; }
+
+/* ── 新建入站·从其他服务器导入（均衡组批量建）── */
+.an-import { margin-bottom: var(--space-3); }
+.an-import-body {
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-hover);
+  display: grid;
+  gap: var(--space-2);
+}
+.an-import-actions { display: flex; justify-content: flex-end; }

@@ -25,16 +25,8 @@ type JobKind string
 const (
 	// JobSyncNodeTraffic ← SyncNodeTrafficJob（traffic_sync 的 item）。
 	JobSyncNodeTraffic JobKind = "SyncNodeTrafficJob"
-	// JobNodeInboundSync ← NodeInboundSyncJob（sync_inbounds 批量）。
-	JobNodeInboundSync JobKind = "NodeInboundSyncJob"
-	// JobNodeInboundScan ← NodeInboundScanJob（入站同步重试走扫描）。
-	JobNodeInboundScan JobKind = "NodeInboundScanJob"
-	// JobNodeInitUser ← NodeInitUserJob（node_init 批量）。
-	JobNodeInitUser JobKind = "NodeInitUserJob"
 	// JobApplyDomain ← ApplyDomainJob（domain_action）。
 	JobApplyDomain JobKind = "ApplyDomainJob"
-	// JobNodeClientsCleanup ← NodeClientsCleanupJob（node_action.cleanup_clients）。
-	JobNodeClientsCleanup JobKind = "NodeClientsCleanupJob"
 	// JobProvisionClient ← ProvisionClientJob（建号后异步下发 client 到各节点）。
 	JobProvisionClient JobKind = "ProvisionClientJob"
 	// JobUserDelivery ← UserDeliveryJob（换套餐 / 支付完成后，把新套餐异步推到各节点）。
@@ -54,16 +46,9 @@ type JobPayload struct {
 	NodeID int64
 	// UserID 是 meta.user_id（traffic_sync 单用户同步）。
 	UserID *int64
-	// UserIDs / ItemKeys 是批处理形态（NodeInboundSyncJob / NodeInitUserJob）。
-	UserIDs  []int64
-	ItemKeys []string
-
 	// Action / Domain 是 domain_action 的 meta.action / meta.domain。
 	Action string
 	Domain *string
-	// NodeSnapshot 是 cleanup_clients 的 meta.node_snapshot（行已删，靠 meta 快照）。
-	NodeSnapshot any
-
 	// ReleaseCount 是节点锁竞争时已重新入队的次数（PHP 的 $releaseCount）。
 	ReleaseCount int
 

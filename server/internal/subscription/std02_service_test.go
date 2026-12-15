@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"controlhub-server/internal/clientmatrix"
 	"controlhub-server/internal/groupdispatch"
 )
 
@@ -52,17 +51,11 @@ func newStd02Repo() *std02Repo {
 		plans: map[int64]*Plan{1: {ID: 1, Type: "period", Months: 1, IncludeLocal: true}},
 		nodes: []Node{
 			{
-				ID: 10, Name: "日本 01", Host: "jp.example.com", Port: 443, Scheme: "https",
-				Username: "admin", Password: "p", APIKey: "k", Enabled: true, Status: "online",
+				ID: 20, Name: "美国 01", Host: "us.example.com", Port: 8443,
+				Enabled: true, Status: "online", DriverType: "xray",
 				TrafficMultiplier: &mult,
 			},
-			{
-				ID: 20, Name: "美国 01", Host: "us.example.com", Port: 8443, Scheme: "https",
-				Username: "admin", Password: "p", Enabled: true, Status: "online",
-				DriverType: "xray",
-			},
 		},
-		inboundIDs: map[int64][]int64{10: {1}, 20: nil},
 		xrayInbounds: map[int64][]XrayInbound{
 			20: {
 				{
@@ -178,10 +171,6 @@ func (r *std02Repo) PanelLinks(_ context.Context, node Node, _ string) ([]string
 	return r.panelLinks[node.ID], nil
 }
 
-func (r *std02Repo) PanelInbounds(_ context.Context, node Node) ([]PanelInbound, error) {
-	return nil, nil
-}
-
 // std02Service 造一个时钟固定的服务。
 func std02Service(repo Repository, now time.Time) *Service {
 	svc := NewService(repo)
@@ -224,46 +213,6 @@ func decodeBase64Body(t *testing.T, body string) []string {
 
 // ─────────── 场景 1：正常用户拿到全部节点（含 xray 与 3x-ui 两条路径） ───────────
 
-// TestStd02SubBase64IncludesBothNodeKinds：3x-ui 走面板链接、xray 本地拼链接，两条都在。
-func TestStd02SubBase64IncludesBothNodeKinds(t *testing.T) {
-	repo := newStd02Repo()
-	svc := std02Service(repo, std02Now())
-	user, _ := repo.UserByToken(context.Background(), "tok-ok")
-
-	body, err := svc.Generate(context.Background(), user, FormatBase64)
-	if err != nil {
-		t.Fatalf("生成 base64 订阅失败: %v", err)
-	}
-	lines := decodeBase64Body(t, body)
-
-	var hasJp, hasUs bool
-	for _, line := range lines {
-		if strings.Contains(line, "jp.example.com") {
-			hasJp = true
-		}
-		if strings.Contains(line, "us.example.com") {
-			hasUs = true
-		}
-	}
-	if !hasJp {
-		t.Error("3x-ui 节点的面板链接没进订阅")
-	}
-	if !hasUs {
-		t.Error("xray 节点的本地拼链没进订阅（IsXray 分支）")
-	}
-	// xray 链接必须是完整的 reality 参数，不是残缺 host:port。
-	for _, line := range lines {
-		if strings.Contains(line, "us.example.com") {
-			if !strings.Contains(line, "security=reality") || !strings.Contains(line, "pbk=") {
-				t.Errorf("xray reality 链接字段不全: %s", line)
-			}
-		}
-	}
-}
-
-// ─────────── 场景 3/4：空列表与无套餐 ───────────
-
-// TestStd02SubNoNodesReturnsEmptyNotError：节点全离线 → 返回空正文 + 无错误（不 panic、不 500）。
 func TestStd02SubNoNodesReturnsEmptyNotError(t *testing.T) {
 	repo := newStd02Repo()
 	repo.nodes = nil
@@ -444,102 +393,6 @@ func TestStd02SubSingboxFormat(t *testing.T) {
 	}
 }
 
-// TestStd02SubSingboxHintsWhenUnsupported：有链接但一条都解析不了 → 注入提示出站而不是空配置。
-func TestStd02SubSingboxHintsWhenUnsupported(t *testing.T) {
-	repo := newStd02Repo()
-	repo.panelLinks[10] = []string{"ssr://unsupported-format"}
-	repo.nodes = repo.nodes[:1] // 只留 3x-ui 节点，链接是 singbox 不支持的协议
-	svc := std02Service(repo, std02Now())
-	user, _ := repo.UserByToken(context.Background(), "tok-ok")
-
-	body, err := svc.Generate(context.Background(), user, FormatSingbox)
-	if err != nil {
-		t.Fatalf("生成 singbox 订阅失败: %v", err)
-	}
-	var cfg struct {
-		Outbounds []map[string]any `json:"outbounds"`
-	}
-	if err := json.Unmarshal([]byte(body), &cfg); err != nil {
-		t.Fatalf("singbox 正文不是合法 JSON: %v", err)
-	}
-	hinted := false
-	for _, o := range cfg.Outbounds {
-		if tag, _ := o["tag"].(string); strings.Contains(tag, "不支持Sing-box") {
-			hinted = true
-		}
-	}
-	if !hinted {
-		t.Errorf("全部链接不支持时必须给提示出站，实际正文:\n%s", body)
-	}
-}
-
-// ─────────── 场景 6/7：旗帜与正则改名 ───────────
-
-// TestStd02SubFlagAndRename：sub_show_flag 加国旗；sub_rename_enabled 按规则改名。
-func TestStd02SubFlagAndRename(t *testing.T) {
-	repo := newStd02Repo()
-	repo.configs["sub_show_flag"] = "1"
-	svc := std02Service(repo, std02Now())
-	user, _ := repo.UserByToken(context.Background(), "tok-ok")
-
-	body, err := svc.Generate(context.Background(), user, FormatBase64)
-	if err != nil {
-		t.Fatalf("生成失败: %v", err)
-	}
-	joined := strings.Join(decodedLines(t, body), "\n")
-	// 「日本 01」应变成「🇯🇵 JP01」；「美国 01」→「🇺🇸 US01」。
-	if !strings.Contains(joined, "JP01") && !strings.Contains(joined, "US01") {
-		t.Errorf("开了国旗开关但名称没有地区代码:\n%s", joined)
-	}
-	if strings.Contains(joined, "%EF%BF%BD") || strings.Contains(joined, "\uFFFD") {
-		t.Error("名称出现乱码（国旗编码坏了）")
-	}
-	// 同地区第二个节点应编号 +1（两位数字）。
-	repo2 := newStd02Repo()
-	repo2.configs["sub_show_flag"] = "1"
-	second := repo2.nodes[0]
-	second.ID = 11
-	second.Name = "日本 02"
-	second.Host = "jp2.example.com"
-	repo2.nodes = append(repo2.nodes, second)
-	repo2.inboundIDs[11] = []int64{2}
-	repo2.panelLinks[11] = []string{"vless://11111111-2222-3333-4444-555555555555@jp2.example.com:443?type=tcp#日本 02"}
-	svc2 := std02Service(repo2, std02Now())
-	body2, err := svc2.Generate(context.Background(), user, FormatBase64)
-	if err != nil {
-		t.Fatalf("生成失败: %v", err)
-	}
-	joined2 := strings.Join(decodedLines(t, body2), "\n")
-	if !strings.Contains(joined2, "JP01") || !strings.Contains(joined2, "JP02") {
-		t.Errorf("同地区两个节点应编号 JP01/JP02:\n%s", joined2)
-	}
-
-	// 正则改名：开关关闭时保持原名。
-	repo3 := newStd02Repo()
-	svc3 := std02Service(repo3, std02Now())
-	body3, _ := svc3.Generate(context.Background(), user, FormatBase64)
-	if !strings.Contains(strings.Join(decodedLines(t, body3), "\n"), "日本 01") {
-		t.Error("改名开关默认关闭时应保持原名")
-	}
-	// 打开后按规则替换。
-	repo4 := newStd02Repo()
-	repo4.configs["sub_rename_enabled"] = "1"
-	repo4.configs["sub_rename_regex"] = "/日本/u"
-	repo4.configs["sub_rename_replacement"] = "JP-"
-	svc4 := std02Service(repo4, std02Now())
-	body4, err := svc4.Generate(context.Background(), user, FormatBase64)
-	if err != nil {
-		t.Fatalf("改名后生成失败: %v", err)
-	}
-	joined4 := strings.Join(decodedLines(t, body4), "\n")
-	if !strings.Contains(joined4, "JP- 01") {
-		t.Errorf("正则改名没生效:\n%s", joined4)
-	}
-}
-
-// ─────────── 场景 8：xray vs 3x-ui 两条链接生成路径 ───────────
-
-// TestStd02SubXrayMissingUUID：xray 节点但用户没有 uuid → 该节点不产出链接（不是拼坏链接）。
 func TestStd02SubXrayMissingUUID(t *testing.T) {
 	repo := newStd02Repo()
 	repo.nodes = repo.nodes[1:] // 只留 xray 节点
@@ -619,32 +472,6 @@ func TestStd02SubInfoNodesText(t *testing.T) {
 
 // ─────────── 附加：倍率后缀、第三方链接、包「不含本地」 ───────────
 
-// TestStd02SubMultiplierSuffix：开关打开时在名称末尾追加 -1.25x，关闭时不加。
-func TestStd02SubMultiplierSuffix(t *testing.T) {
-	repo := newStd02Repo()
-	svc := std02Service(repo, std02Now())
-	user, _ := repo.UserByToken(context.Background(), "tok-ok")
-
-	body, _ := svc.Generate(context.Background(), user, FormatBase64)
-	if strings.Contains(strings.Join(decodedLines(t, body), "\n"), "1.25x") {
-		t.Error("倍率开关默认关闭时不该出现后缀")
-	}
-
-	repo.configs["show_node_multiplier"] = "1"
-	body2, _ := svc.Generate(context.Background(), user, FormatBase64)
-	joined := strings.Join(decodedLines(t, body2), "\n")
-	if !strings.Contains(joined, "1.25x") {
-		t.Errorf("开了倍率显示后应在名称里带 -1.25x:\n%s", joined)
-	}
-	if got := multiplierSuffix(2); got != "-2x" {
-		t.Errorf("multiplierSuffix(2) = %q，期望 -2x", got)
-	}
-	if got := multiplierSuffix(0.85); got != "-0.85x" {
-		t.Errorf("multiplierSuffix(0.85) = %q（两位小数不能四舍五入成 0.9x）", got)
-	}
-}
-
-// TestStd02SubThirdPartyLinks：第三方缓存链接追加在本地链接之后；读不到不影响本地。
 func TestStd02SubThirdPartyLinks(t *testing.T) {
 	repo := newStd02Repo()
 	repo.configs["third_party_enabled"] = "1"
@@ -695,41 +522,5 @@ func TestStd02SubRepoErrorPropagates(t *testing.T) {
 
 	if _, err := svc.Generate(context.Background(), user, FormatBase64); err == nil {
 		t.Fatal("节点查询失败必须冒泡（500），不能静默返回空订阅")
-	}
-}
-
-// TestStd02SubConcurrencyChunking：分批并发取链不改变顺序（Bearer 节点分组）。
-func TestStd02SubConcurrencyChunking(t *testing.T) {
-	items := make([]nodeEntry, 7)
-	for i := range items {
-		items[i] = nodeEntry{node: Node{ID: int64(i + 1)}}
-	}
-	chunks := chunkEntries(items, 3)
-	if len(chunks) != 3 || len(chunks[0]) != 3 || len(chunks[2]) != 1 {
-		t.Fatalf("分批结果不对: %d 批（大小 %d/%d/%d）", len(chunks), len(chunks[0]), len(chunks[1]), len(chunks[2]))
-	}
-	if chunks[0][0].node.ID != 1 || chunks[2][0].node.ID != 7 {
-		t.Error("分批打乱了顺序（订阅顺序敏感）")
-	}
-	if got := chunkEntries(nil, 3); len(got) != 0 {
-		t.Errorf("空输入应返回空批次，得到 %v", got)
-	}
-
-	// 并发取链：单节点失败只丢该节点。
-	repo := newStd02Repo()
-	svc := std02Service(repo, std02Now())
-	user, _ := repo.UserByToken(context.Background(), "tok-ok")
-	results := svc.fetchBatchConcurrently(context.Background(), []nodeEntry{
-		{node: repo.nodes[0], inboundIDs: []int64{1}},
-		{node: Node{ID: 99, Name: "bad", Enabled: true, Status: "online"}}, // 面板没有链接
-	}, user, nil, nil, nil, "ch_user_7", &siteConfigReader{values: repo.configs}, &renderStats{}, clientmatrix.Xray, newSkipStats())
-	if len(results) != 2 {
-		t.Fatalf("结果数量 = %d，期望 2", len(results))
-	}
-	if len(results[0]) == 0 {
-		t.Error("正常节点应产出链接")
-	}
-	if len(results[1]) != 0 {
-		t.Error("取不到链接的节点不该产出任何东西")
 	}
 }

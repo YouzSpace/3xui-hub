@@ -120,21 +120,14 @@ func NodeFilter(ids []int64, strict bool) (string, []any) {
 // InboundNodeFilter 给「节点查询」追加「入站级地区」过滤（节点表别名必须叫 n，
 // 且查询的 FROM 必须是 nodes n —— 入站表在子查询里用固定别名 xi）：
 //
-//	AND (
-//	    (n.driver_type <> 'xray' AND (n.region_id IS NULL OR n.region_id IN (?, ...)))
-//	    OR (n.driver_type = 'xray' AND EXISTS (
-//	        SELECT 1 FROM xray_inbounds xi
-//	        WHERE xi.node_id = n.id AND xi.enabled = 1
-//	          AND (COALESCE(xi.region_id, n.region_id) IS NULL
-//	               OR COALESCE(xi.region_id, n.region_id) IN (?, ...))
-//	    ))
+//	AND EXISTS (
+//	    SELECT 1 FROM xray_inbounds xi
+//	    WHERE xi.node_id = n.id AND xi.enabled = 1
+//	      AND (COALESCE(xi.region_id, n.region_id) IS NULL
+//	           OR COALESCE(xi.region_id, n.region_id) IN (?, ...))
 //	)
 //
-// 为什么分驱动：只有 xray 节点的入站落在 xray_inbounds（自建、带 region_id）；
-// 3x-ui 节点的入站挂在面板上（node_inbounds 只是协议 → inbound_id 的映射，没有地区概念），
-// 所以它们继续按节点地区过滤 —— 与升级前逐字节一致。
-//
-// 对 xray 节点，有效地区 = COALESCE(入站地区, 节点地区)：
+// 有效地区 = COALESCE(入站地区, 节点地区)：
 //   - 入站没归属 → 跟随节点；节点也没归属 → 不受限（老数据兼容分支，必须留）；
 //   - 节点归属了地区、但所有启用入站都归到别的地区 → 整台不输出（#入站级分组的核心语义）。
 //
@@ -143,38 +136,18 @@ func InboundNodeFilter(ids []int64, strict bool) (string, []any) {
 	if len(ids) == 0 {
 		return "", nil
 	}
-	list, first := In(ids)
-	// 两次 IN 用同一批占位符，参数要按顺序各带一份（第一处：非 xray 节点；
-	// 第二处：xray 节点的入站子查询）。
-	args := make([]any, 0, len(first)*2)
-	args = append(args, first...)
-	args = append(args, first...)
+	list, args := In(ids)
 	if strict {
 		// 严格 = 只发这一组的机器（反选）：未归组的不发，显式 full 的也不发。
 		// xray 节点按 COALESCE(入站地区, 节点地区) 判组，入站和节点都没归组的整台不输出。
-		return " AND ((n.driver_type <> 'xray'" +
-			" AND (n.region_id IN " + list + "))" +
-			" OR (n.driver_type = 'xray' AND EXISTS (SELECT 1 FROM xray_inbounds xi" +
+		return " AND EXISTS (SELECT 1 FROM xray_inbounds xi" +
 			" WHERE xi.node_id = n.id AND xi.enabled = 1" +
-			" AND COALESCE(xi.region_id, n.region_id) IN " + list + ")))", args
+			" AND COALESCE(xi.region_id, n.region_id) IN " + list + ")", args
 	}
-	return " AND ((n.driver_type <> 'xray'" +
-		" AND (n.region_id IS NULL OR n.region_id IN " + list + "))" +
-		" OR (n.driver_type = 'xray' AND EXISTS (SELECT 1 FROM xray_inbounds xi" +
+	return " AND EXISTS (SELECT 1 FROM xray_inbounds xi" +
 		" WHERE xi.node_id = n.id AND xi.enabled = 1" +
 		" AND (COALESCE(xi.region_id, n.region_id) IS NULL" +
-		" OR COALESCE(xi.region_id, n.region_id) IN " + list + "))))", args
-}
-
-// RegionFilter 给「地区查询」追加过滤（regions 的表别名必须叫 r）：
-//
-//	AND r.id IN (?, ...)
-func RegionFilter(ids []int64) (string, []any) {
-	if len(ids) == 0 {
-		return "", nil
-	}
-	list, args := In(ids)
-	return " AND r.id IN " + list, args
+		" OR COALESCE(xi.region_id, n.region_id) IN " + list + "))", args
 }
 
 // In 生成 SQL 的 IN 列表 "(?,?,...)" 与对应参数，供不走 NodeFilter/RegionFilter

@@ -10,7 +10,6 @@ package admin
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"time"
 
@@ -448,7 +447,7 @@ func (d *UserDomain) userUpdate(c *gin.Context) {
 		// 为什么异步：一次下发要走两轮全节点（provision + 开关），线上 3–5 秒；
 		// 前端请求有几十秒超时，节点一慢就把一次「改套餐」卡成转圈。改成
 		// 「接口只改库、立刻返回」后，下发结果在「异步任务」页可见（失败有原因）。
-		if err := d.applyPlan(c, u.ID, d.delivery == nil); err != nil {
+		if err := d.applyPlan(c, u.ID); err != nil {
 			d.failServer(c, "切换套餐", err)
 			return
 		}
@@ -499,17 +498,13 @@ func (d *UserDomain) userUpdate(c *gin.Context) {
 	d.success(c, presentUser(full, true), "更新成功")
 }
 
-// deliverPlanChangeSync 是「后台队列不可用」时的同步兜底，行为与异步化之前一致：
-// 清节点流量 → 下发 client → 开 client（含清 traffic_disabled_at 的记账）。
+// deliverPlanChangeSync 是「后台队列不可用」时的同步兜底：下发 client → 开 client
+// （含清 traffic_disabled_at 的记账）。
 func (d *UserDomain) deliverPlanChangeSync(c *gin.Context, full *UserRow) {
-	// 清 3x-ui 上的已用流量（applyPlan 在异步模式下不做这一步，见其注释）。
-	if err := d.ops.ResetClientTraffic(ctxOf(c), full); err != nil {
-		d.logger.Printf("admin 切换套餐后 resetClient 失败: %v", err)
-	}
 	// ⚠️ 必须下发「重读出来的完整行」。这里以前手搓 UserRow{ID,Email,UUID,Protocol}，
-	// PlanID=nil、Enabled=false、TrafficLimit=0 全是零值，provision 于是把每台
-	// 3x-ui 节点上的 client 写成 enable=false + totalGB=0 —— 后台给人换套餐，
-	// 反而把已经连不上的人写得更死（线上 ch_user_84 在 JP1/US1/US3/MYKL1 四台全中）。
+	// PlanID=nil、Enabled=false、TrafficLimit=0 全是零值，provision 于是把节点上的
+	// client 写成 enable=false + totalGB=0 —— 后台给人换套餐，反而把已经连不上的人
+	// 写得更死（线上 ch_user_84 在 JP1/US1/US3/MYKL1 四台全中）。
 	if err := d.ops.ProvisionUser(ctxOf(c), full); err != nil {
 		d.logger.Printf("admin 切换套餐后 provision 失败: %v", err)
 	}
@@ -674,67 +669,15 @@ func (d *UserDomain) userRenew(c *gin.Context) {
 	d.success(c, presentUser(full, true), "续费成功")
 }
 
-// userSwitcherProtocols 是「用户可切换到的协议」白名单，与 validateUser 的 in: 规则同源。
-//
-// 五协议对齐 3x-ui（vless/vmess/trojan/shadowsocks/hysteria）；两处顺序与取值必须一字不差，
-// 否则会出现「建号能选、切协议被拒」或者反过来的一半状态。
-//
-// hysteria 只影响 xray 节点（协议在 users 表，渲染时按协议注入 client），
-// 3x-ui 节点没有 hysteria 入站时 SwitchProtocol 会整台跳过，不会把用户挂空。
-var userSwitcherProtocols = []string{"vless", "vmess", "trojan", "shadowsocks", "hysteria"}
-
-// userSwitchProtocol 对齐 UserController::switchProtocol。
-func (d *UserDomain) userSwitchProtocol(c *gin.Context) {
-	u, ok := d.loadUser(c)
-	if !ok {
-		return
-	}
-	data := jsonInput(c)
-	proto, has := inputString(data["protocol"])
-	if !has || data["protocol"] == nil || !phpInArray(proto, userSwitcherProtocols) {
-		if data["protocol"] == nil || proto == "" {
-			d.failValidation(c, "The protocol field is required.")
-			return
-		}
-		d.failValidation(c, "The selected protocol is invalid.")
-		return
-	}
-
-	if err := d.ops.SwitchProtocol(ctxOf(c), u, proto); err != nil {
-		var dom *userDomainError
-		if asUserDomainError(err, &dom) {
-			d.fail(c, dom.msg, 400)
-			return
-		}
-		d.logger.Printf("admin 切换协议失败: %v", err)
-		d.fail(c, "协议切换失败："+err.Error(), 500)
-		return
-	}
-	// protocol 列由调用方在成功后落库（与 P2 PanelSwitcher 的分工一致）。
-	p := proto
-	patch := UserPatch{Protocol: &p, ProtocolSet: true, Now: d.now()}
-	if err := d.users.UpdateUser(ctxOf(c), u.ID, patch); err != nil {
-		d.failServer(c, "落库协议", err)
-		return
-	}
-	full, err := d.users.UserByID(ctxOf(c), u.ID)
-	if err != nil {
-		d.failServer(c, "读取用户", err)
-		return
-	}
-	d.success(c, presentUser(full, true), "切换成功")
-}
-
 // ---- 业务（UserAdminService）----
 
 // applyPlan 对齐 UserAdminService::applyPlan：重算流量限额与到期时间。
 // 无套餐 → 清零限额、永不过期；周期套餐 → 30 天后重置；总量套餐 → 只给总量。
 // applyPlan 重算套餐字段并持久化（对齐 UserAdminService::applyPlan）。
 //
-// syncNodes=false 时**不做节点侧动作**：调用方会把「重置 client 流量 + 下发 + 开 client」
-// 一起交给后台异步任务（user_delivery）。留这个开关而不是删掉，是因为队列不可用时
-// 还要能退回同步路径（宁可慢也不能不生效）。
-func (d *UserDomain) applyPlan(c *gin.Context, userID uint64, syncNodes bool) error {
+// 只重算并持久化套餐字段；节点侧下发由调用方交给后台异步任务（user_delivery）或
+// 同步兜底路径（deliverPlanChangeSync）。
+func (d *UserDomain) applyPlan(c *gin.Context, userID uint64) error {
 	// 购买/续费/管理员改套餐 → 恢复该用户全部自动通知（PHP applyPlan 第一行同款）。
 	// 不解除防重标记，该用户同一场景一辈子只会收到第一封提醒。
 	d.restoreAlerts(ctxOf(c), userID)
@@ -760,13 +703,7 @@ func (d *UserDomain) applyPlan(c *gin.Context, userID uint64, syncNodes bool) er
 		patch.NextResetSet = true
 		patch.ExpiredAt = nil
 		patch.ExpiredAtSet = true
-		if err := d.users.UpdateUser(ctxOf(c), userID, patch); err != nil {
-			return err
-		}
-		if !syncNodes {
-			return nil
-		}
-		return d.ops.ResetClientTraffic(ctxOf(c), u)
+		return d.users.UpdateUser(ctxOf(c), userID, patch)
 	}
 
 	plan, err := d.users.UserPlanByID(ctxOf(c), *u.PlanID)
@@ -809,19 +746,7 @@ func (d *UserDomain) applyPlan(c *gin.Context, userID uint64, syncNodes bool) er
 		patch.ExpiredAt = nil
 		patch.ExpiredAtSet = true
 	}
-	if err := d.users.UpdateUser(ctxOf(c), userID, patch); err != nil {
-		return err
-	}
-	// 重置 3x-ui 流量统计
-	_ = u
-	fresh, _ := d.users.UserByID(ctxOf(c), userID)
-	if fresh == nil {
-		fresh = u
-	}
-	if !syncNodes {
-		return nil
-	}
-	return d.ops.ResetClientTraffic(ctxOf(c), fresh)
+	return d.users.UpdateUser(ctxOf(c), userID, patch)
 }
 
 // resetTraffic 对齐 UserAdminService::resetTraffic：只清零已用流量。
@@ -851,12 +776,9 @@ func (d *UserDomain) resetTraffic(c *gin.Context, u *UserRow) error {
 	if err != nil {
 		return err
 	}
-	// 同步新的流量限制到面板 + 重置流量计数 + 打开连接
+	// 同步新的流量限制到节点 + 打开连接
 	if err := d.ops.ProvisionUser(ctxOf(c), fresh); err != nil {
 		d.logger.Printf("admin 重置流量 provision 失败: %v", err)
-	}
-	if err := d.ops.ResetClientTraffic(ctxOf(c), fresh); err != nil {
-		d.logger.Printf("admin 重置流量 resetClient 失败: %v", err)
 	}
 	_ = d.ops.SetClientEnabled(ctxOf(c), fresh, true)
 	return nil
@@ -884,9 +806,6 @@ func (d *UserDomain) renew(c *gin.Context, u *UserRow) error {
 	fresh, err := d.users.UserByID(ctxOf(c), u.ID)
 	if err != nil {
 		return err
-	}
-	if err := d.ops.ResetClientTraffic(ctxOf(c), fresh); err != nil {
-		d.logger.Printf("admin 续费 resetClient 失败: %v", err)
 	}
 	// 重置计数不等于重新启用：统一再走一次开关（issue #51）。
 	_ = d.ops.SetClientEnabled(ctxOf(c), fresh, true)
@@ -934,11 +853,4 @@ func samePlanID(a, b *uint64) bool {
 		return a == nil && b == nil
 	}
 	return *a == *b
-}
-
-func asUserDomainError(err error, target **userDomainError) bool {
-	if err == nil {
-		return false
-	}
-	return errors.As(err, target)
 }

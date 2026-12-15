@@ -131,15 +131,6 @@ describe('Nodes.vue — 行内 agent 角标渲染', () => {
     expect(noManifest.classes()).not.toContain('is-outdated')
     expect(noManifest.attributes('title')).toBe('面板还没拿到最新版本号（manifest 未加载）')
   })
-
-  it('非 xray 节点（3x-ui 面板）不渲染 agent 角标', async () => {
-    adminApi.listNodes = vi.fn(() => Promise.resolve([
-      { ...nodeBase, id: 9, name: '面板节点', driver_type: '3x-ui', host: 'p1.example.com', username: 'admin' },
-    ]))
-    const wrapper = await mountPage()
-
-    expect(rowOf(wrapper, '面板节点').find('.an-agent-ver').exists()).toBe(false)
-  })
 })
 
 /**
@@ -151,9 +142,9 @@ describe('Nodes.vue — 行内 agent 角标渲染', () => {
  */
 const REGION_NODES = [
   // 容量为 null = 不限（这就是变异测试要打的地方）
-  { ...nodeBase, id: 21, name: '港A', driver_type: '3x-ui', host: 'hk1.example.com', region_id: 7, bound_users: 3, capacity: null },
+  { ...nodeBase, id: 21, name: '港A', driver_type: 'xray', host: 'hk1.example.com', region_id: 7, bound_users: 3, capacity: null },
   // 容量有值：原样显示数字
-  { ...nodeBase, id: 22, name: '港B', driver_type: '3x-ui', host: 'hk2.example.com', region_id: 7, bound_users: 2, capacity: 50 },
+  { ...nodeBase, id: 22, name: '港B', driver_type: 'xray', host: 'hk2.example.com', region_id: 7, bound_users: 2, capacity: 50 },
   // 明确未归属（region_id = null）：全量下发
   { ...nodeBase, id: 23, name: '无地区', driver_type: 'xray', host: 'n9.example.com', region_id: null, bound_users: 0, capacity: null },
   // 老接口：三个字段全缺，一律「—」，不能崩也不能编
@@ -212,21 +203,6 @@ describe('Nodes.vue — 地区 / 绑定容量 / 配置来源', () => {
     expect(document.body.textContent).not.toContain('undefined')
   })
 
-  it('配置来源：3x-ui 与 xray 各自文案，字段缺失「—」（详情弹窗）', async () => {
-    const wrapper = await mountPage()
-    await openDetailOf(wrapper, '港A')
-    expect(document.body.textContent).toContain('3x-ui（手动配置）')
-
-    wrapper.vm.detailOpen = false
-    await flushPromises()
-    await openDetailOf(wrapper, '无地区')
-    expect(document.body.textContent).toContain('模板 / 自定义')
-
-    wrapper.vm.detailOpen = false
-    await flushPromises()
-    await openDetailOf(wrapper, '无来源')
-    expect(document.body.textContent).toContain('配置来源—')
-  })
 
   it('地区字典拉不到时（后端未合入）地区名退回 #id，页面照常渲染', async () => {
     adminApi.listRegions = vi.fn(() => Promise.reject({ message: '404' }))
@@ -306,6 +282,43 @@ describe('Nodes.vue — 容量建议', () => {
 
     expect(document.body.querySelector('[data-test="capacity-rec"]')).toBeNull()
     expect(toast.error).not.toHaveBeenCalled()
+  })
+})
+
+/**
+ * 裸模板吞字段回归盯防：
+ * 删面板表单时 `<template v-if="isXrayForm">` 被改成了不带指令的 `<template>`，
+ * Vue 3 会把它编译成原生 inert 元素 —— 里面的服务器地址 / IPv6 / 安装命令全部不渲染，
+ * 而且测试全绿（用例只断言 payload、没碰输入框渲染）。这里锁死「字段必须看得见」。
+ */
+describe('Nodes.vue — 新建/编辑弹窗字段完整性', () => {
+  beforeEach(() => {
+    adminApi.listRegions = vi.fn(() => Promise.resolve([{ id: 7, name: '香港' }]))
+    adminApi.listNodes = vi.fn(() => Promise.resolve(REGION_NODES))
+    adminApi.getNode = vi.fn((id) => Promise.resolve(REGION_NODES.find((n) => n.id === id)))
+  })
+
+  it('新建弹窗必须能填 服务器地址 / IPv6，且不再出现面板时代的「校验 SSL 证书」', async () => {
+    const wrapper = await mountPage()
+    const createBtn = [...wrapper.findAll('button')].find((b) => b.text().includes('新建服务器'))
+    await createBtn.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.vm.modalOpen).toBe(true)
+    const body = document.body
+    expect(body.querySelector('input[placeholder="1.2.3.4"]')).toBeTruthy()
+    expect(body.querySelector('input[placeholder^="2602:fa4f::1"]')).toBeTruthy()
+    expect(body.querySelector('.ch-form').textContent).not.toContain('校验 SSL 证书')
+  })
+
+  it('编辑弹窗渲染安装命令区（裸内核一条命令装完）', async () => {
+    const wrapper = await mountPage()
+    const row = rowOf(wrapper, '港A')
+    const editBtn = row.findAll('button').find((b) => b.attributes('title') === '编辑')
+    await editBtn.trigger('click')
+    await flushPromises()
+
+    expect(document.body.querySelector('textarea.an-cmd')).toBeTruthy()
   })
 })
 
@@ -410,8 +423,8 @@ describe('Nodes.vue — 服务器详情弹窗 9 个操作', () => {
 
 describe('Nodes.vue — 列表搜索 / 状态筛选', () => {
   const LIST = [
-    { ...nodeBase, id: 41, name: '香港一号', host: 'hk1.example.com', status: 'online', driver_type: '3x-ui' },
-    { ...nodeBase, id: 42, name: '日本二号', host: 'jp.example.com', status: 'offline', driver_type: '3x-ui' },
+    { ...nodeBase, id: 41, name: '香港一号', host: 'hk1.example.com', status: 'online', driver_type: 'xray' },
+    { ...nodeBase, id: 42, name: '日本二号', host: 'jp.example.com', status: 'offline', driver_type: 'xray' },
   ]
 
   beforeEach(() => {
@@ -454,20 +467,20 @@ describe('Nodes.vue — 列表搜索 / 状态筛选', () => {
 
 /**
  * 服务器页补齐 剩余能力：
- * 地区 / 客户端类型筛选、流量排序、备注搜索、详情弹窗三个 tab 的内容。
+ * 地区筛选、流量排序、备注搜索、详情弹窗三个 tab 的内容。
  *
  * 守两件事：
  *  1. 新筛选维度真的参与过滤（不是只摆个下拉），且和搜索 / 分页的关系不变；
  *  2. 详情弹窗的「内核信息 / 监控卡片」只展示接口真给的字段 —— 缺数据必须写「未上报 / —」，
  *     不能让 undefined 或伪造的 0 漏到页面上。
  */
-describe('Nodes.vue — 地区 / 客户端类型筛选 + 流量排序', () => {
+describe('Nodes.vue — 地区筛选 + 流量排序', () => {
   const LIST = [
     { ...nodeBase, id: 51, name: '香港A', host: 'hk1.example.com', status: 'online', driver_type: 'xray', region_id: 7 },
-    { ...nodeBase, id: 52, name: '日本B', host: 'jp.example.com', status: 'offline', driver_type: '3x-ui', region_id: 8 },
+    { ...nodeBase, id: 52, name: '日本B', host: 'jp.example.com', status: 'offline', driver_type: 'xray', region_id: 8 },
     { ...nodeBase, id: 53, name: '无归属C', host: 'nz.example.com', status: 'online', driver_type: 'xray', region_id: null },
     { ...nodeBase, id: 54, name: '老字段D', host: 'old.example.com', status: 'online' },
-    { ...nodeBase, id: 55, name: '备注E', host: 'e.example.com', status: 'online', driver_type: '3x-ui', region_id: 7, remark: '备用线路' },
+    { ...nodeBase, id: 55, name: '备注E', host: 'e.example.com', status: 'online', driver_type: 'xray', region_id: 7, remark: '备用线路' },
   ]
 
   beforeEach(() => {
@@ -514,24 +527,6 @@ describe('Nodes.vue — 地区 / 客户端类型筛选 + 流量排序', () => {
     expect(rowNames(wrapper).length).toBe(5)
   })
 
-  it('按客户端类型筛选：xray / 3x-ui（缺 driver_type 按 3x-ui 算）', async () => {
-    const wrapper = await mountPage()
-
-    wrapper.vm.clientFilter = 'xray'
-    await waitDebounce()
-    const xray = rowNames(wrapper)
-    expect(xray.length).toBe(2)
-    expect(xray.join()).toContain('香港A')
-    expect(xray.join()).toContain('无归属C')
-
-    wrapper.vm.clientFilter = '3x-ui'
-    await waitDebounce()
-    const panel = rowNames(wrapper)
-    expect(panel.length).toBe(3)
-    expect(panel.join()).toContain('日本B')
-    expect(panel.join()).toContain('备注E')
-    expect(panel.join()).toContain('老字段D')
-  })
 
   it('地区下拉有「全部 / 各字典项 / 未归属」三个来源', async () => {
     const wrapper = await mountPage()
@@ -558,10 +553,10 @@ describe('Nodes.vue — 地区 / 客户端类型筛选 + 流量排序', () => {
     expect(names[0]).toContain('备注E')
   })
 
-  it('地区 / 客户端筛选生效时同样走全量（隐藏分页条）', async () => {
+  it('地区筛选生效时同样走全量（隐藏分页条）', async () => {
     const wrapper = await mountPage()
     expect(wrapper.find('.ch-pagination').exists()).toBe(true)
-    wrapper.vm.clientFilter = 'xray'
+    wrapper.vm.regionFilter = '7'
     await waitDebounce()
     expect(wrapper.find('.ch-pagination').exists()).toBe(false)
     expect(adminApi.listNodes).toHaveBeenCalledWith({ all: 1 })
@@ -679,17 +674,6 @@ describe('Nodes.vue — 详情弹窗 概览 / 监控 / 安装命令 三个 tab',
     expect(detailActions().length).toBe(9)
   })
 
-  it('3x-ui 面板节点：内核信息只有面板版本，协议未配置不编造', async () => {
-    const PANEL = { ...nodeBase, id: 62, name: '面板C', driver_type: '3x-ui', host: 'p.example.com', driver_version: '2.6.7', inbounds: {} }
-    adminApi.listNodes = vi.fn(() => Promise.resolve([PANEL]))
-    adminApi.getNode = vi.fn(() => Promise.resolve(PANEL))
-    const wrapper = await mountPage()
-    await openDetailOf(wrapper, '面板C')
-
-    const box = document.body.querySelector('[data-test="kernel-info"]')
-    expect(box.textContent).toContain('2.6.7')
-    expect(box.textContent).toContain('未配置')
-  })
 })
 
 /**
@@ -708,8 +692,8 @@ describe('Nodes.vue — 卡片视图', () => {
       lag_seconds: 120, region_id: 7,
       agent: { cpu: 30, mem: 72, conns: 8 },
     },
-    // 3x-ui 面板节点：没有 agent 指标，也没有任何版本字段
-    { ...nodeBase, id: 72, name: '面板卡二', driver_type: '3x-ui', host: 'p.example.com', status: 'offline' },
+    // 离线节点：没有任何 agent 指标与版本字段
+    { ...nodeBase, id: 72, name: '离线卡二', driver_type: 'xray', host: 'p.example.com', status: 'offline' },
     // 高占用节点：CPU ≥85 走危险色
     { ...nodeBase, id: 73, name: '满载卡三', driver_type: 'xray', host: '10.0.0.3', status: 'online', agent: { cpu: 91, mem: 50, conns: 0 } },
   ]
@@ -759,20 +743,21 @@ describe('Nodes.vue — 卡片视图', () => {
     expect(c.querySelector('.an-dot').classList.contains('is-online')).toBe(true)
     expect(c.querySelector('.an-card-title').textContent).toBe('港卡一')
     expect(c.querySelector('.an-card-region').textContent).toBe('香港')
-    // xray 标签只在 xray 节点出现
+    // 裸内核节点都带 xray 标签
     expect(c.querySelector('.ch-badge').textContent).toContain('xray')
-    expect(cardOf('面板卡二').querySelector('.ch-badge')).toBeNull()
 
     const meta = c.querySelector('.an-card-meta').textContent
     expect(meta).toContain('10.0.0.1 / 2602::1')
     expect(meta).toContain('25.1.1')
     expect(meta).toContain('agent 1.0.9')
-    // 版本落后 → 标黄；面板节点不渲染 agent 角标
+    // 版本落后 → 标黄；没上报 agent 版本的节点显示「未上报」且不标黄
     expect(c.querySelector('.an-agent-ver').classList.contains('is-outdated')).toBe(true)
-    expect(cardOf('面板卡二').querySelector('.an-agent-ver')).toBeNull()
+    const offlineAgent = cardOf('离线卡二').querySelector('.an-agent-ver')
+    expect(offlineAgent.textContent).toContain('未上报')
+    expect(offlineAgent.classList.contains('is-outdated')).toBe(false)
 
     // 离线节点状态点变灰
-    expect(cardOf('面板卡二').querySelector('.an-dot').classList.contains('is-offline')).toBe(true)
+    expect(cardOf('离线卡二').querySelector('.an-dot').classList.contains('is-offline')).toBe(true)
   })
 
   it('指标：CPU / 内存两列 + 阈值配色；没上报显示「—」且进度条为空', async () => {
@@ -793,11 +778,11 @@ describe('Nodes.vue — 卡片视图', () => {
     expect(hot.classList.contains('is-danger')).toBe(true)
 
     // 没指标：两个「—」，进度条为空
-    const none = [...cardOf('面板卡二').querySelectorAll('.an-metric')]
+    const none = [...cardOf('离线卡二').querySelectorAll('.an-metric')]
     expect(none.map((m) => m.querySelector('.an-metric-value').textContent)).toEqual(['—', '—'])
     expect(none.every((m) => m.querySelector('.an-bar-fill').classList.contains('is-empty'))).toBe(true)
     // 没有 agent 时连接数也是「—」，不写成 0
-    expect(cardOf('面板卡二').querySelector('.an-card-sub').textContent).toContain('连接 —')
+    expect(cardOf('离线卡二').querySelector('.an-card-sub').textContent).toContain('连接 —')
   })
 
   it('流量行：本月流量 + 连接数；滞后超过 60s 才提示', async () => {
@@ -846,14 +831,14 @@ describe('Nodes.vue — 卡片视图', () => {
     expect(cards().length).toBe(3)
 
     const input = document.body.querySelector('input[data-test="server-search"], [data-test="server-search"] input')
-    input.value = '面板'
+    input.value = '离线'
     input.dispatchEvent(new Event('input'))
     await flushPromises()
     await new Promise((r) => setTimeout(r, 350))
     await flushPromises()
 
     expect(cards().length).toBe(1)
-    expect(cards()[0].textContent).toContain('面板卡二')
+    expect(cards()[0].textContent).toContain('离线卡二')
   })
 
   it('加载失败时给出重试入口', async () => {

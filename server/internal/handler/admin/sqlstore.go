@@ -637,34 +637,6 @@ func (s *sqlStore) DiscountCodesInFolder(ctx context.Context, folderID uint64) (
 
 // ---- 互斥锁（对齐 Cache::lock 的 database 实现：cache_locks 表）----
 
-// LockAcquire 尝试取锁：先删过期行再 INSERT，主键冲突 = 已被别人持有。
-func (s *sqlStore) LockAcquire(ctx context.Context, name string, seconds int64, owner string) (bool, error) {
-	now := s.now().Unix()
-	expiresAt := now + seconds
-
-	if _, err := s.db.ExecContext(ctx,
-		"DELETE FROM cache_locks WHERE `key` = ? AND expiration <= ?", name, now); err != nil {
-		return false, err
-	}
-	res, err := s.db.ExecContext(ctx,
-		"INSERT IGNORE INTO cache_locks (`key`, owner, expiration) VALUES (?, ?, ?)",
-		name, owner, expiresAt)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	return n > 0, nil
-}
-
-func (s *sqlStore) LockRelease(ctx context.Context, name, owner string) error {
-	_, err := s.db.ExecContext(ctx,
-		"DELETE FROM cache_locks WHERE `key` = ? AND owner = ?", name, owner)
-	return err
-}
-
 // ---- 通用存在性 ----
 
 // ExistsValue 实现 exists:table,column 规则（只允许白名单表，避免 SQL 注入面）。

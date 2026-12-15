@@ -7,7 +7,6 @@ import (
 	"log"
 	"sort"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -82,11 +81,11 @@ type generateOutcome struct {
 // 被跳过节点的原因键。名字会出现在日志与 X-CH-Skipped 的明细里，改动等于改可观测契约。
 // 值的真源在 clientmatrix（判定与计数键必须同一份，否则面板统计会对不上）。
 const (
-	skipSingboxXhttp       = clientmatrix.ReasonSingboxXhttp       // sing-box 没有 xhttp 传输
-	skipSingboxTCPHTTP     = clientmatrix.ReasonSingboxTCPHTTP     // sing-box 无法忠实表达 tcp + HTTP 伪装
-	skipSingboxTransport   = clientmatrix.ReasonSingboxTransport   // sing-box 不认识的其它传输
-	skipClashXhttp         = clientmatrix.ReasonClashXhttp         // mihomo 的 xhttp 仅 vless 支持
-	skipClashTrojanTCPHTTP = clientmatrix.ReasonClashTrojanTCPHTTP // mihomo 的 trojan 没有 HTTP 伪装
+	skipSingboxXhttp       = clientmatrix.ReasonSingboxXhttp        // sing-box 没有 xhttp 传输
+	skipSingboxTCPHTTP     = clientmatrix.ReasonSingboxTCPHTTP      // sing-box 无法忠实表达 tcp + HTTP 伪装
+	skipSingboxTransport   = clientmatrix.ReasonSingboxTransport    // sing-box 不认识的其它传输
+	skipClashXhttp         = clientmatrix.ReasonClashXhttp          // mihomo 的 xhttp 仅 vless 支持
+	skipClashTrojanTCPHTTP = clientmatrix.ReasonClashTrojanTCPHTTP  // mihomo 的 trojan 没有 HTTP 伪装
 	skipSingboxReality     = clientmatrix.ReasonSingboxRealityMLKEM // sing-box 连不上 ≥26.9.8 的 REALITY
 )
 
@@ -335,46 +334,10 @@ func (s *Service) getLinks(ctx context.Context, user *User, plan *Plan, cfg *sit
 			return nil, err
 		}
 
-		var concurrent, sequential []nodeEntry
-
 		for _, node := range nodes {
-			if node.IsXray() {
-				sequential = append(sequential, nodeEntry{node: node})
-				continue
-			}
-
-			inboundIDs, err := s.repo.NodeInboundIDs(ctx, node.ID, user.Protocol)
+			nodeLinks, err := s.fetchNodeLinks(ctx, node, user, plan, grants, strictMap, email, cfg, client, skipped)
 			if err != nil {
-				return nil, err
-			}
-			// 3x-ui 节点维持原逻辑：没有该协议入站就跳过
-			if len(inboundIDs) == 0 {
-				continue
-			}
-			entry := nodeEntry{node: node, inboundIDs: inboundIDs}
-			if isBearerNode(node) {
-				concurrent = append(concurrent, entry)
-			} else {
-				sequential = append(sequential, entry)
-			}
-		}
-
-		// 并发组（Bearer 模式，无状态）：PHP 用 array_chunk(subscription_concurrency) 分批，
-		// 每批内所有节点的两条请求先全部发出去再统一收结果。
-		//
-		// 这里用同一套「分批 + 批内并发 + 按批序收集」：并发只影响耗时，不影响顺序 ——
-		// 结果按 batch 内原顺序落位，与 PHP 的 foreach ($batch as $entry) 一致。
-		for _, batch := range chunkEntries(concurrent, s.concurrency()) {
-			nodeLinks := s.fetchBatchConcurrently(ctx, batch, user, plan, grants, strictMap, email, cfg, st, client, skipped)
-			for _, perNode := range nodeLinks {
-				links = appendUnique(links, perNode...)
-			}
-		}
-
-		for _, entry := range sequential {
-			nodeLinks, err := s.fetchNodeLinks(ctx, entry.node, entry.inboundIDs, user, plan, grants, strictMap, email, cfg, client, skipped)
-			if err != nil {
-				// 单节点取数失败照旧只跳过该节点（日志已在 fetchNodeLinks 里记），
+				// 单节点取数失败只跳过该节点（日志已在 fetchNodeLinks 里记），
 				// 但本次渲染残缺 → 不能进缓存。
 				st.markFailed()
 				continue
@@ -394,95 +357,18 @@ func (s *Service) getLinks(ctx context.Context, user *User, plan *Plan, cfg *sit
 	return links, nil
 }
 
-// nodeEntry 是一个待取链的节点（xray 节点的 inboundIDs 为空）。
-type nodeEntry struct {
-	node       Node
-	inboundIDs []int64
-}
-
-// concurrency 对应 concurrency()：config 缺省 10；<= 0 按 1 处理。
-func (s *Service) concurrency() int {
-	if s.Concurrency > 0 {
-		return s.Concurrency
-	}
-	return 1
-}
-
-// chunkEntries 对应 PHP 的 array_chunk($items, $size)。
-func chunkEntries(items []nodeEntry, size int) [][]nodeEntry {
-	if size <= 0 {
-		size = 1
-	}
-	var out [][]nodeEntry
-	for start := 0; start < len(items); start += size {
-		end := start + size
-		if end > len(items) {
-			end = len(items)
-		}
-		out = append(out, items[start:end])
-	}
-	return out
-}
-
-// fetchBatchConcurrently 对应 fetchNodeLinksConcurrently()：批内并发取链，按入参顺序返回。
-//
-// 单节点失败只丢该节点（PHP 侧 report 后 continue），不影响同批其它节点；
-// 但仍要把本次渲染标记为残缺 —— 残缺结果不能进缓存。
-func (s *Service) fetchBatchConcurrently(ctx context.Context, batch []nodeEntry, user *User, plan *Plan, grants *groupdispatch.Scope, strictMap map[int64]bool, email string, cfg *siteConfigReader, st *renderStats, client clientmatrix.Client, skipped *skipStats) [][]string {
-	results := make([][]string, len(batch))
-	var wg sync.WaitGroup
-
-	for i, entry := range batch {
-		i, entry := i, entry
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			nodeLinks, err := s.fetchNodeLinks(ctx, entry.node, entry.inboundIDs, user, plan, grants, strictMap, email, cfg, client, skipped)
-			if err != nil {
-				results[i] = nil // 与单节点失败同口径：该节点不产出链接
-				st.markFailed()
-				return
-			}
-			results[i] = nodeLinks
-		}()
-	}
-	wg.Wait()
-
-	return results
-}
-
 // fetchNodeLinks 对应 fetchNodeLinks()（单节点）：单节点失败只记日志，不影响其它节点。
 //
 // 返回 error 表示该节点本次取数失败（含请求取消/超时）：链接不可信，调用方只丢该节点，
 // 并把本次渲染标记为残缺。日志在这里统一记（带节点 id/名称），调用方不必重复打。
-func (s *Service) fetchNodeLinks(ctx context.Context, node Node, inboundIDs []int64, user *User, plan *Plan, grants *groupdispatch.Scope, strictMap map[int64]bool, email string, cfg *siteConfigReader, client clientmatrix.Client, skipped *skipStats) ([]string, error) {
-	var raw []string
-
-	if node.IsXray() {
-		uris, err := xraySubscriptionURIs(node, user, plan, grants, strictMap, ctx, s.repo, client, skipped)
-		if err != nil {
-			// 取入站失败不是「该节点没有入站」：必须留痕，否则用户看到订阅少节点却无从追查。
-			s.logf("[sub] 节点 %d/%s 取入站失败%s: %v", node.ID, node.Name, contextErrHint(err), err)
-			return nil, err
-		}
-		raw = uris
-	} else {
-		panelLinks, err := s.repo.PanelLinks(ctx, node, email)
-		if err != nil {
-			// 取链接失败不是「该节点没链接」，必须留痕：否则用户看到订阅少一个节点却无从追查。
-			s.logf("[sub] 节点 %d/%s 取链接失败%s user=%d email=%s: %v",
-				node.ID, node.Name, contextErrHint(err), user.ID, email, err)
-			return nil, err
-		}
-		raw = filterNodeLinks(panelLinks)
-		if len(raw) == 0 {
-			// 节点在线、入站也配了，但该用户在 3x-ui 侧一个 client 都没有 —— 建号没跟上，
-			// 这是「订阅里少节点」最常见的原因，留一条便于定位。
-			s.logf("[sub] 节点 %d/%s 无任何链接 user=%d email=%s（3x-ui 上可能缺 client）", node.ID, node.Name, user.ID, email)
-		}
+func (s *Service) fetchNodeLinks(ctx context.Context, node Node, user *User, plan *Plan, grants *groupdispatch.Scope, strictMap map[int64]bool, email string, cfg *siteConfigReader, client clientmatrix.Client, skipped *skipStats) ([]string, error) {
+	uris, err := xraySubscriptionURIs(node, user, plan, grants, strictMap, ctx, s.repo, client, skipped)
+	if err != nil {
+		// 取入站失败不是「该节点没有入站」：必须留痕，否则用户看到订阅少节点却无从追查。
+		s.logf("[sub] 节点 %d/%s 取入站失败%s: %v", node.ID, node.Name, contextErrHint(err), err)
+		return nil, err
 	}
-
-	return s.withMultiplierSuffix(node, raw, cfg), nil
+	return s.withMultiplierSuffix(node, uris, cfg), nil
 }
 
 // xraySubscriptionURIs 对应 XrayConfigService::subscriptionUris()。
@@ -515,7 +401,7 @@ func xraySubscriptionURIs(node Node, user *User, plan *Plan, grants *groupdispat
 
 	uris := make([]string, 0, len(inbounds))
 	for _, inbound := range inbounds {
-		if !groupdispatch.InboundVisible(grants, node.RegionID, node.ID, inbound.RegionID, strictMap, inbound.ID, node.DispatchMode == "full") {
+		if !groupdispatch.InboundVisible(grants, node.RegionID, node.ID, inbound.RegionID, strictMap, inbound.ID, node.DispatchMode == "full", node.UserDefaultAccess) {
 			continue
 		}
 		// 下发客户端过滤：入站指定了目标、且不含当前格式对应的客户端 → 该客户端看不到这条。
@@ -571,52 +457,6 @@ func ClientForFormat(format Format) clientmatrix.Client {
 	}
 }
 
-// effectiveRegion 是入站的有效地区：入站自己的归属优先，否则跟随节点。
-// 返回 nil 表示「不属于任何地区」—— 这种入站永远不受套餐地区限制（老数据行为）。
-//
-//nolint:unused // 待产品决策：套餐地区限制目前整条链没有接线（见 inboundRegionAllowed 注释）
-func effectiveRegion(inbound XrayInbound, node Node) *int64 {
-	if inbound.RegionID != nil {
-		return inbound.RegionID
-	}
-	return node.RegionID
-}
-
-// inboundRegionAllowed 判断该入站是否允许出现在订阅里（#入站级分组）。
-//
-// ⚠️ 当前未接线（待产品决策）：订阅路径已改用 internal/groupdispatch 的组级下发模型
-// （见 SubscribableNodes 注释「取代了旧的 nodes.dispatch_mode + planregion 地区过滤」），
-// 而管理端仍能配 plans.region_ids —— 于是「套餐地区限制」成了空壳：能配、不生效。
-// 三种收法：① 在订阅里接回本函数；② 连管理端一起删掉；③ 管理端标注「已由地区分组接管」。
-//
-//   - 套餐不限地区 / 用户没套餐（plan 为 nil 或 RegionRestricted=false）→ 全部允许；
-//   - 限了地区 → 有效地区为 NULL（未归属）或命中套餐地区才允许。
-//
-// 与 planregion.InboundNodeFilter 的 SQL 分支一一对应：SQL 负责把「一个命中入站都没有」
-// 的节点整台筛掉，这里负责把同节点上「没命中的入站」逐条筛掉。
-//
-//nolint:unused // 见上，待产品决策
-func inboundRegionAllowed(inbound XrayInbound, node Node, plan *Plan) bool {
-	if plan == nil || !plan.RegionRestricted {
-		return true
-	}
-	region := effectiveRegion(inbound, node)
-	if region == nil {
-		// 严格模式：未归组的入站同样不发 —— 与 planregion.InboundNodeFilter 的 SQL
-		// 分支同口径。缺了这行就会出现「节点被 SQL 筛掉、同机未归组入站照样输出」。
-		return !plan.RegionStrict
-	}
-	for _, id := range plan.RegionIDs {
-		if id == *region {
-			return true
-		}
-	}
-	return false
-}
-
-// isBearerNode 对应 canFetchConcurrently()：3x-ui 节点 + api_key 非空（Bearer 无状态）。
-func isBearerNode(node Node) bool { return !node.IsXray() && node.APIKey != "" }
-
 // clientEmail 对应 User::clientEmail()。
 func clientEmail(userID int64) string { return "ch_user_" + itoa(userID) }
 
@@ -646,29 +486,6 @@ func sanitizeLinks(raw []string) []string {
 		}
 	}
 	return out
-}
-
-// filterNodeLinks 过滤空串并去重。
-//
-// 曾经按「入站端口」二次过滤（对应 PHP 的 filterNodeLinks），但 3x-ui 的
-// /panel/api/clients/links/<email> 返回的链接本来就只属于该 client 的入站，
-// 而 hy2/hysteria2 链接的端口位置与 vless 不同，按端口匹配会把它们整条丢掉
-// （线上实测：hy2 入站已有 105 个 client，订阅里却一条 hy2 链接都没有）。
-func filterNodeLinks(raw []string) []string {
-	out := make([]string, 0, len(raw))
-	for _, link := range raw {
-		if link == "" {
-			continue
-		}
-		out = appendUnique(out, link)
-	}
-	return out
-}
-
-// PanelInbound 是 3x-ui listInbounds() 的最小投影（id + port）。
-type PanelInbound struct {
-	ID   int64
-	Port int64
 }
 
 // multiplierSuffix 对应 SubscriptionService::multiplierSuffix()：`-1.25x` / `-2x`。

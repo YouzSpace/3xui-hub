@@ -14,16 +14,6 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// NoRouteHandler 是管理端前缀下的兜底 404。
-//
-// PHP 侧 bootstrap/app.php 会把 NotFoundHttpException 统一改写成
-// HTTP 200 + {"code":404,"msg":"接口不存在"}；Gin 默认回 404 空体。
-// 路由组装方（cmd/server/routes.go）应在 /admin-api 分组上挂这个兜底
-// （gin 只能在 Engine 上注册 NoRoute，所以这里只提供 handler）。
-func (h *Handler) NoRouteHandler() gin.HandlerFunc {
-	return func(c *gin.Context) { h.notFoundRoute(c) }
-}
-
 // Register 把管理端剩余路由挂到给定分组。
 //
 // 代理商城（proxy-store / proxy-ops）相关产品线已下线，

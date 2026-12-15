@@ -507,7 +507,7 @@ func TestRegion24APIDeleteGuard(t *testing.T) {
 		t.Fatalf("被拒后不该留下清理任务，实际 async_tasks %d 行", n)
 	}
 
-	// 2) 带 force=1：删成功，绑定清空，清理任务派发出去（节点没了只能靠任务清远端）。
+	// 2) 带 force=1：删成功、绑定清空（3x-ui 下线后不再派发远端清理任务）。
 	forced := call(http.MethodDelete, "/admin-api/nodes/"+strconv.FormatUint(nodeID, 10)+"?force=1")
 	if forced.Code != 0 {
 		t.Fatalf("force=1 应删除成功，实际 code=%d msg=%s", forced.Code, forced.Msg)
@@ -516,14 +516,10 @@ func TestRegion24APIDeleteGuard(t *testing.T) {
 		t.Fatalf("强制删除的成功文案应说明解绑了 3 个用户，实际 %q", forced.Msg)
 	}
 	var data struct {
-		CleanupTaskID uint64 `json:"cleanup_task_id"`
-		Message       string `json:"message"`
+		Message string `json:"message"`
 	}
 	if err := json.Unmarshal(forced.Data, &data); err != nil {
 		t.Fatalf("解析删除响应失败: %v（data=%s）", err, forced.Data)
-	}
-	if data.CleanupTaskID == 0 {
-		t.Fatalf("强制删除后应派发清理任务，响应里 cleanup_task_id = 0")
 	}
 	if n := region24Count(t, db, "SELECT COUNT(*) FROM nodes WHERE id = ?", nodeID); n != 0 {
 		t.Fatalf("强制删除后节点应没了，实际 %d 行", n)
@@ -531,8 +527,8 @@ func TestRegion24APIDeleteGuard(t *testing.T) {
 	if n := region24Count(t, db, "SELECT COUNT(*) FROM user_nodes WHERE node_id = ?", nodeID); n != 0 {
 		t.Fatalf("强制删除后绑定应清空，实际 %d 条", n)
 	}
-	if n := region24Count(t, db, "SELECT COUNT(*) FROM async_tasks WHERE id = ?", data.CleanupTaskID); n != 1 {
-		t.Fatalf("响应里的清理任务在库里不存在（task=%d）", data.CleanupTaskID)
+	if n := region24Count(t, db, "SELECT COUNT(*) FROM async_tasks"); n != 0 {
+		t.Fatalf("3x-ui 下线后不该再建远端清理任务，实际 async_tasks %d 行", n)
 	}
 
 	// 3) 无绑定节点：不带 force 照旧删掉。

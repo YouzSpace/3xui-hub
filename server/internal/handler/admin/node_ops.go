@@ -17,7 +17,6 @@ import (
 	"strings"
 	"time"
 
-	"controlhub-server/internal/driver/threexui"
 	"controlhub-server/internal/driver/xray"
 	"controlhub-server/internal/httpx"
 )
@@ -64,47 +63,9 @@ type loggerFunc func(format string, args ...any)
 
 func (f loggerFunc) Printf(format string, args ...any) { f(format, args...) }
 
-// threeXClient 从 NodeRecord 构造 threexui.Client。
-func (o *RealNodeOps) threeXClient(n *NodeRecord) *threexui.Client {
-	return threexui.New(threexui.Config{
-		Scheme:      n.Scheme,
-		Host:        n.Host,
-		Port:        int(n.Port),
-		WebBasePath: n.WebBasePath,
-		Username:    n.Username,
-		Password:    opsDerefStr(n.Password),
-		APIKey:      opsDerefStr(n.APIKey),
-		VerifySSL:   n.VerifySSL,
-	})
-}
-
-// opsDerefStr 解引用字符串指针。
-func opsDerefStr(p *string) string {
-	if p == nil {
-		return ""
-	}
-	return *p
-}
-
-// HealthCheck 对齐 HealthCheckService。
+// HealthCheck 对齐 HealthCheckService：所有节点都走裸内核心跳判定。
 func (o *RealNodeOps) HealthCheck(ctx context.Context, n *NodeRecord) (HealthResult, error) {
-	if n.IsXray() {
-		return o.healthCheckXray(ctx, n)
-	}
-	client := o.threeXClient(n)
-	h, err := client.HealthCheck(ctx)
-	if err != nil {
-		// 探活失败本身就是结果的一部分（前端据此显示红色错误），不当成调用错误。
-		return HealthResult{Error: err.Error()}, nil //nolint:nilerr // 错误已作为数据返回
-	}
-	return HealthResult{
-		OK:        h.OK,
-		LatencyMs: h.LatencyMs,
-		CPU:       h.CPU,
-		Mem:       h.Mem,
-		XrayState: h.XrayState,
-		Error:     h.Error,
-	}, nil
+	return o.healthCheckXray(ctx, n)
 }
 
 // healthCheckXray 对齐 XrayDriver::healthCheck（心跳超时判定 + TCP 延迟）。
@@ -137,96 +98,6 @@ func (o *RealNodeOps) tcpLatencyXray(ctx context.Context, n *NodeRecord) int64 {
 		inbounds = append(inbounds, xray.TCPInbound{Protocol: ib.Protocol, Port: ib.Port})
 	}
 	return xray.TCPLatencyMs(ctx, n.Host, inbounds)
-}
-
-// ProbeInbounds 用表单参数临时连 3x-ui 拉入站清单。
-func (o *RealNodeOps) ProbeInbounds(ctx context.Context, conn ProbeConn) ([]map[string]any, error) {
-	client := threexui.New(threexui.Config{
-		Scheme:      conn.Scheme,
-		Host:        conn.Host,
-		Port:        int(conn.Port),
-		WebBasePath: conn.WebBasePath,
-		APIKey:      opsDerefStr(conn.APIKey),
-		Username:    conn.Username,
-		Password:    conn.Password,
-		VerifySSL:   conn.VerifySSL,
-	})
-	return client.ListInbounds(ctx)
-}
-
-// ThreeXInbounds 读某 3x-ui 节点的入站清单。
-func (o *RealNodeOps) ThreeXInbounds(ctx context.Context, n *NodeRecord) ([]map[string]any, error) {
-	return o.threeXClient(n).ListInbounds(ctx)
-}
-
-// ThreeXEnsureRelayClient 在 3x-ui 目标节点上确保 relay client 并返回其 uuid/密码。
-func (o *RealNodeOps) ThreeXEnsureRelayClient(ctx context.Context, target *NodeRecord, inboundID int64, protocol, email string) (string, error) {
-	client := o.threeXClient(target)
-
-	// 1. 查已有 client
-	existing, err := client.GetClient(ctx, email)
-	if err == nil && existing != nil {
-		// 已存在 → attach 到指定入站（幂等）
-		_ = client.AttachClient(ctx, email, []int64{inboundID})
-		return extractClientCredential(existing, protocol), nil
-	}
-
-	// 2. 创建 client
-	clientData := map[string]any{
-		"email":      email,
-		"enable":     true,
-		"totalGB":    0,
-		"expiryTime": 0,
-		"limitIp":    0,
-	}
-	addPayload := map[string]any{
-		"client":     clientData,
-		"inboundIds": []int64{inboundID},
-	}
-	if _, err := client.AddClient(ctx, addPayload, []int64{inboundID}); err != nil {
-		return "", fmt.Errorf("创建中转凭据失败: %w", err)
-	}
-
-	// 3. attach
-	_ = client.AttachClient(ctx, email, []int64{inboundID})
-
-	// 4. 回读凭据
-	created, err := client.GetClient(ctx, email)
-	if err != nil || created == nil {
-		// 回读失败不影响节点已创建：凭据为空时上层按「无凭据」处理，下次同步会补。
-		return "", nil //nolint:nilerr // 凭据缺失可恢复，不必让整个下发失败
-	}
-	return extractClientCredential(created, protocol), nil
-}
-
-// extractClientCredential 从3x-ui client 对象提取凭据。
-func extractClientCredential(client map[string]any, protocol string) string {
-	//3x-ui 可能返回 {client: {...}} 或直接是 client 对象
-	if inner, ok := client["client"].(map[string]any); ok {
-		client = inner
-	}
-	if protocol == "trojan" {
-		if pw, ok := client["password"].(string); ok {
-			return pw
-		}
-	}
-	if uuid, ok := client["uuid"].(string); ok {
-		return uuid
-	}
-	if pw, ok := client["password"].(string); ok {
-		return pw
-	}
-	return ""
-}
-
-// ThreeXDeleteClient 删除 3x-ui 上的 relay client。
-func (o *RealNodeOps) ThreeXDeleteClient(ctx context.Context, target *NodeRecord, email string) error {
-	return o.threeXClient(target).DeleteClient(ctx, email, false)
-}
-
-// ThreeXClientLinks 读 3x-ui 面板为某 email 生成的分享链接。
-func (o *RealNodeOps) ThreeXClientLinks(ctx context.Context, target *NodeRecord, email string) ([]string, error) {
-	return o.threeXClient(target).GetClientLinks(ctx, email)
 }
 
 // RelayTestTarget 下发 test_outbound 指令并同步等待回执（≤8s）。
@@ -487,4 +358,3 @@ func (o *RealNodeOps) Manifest(ctx context.Context) (*ManifestAgent, error) {
 	}
 	return nil, nil
 }
-

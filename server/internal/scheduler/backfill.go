@@ -93,7 +93,8 @@ type backfillRegion struct {
 // restricted=false 表示不限地区（plans.region_ids 为 NULL / 空数组 / 解析失败）；
 // restricted=true 时只处理 allowed 里的地区。
 type backfillScope struct {
-	// isolated = 套餐有任何严格勾选 → 不参与默认组回填。
+	// isolated = 纯严格套餐（有勾选且不含本地节点）→ 不参与默认组回填；
+	// 合并套餐（有勾选 + 含本地节点）与普通套餐一样照常回填、占容量。
 	isolated bool
 }
 
@@ -147,7 +148,7 @@ func (s *Scheduler) Backfill(ctx context.Context, opts BackfillOptions) (Backfil
 		for i := range users {
 			u := users[i]
 			if scope := scopes[u.planID]; scope.isolated {
-				continue // 隔离套餐不参与回填（严格组全给，不占容量）
+				continue // 纯严格套餐不参与回填（勾选内容全给，不占默认组容量）；合并套餐照常回填
 			}
 			nodeID, ok := pickAndUse(cands)
 			if !ok {
@@ -310,13 +311,17 @@ func (s *Scheduler) backfillPlanScopes(ctx context.Context, users []backfillUser
 	return scopes, nil
 }
 
-// backfillPlanScope 读一个套餐的组级勾选（plans.plan_grants）。
+// backfillPlanScope 读一个套餐的组级勾选（plans.plan_grants + include_local）。
 //
-// 隔离套餐（有任何严格勾选）**不参与回填**：严格组是「勾了就全给」，不占容量、不写绑定
-// （设计说明 §5）。普通套餐回填全部默认组，不再受旧的 region_ids 限制。
+// 纯严格套餐（有任何严格勾选且不含本地节点）**不参与回填**：严格组是「勾了就全给」，
+// 不占容量、不写绑定。合并套餐（有勾选 + 含本地节点）与普通套餐一致，照常回填
+// （2026-12-14 附加语义；设计说明 §5）。
 func (s *Scheduler) backfillPlanScope(ctx context.Context, planID uint64) (backfillScope, error) {
-	var raw sql.NullString
-	err := s.db.QueryRowContext(ctx, "SELECT plan_grants FROM plans WHERE id = ?", planID).Scan(&raw)
+	var (
+		raw          sql.NullString
+		includeLocal sql.NullBool
+	)
+	err := s.db.QueryRowContext(ctx, "SELECT plan_grants, include_local FROM plans WHERE id = ?", planID).Scan(&raw, &includeLocal)
 	if errors.Is(err, sql.ErrNoRows) {
 		return backfillScope{}, nil
 	}
@@ -327,7 +332,8 @@ func (s *Scheduler) backfillPlanScope(ctx context.Context, planID uint64) (backf
 	if perr != nil {
 		return backfillScope{}, perr
 	}
-	return backfillScope{isolated: scope.AnyGrants}, nil
+	// include_local 是 NOT NULL DEFAULT 1，Valid 恒真；防御式写法兜住异常数据。
+	return backfillScope{isolated: scope.AnyGrants && (!includeLocal.Valid || !includeLocal.Bool)}, nil
 }
 
 // presentBackfillNodeCounts 把节点分布压成 id 升序的数组（输出稳定，前端好对账）。

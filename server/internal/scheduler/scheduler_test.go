@@ -91,6 +91,13 @@ var testSchemaDDL = []string{
 		enabled tinyint(1) NOT NULL DEFAULT '1',
 		plan_id bigint unsigned DEFAULT NULL,
 		dispatch_all tinyint(1) NOT NULL DEFAULT 0,
+		expired_at timestamp NULL DEFAULT NULL,
+		deleted_at timestamp NULL DEFAULT NULL,
+		traffic_disabled_at timestamp NULL DEFAULT NULL,
+		traffic_limit bigint NOT NULL DEFAULT 0,
+		traffic_used bigint NOT NULL DEFAULT 0,
+		monthly_traffic_limit bigint NOT NULL DEFAULT 0,
+		monthly_traffic_used bigint NOT NULL DEFAULT 0,
 		created_at timestamp NULL DEFAULT NULL,
 		updated_at timestamp NULL DEFAULT NULL,
 		PRIMARY KEY (id),
@@ -216,17 +223,17 @@ func addUsers(t *testing.T, db *sql.DB, fromID, count int, updatedAt string) {
 			end = count
 		}
 		var b strings.Builder
-		b.WriteString("INSERT INTO users (id, token, uuid, updated_at) VALUES ")
+		b.WriteString("INSERT INTO users (id, token, uuid, updated_at, plan_id) VALUES ")
 		args := make([]any, 0, (end-start)*4)
 		for i := start; i < end; i++ {
 			if i > start {
 				b.WriteByte(',')
 			}
-			b.WriteString("(?,?,?,?)")
+			b.WriteString("(?,?,?,?,1)")
 			id := fromID + i
 			args = append(args, id, fmt.Sprintf("token-%d", id), fmt.Sprintf("00000000-0000-0000-0000-%012d", id), updatedAt)
 		}
-		mustExec(t, db, b.String(), args...)
+		mustExec(t, db, b.String()+" ON DUPLICATE KEY UPDATE updated_at=VALUES(updated_at), plan_id=1", args...)
 	}
 }
 
@@ -250,6 +257,11 @@ func bindUsers(t *testing.T, db *sql.DB, nodeID int64, fromID, count int) {
 			args = append(args, fromID+i, nodeID)
 		}
 		mustExec(t, db, b.String(), args...)
+		// 负载口径只数「有效套餐用户」的绑定：给这些 user_id 补上有效 users 行。
+		for i := start; i < end; i++ {
+			mustExec(t, db, "INSERT IGNORE INTO users (id, token, uuid, plan_id) VALUES (?, ?, ?, 1)",
+				fromID+i, fmt.Sprintf("token-%d", fromID+i), fmt.Sprintf("00000000-0000-0000-0000-%012d", fromID+i))
+		}
 	}
 }
 

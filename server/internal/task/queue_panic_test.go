@@ -53,7 +53,7 @@ func TestQueueWorkerRecoversExecutePanic(t *testing.T) {
 	t.Cleanup(q.Stop)
 
 	var ran atomic.Int64
-	q.Register(JobNodeClientsCleanup, func(ctx context.Context, job JobPayload) error {
+	q.Register(JobProvisionClient, func(ctx context.Context, job JobPayload) error {
 		ran.Add(1)
 		return nil
 	})
@@ -61,7 +61,7 @@ func TestQueueWorkerRecoversExecutePanic(t *testing.T) {
 
 	// 未知类型 → execute 走 failItem；svc.DB == nil 使 FailItem panic → 由 safeExecute 接住。
 	q.Enqueue(JobPayload{Kind: JobKind("PanicKind"), TaskID: 9, ItemKey: "x"})
-	q.Enqueue(JobPayload{Kind: JobNodeClientsCleanup, TaskID: 10, ItemKey: "y"})
+	q.Enqueue(JobPayload{Kind: JobProvisionClient, TaskID: 10, ItemKey: "y"})
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) && ran.Load() == 0 {

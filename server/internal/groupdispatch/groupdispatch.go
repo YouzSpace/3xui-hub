@@ -11,7 +11,8 @@
 //     和 node_group_legacy 存量名单（没绑定但订阅里实际有该节点的老用户）；
 //   - 严格组（region.strict = 1）           → 默认不下发，套餐勾选（整组 / 整台 / 单个入站）才下发，勾多少给多少。
 //
-// 叠加而非互斥：严格组只是「额外补上」，默认组那台照样给。
+// 叠加而非互斥：严格勾选是「附加品」，公共线路按「本地节点」开关独立决定 ——
+// include_local=1 + 勾严格组 = 公共线路 + 勾选内容合并下发；include_local=0 + 勾严格组 = 只发勾选内容。
 //
 // 粒度：默认组只有「整台」概念（均衡按整台算，所以默认组不接受单独加入站）；
 // 严格组可以按整组、按整台服务器、或按单个入站勾选。
@@ -25,6 +26,14 @@
 //   - 可见 = user_nodes 绑定到本机 ∪ node_group_legacy 存量名单；
 //   - 存量 = 没有绑定、但订阅里实际已经有该节点的老用户；存量名单手工导入/迁移快照；
 //   - 新用户建号 / 换套餐时才绑 1 台；裸机全量、严格组按套餐勾选，两者不变。
+//
+// # 附加语义（2026-12-14 最终确认，替代旧「隔离只发隔离」两态模型）
+//
+//   - 严格勾选是**附加品**：勾选内容永远下发，不受「本地节点」开关影响；
+//   - 公共线路（裸机 / full / 默认组）只由 plans.include_local 决定，勾了严格组也照发 ——
+//     「面板节点 + 家宽」= include_local=1 + 勾家宽（合并）；「只卖家宽」= include_local=0 + 勾家宽；
+//   - 纯严格套餐（有勾选且 include_local=0）不发公共线路、不参与默认组分配/回填（不占容量）；
+//   - 合并套餐（有勾选且 include_local=1）的默认组口径与普通套餐完全一致（绑定 / 存量名单）。
 package groupdispatch
 
 import (
@@ -47,12 +56,14 @@ const (
 // 只描述「套餐额外勾了哪些严格控制」，不描述用户绑定：默认组的「每人 1 台」由
 // user_nodes 的组内跟随现算（见 UserSeesNode 的 userBoundToNode / userHasBindingInGroup）。
 type Scope struct {
-	// AnyGrants 表示套餐是否有任何「严格控制」勾选。
+	// AnyGrants 表示套餐是否有任何「严格控制」勾选。勾选内容是**附加品**：永远下发。
 	AnyGrants bool
 	// IncludePublic 对应套餐的「本地节点（面板自有）」开关（plans.include_local）。
 	//
-	// **它只管公共线路**（裸机 + 显式 full + 默认组）；严格组永远由勾选决定，不受它影响。
-	// 所以「只卖家宽」= IncludePublic=false + 勾家宽；「面板节点 + 家宽」= 两者都要。
+	// **它只管公共线路**（裸机 + 显式 full + 默认组）；严格勾选内容永远下发，不受它影响。
+	// 「只卖家宽」= IncludePublic=false + 勾家宽；
+	// 「面板节点 + 家宽」= IncludePublic=true + 勾家宽（合并下发，2026-12-14 口径：
+	// 勾严格组不再关闭公共线路 —— 旧「隔离只发隔离」两态模型已废弃）。
 	IncludePublic bool
 	// AllNodes 是「全节点下发」**调试开关**（users.dispatch_all=1）：无视组级均衡与
 	// 严格勾选，所有启用节点都可见。仅供后台临时测试/排障，默认关；不是产品功能。
@@ -142,10 +153,11 @@ func (n NodeCtx) ServesDefaultUsers() bool {
 // 对账（collector.reconcileUsers）、节点页协议分布（admin.EligibleProtocolCounts）。
 // 节点列表 / 订阅的批量筛选用 NodeVisibilityFilter（同一套语义压成 SQL），不要另写一份。
 //
-// **两态模型**（设计说明 §2.1，业务上没有例外、没有开关）：
+// **附加模型**（2026-12-14 产品口径，替代旧「隔离只发隔离」两态模型）：
 //
-//	隔离套餐（AnyGrants）= 只发勾选内容；裸机 / full / 默认组一律不发
-//	普通套餐（!AnyGrants）= 公共线路（裸机 / full / 默认组），受「本地节点」开关控制
+//	严格勾选内容 → 永远下发（勾多少给多少），不受「本地节点」开关影响
+//	公共线路（裸机 / full / 默认组）→ 只由「本地节点」开关（IncludePublic）决定，
+//	    勾了严格组也照发 —— 「面板节点 + 家宽」= 两者合并下发
 //	严格组但套餐没勾它 → 永远不可见
 //	默认组（均衡组）→ 默认不下发；只发已绑定到本机的用户、或存量名单里的老用户。
 func (g *Scope) NodeVisible(n NodeCtx, userBoundToNode, userInLegacy bool) bool {
@@ -153,6 +165,8 @@ func (g *Scope) NodeVisible(n NodeCtx, userBoundToNode, userInLegacy bool) bool 
 	if g.AllNodes {
 		return true
 	}
+	// 严格勾选命中：整组 / 整台 / 该机入站 / 该机挂着被勾组的入站 → 节点放行，入站层再筛。
+	// 不命中也不 return：公共线路由 IncludePublic 独立决定（附加语义）。
 	if g.AnyGrants {
 		// ① 整组被勾
 		if n.RegionID != nil && n.RegionStrict && g.StrictRegions[*n.RegionID] {
@@ -174,10 +188,9 @@ func (g *Scope) NodeVisible(n NodeCtx, userBoundToNode, userInLegacy bool) bool 
 				return true
 			}
 		}
-		return false
 	}
 
-	// 普通套餐：公共线路，受「本地节点」开关控制。
+	// 公共线路：只由「本地节点」开关决定，与是否勾了严格组无关（2026-12-14 附加语义）。
 	//
 	// 但「端口全部归严格组」的机器对默认组用户没有任何可用入口 → 不参与默认路径
 	//（既不注入、也不被分配绑定），一律按严格组处理。
@@ -203,7 +216,12 @@ func (g *Scope) NodeVisible(n NodeCtx, userBoundToNode, userInLegacy bool) bool 
 //
 // 与 NodeVisible 的分工：节点级可见性已由 NodeVisibilityFilter 在 SQL 层筛过，这里只补
 // 「同一台机器上、属于别的组 / 未被勾选的入站」这一层。有效归属 = COALESCE(入站, 节点)。
-func InboundVisible(grants *Scope, nodeRegion *int64, nodeID int64, inboundRegion *int64, strictMap map[int64]bool, inboundID int64, explicitFull bool) bool {
+//
+// userDefaultAccess：该用户是否通过默认组(均衡组)的 user_nodes 绑定或 node_group_legacy
+// 存量名单拥有这台节点。默认组的普通入站只给这类用户（默认组每人每组 1 台）；
+// 节点可能是被「这台机器上挂着被勾严格组的入站」放行（NodeVisible ④）才进来的 ——
+// 那种情况只该看到严格命中那些入站，不能把同机的普通入站也当公共线路发出去。
+func InboundVisible(grants *Scope, nodeRegion *int64, nodeID int64, inboundRegion *int64, strictMap map[int64]bool, inboundID int64, explicitFull bool, userDefaultAccess bool) bool {
 	// 全节点下发调试开关：所有入站都可见（含严格组、未归组）——与 NodeVisible 同口径。
 	if grants.AllNodes {
 		return true
@@ -226,19 +244,22 @@ func InboundVisible(grants *Scope, nodeRegion *int64, nodeID int64, inboundRegio
 		return true
 	}
 
-	if grants.AnyGrants {
-		// 隔离套餐：只发勾选内容，裸机 / full / 默认组一律不发（设计说明 §2.1）。
-		return false
-	}
-
-	// 普通套餐：公共线路（裸机 / full / 默认组），受「本地节点」开关控制。
+	// 公共线路（裸机 / full / 默认组）：只由「本地节点」开关决定 —— 2026-12-14 附加语义：
+	// 勾了严格组的套餐也照发公共线路（合并下发），不勾本地 = 只发勾选内容。
+	// （旧「隔离套餐只发勾选内容」的 AnyGrants 短路已废弃。）
 	if !grants.IncludePublic {
 		return false
 	}
 	if explicitFull || eff == nil {
 		return true
 	}
-	return !effStrict
+	if effStrict {
+		return false
+	}
+	// 默认组（均衡组）的普通入站：只给 user_nodes 绑定 / node_group_legacy 存量名单里的用户。
+	// 不能简单 return true：节点级 Query 里「该机挂着被勾严格组的入站」也会把节点放进来
+	// （NodeVisible ④），那时若无条件 true，同机普通入站会跟着漏出去 → 同组两台全发。
+	return userDefaultAccess
 }
 
 // LoadNodeCtx 读一台服务器的组上下文：启用入站 id + 「归到严格组的入站」所属组 id。
@@ -399,16 +420,17 @@ func RegionStrict(ctx context.Context, db *sql.DB, regionID int64) (bool, error)
 // strictRegions 是「region id → 是否严格」（RegionStrictMap 的结果）。userID 用于默认组的
 // 「组内跟随」判定。
 //
-// 两条互斥路径（返工说明 2.1「隔离只发隔离」）：
+// 两条**相加**的路径（2026-12-14 附加语义，替代旧「隔离只发隔离」两态模型）：
 //
-//	套餐有任意严格勾选 → **只**这三个条件，裸机 / full / 默认组一律不进谓词：
+//	严格勾选（不受「本地节点」开关限制，勾多少给多少）：
 //	  · 勾整组      n.region_id IN (严格组ids)
 //	  · 勾整台      n.id IN (整台ids)
 //	  · 勾单入站    EXISTS(xi.id IN (入站ids))
 //	  · 2.2：该机器上挂着「被勾的严格组」的入站
 //	                 EXISTS(xi.region_id IN (被勾的严格组ids))
 //
-//	套餐无严格勾选 → 裸机 / full 全量 + 默认组只发绑定用户 / 存量名单；严格组不发。
+//	公共线路（include_local=1 时进谓词，无论有没有严格勾选）：
+//	  裸机 / full 全量 + 默认组只发绑定用户 / 存量名单；严格组不发。
 //
 // 默认组（均衡组）默认不下发：只有 user_nodes 绑定到本机、或 node_group_legacy
 // 存量名单里的用户可见。新节点没有绑定、没有存量行 → 0 人可见；新用户建号 /
@@ -454,11 +476,11 @@ func NodeVisibilityFilter(scope *Scope, strictRegions map[int64]bool, userID int
 		args = append(args, a...)
 	}
 
-	// ② 公共线路：只有「普通套餐 + 含本地节点」时才进谓词
+	// ② 公共线路：只要「含本地节点」就进谓词 —— 无论有没有严格勾选（2026-12-14 附加
+	// 语义：勾了严格组也照发公共线路，合并下发）；不勾本地 = 只发勾选内容。
 	//
-	// 隔离套餐（AnyGrants）绝不加公共线路；严格组的可见性**不受** include_local 影响。
 	// 「端口全部归严格组」的机器也从公共线路摘掉（它没有可用入口给默认组用户）。
-	if !scope.AnyGrants && scope.IncludePublic {
+	if scope.IncludePublic {
 		serves := `(NOT EXISTS (SELECT 1 FROM xray_inbounds xi0 WHERE xi0.node_id = n.id AND xi0.enabled = 1)
 			OR EXISTS (SELECT 1 FROM xray_inbounds xi1
 			           LEFT JOIN regions r1 ON r1.id = xi1.region_id

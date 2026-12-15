@@ -75,9 +75,6 @@ func (p *paymentPanelSyncer) DeliverUser(ctx context.Context, user *api.User) er
 	}
 
 	row := p.fullRow(ctx, user)
-	if err := p.ops.ResetClientTraffic(ctx, row); err != nil {
-		p.logger.Printf("支付完成（同步兜底）：清节点流量失败 user=%d: %v", user.ID, err)
-	}
 	if err := p.ops.ProvisionUser(ctx, row); err != nil {
 		p.logger.Printf("支付完成（同步兜底）：provision 失败 user=%d: %v", user.ID, err)
 	}

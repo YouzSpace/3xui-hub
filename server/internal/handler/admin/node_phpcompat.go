@@ -346,24 +346,3 @@ func ordFloat(v any) float64 {
 	}
 	return 0
 }
-
-// ordBool 复刻 (bool) 取值。
-func ordBool(v any) bool {
-	switch t := v.(type) {
-	case nil:
-		return false
-	case bool:
-		return t
-	case string:
-		return t != "" && t != "0"
-	case json.Number:
-		return t.String() != "0"
-	case float64:
-		return t != 0
-	case int:
-		return t != 0
-	case int64:
-		return t != 0
-	}
-	return true
-}

@@ -165,17 +165,6 @@ func (s *Service) CreateOrder(ctx context.Context, client *Client, req CreateOrd
 		}
 	}
 
-	// ⑪ 建 client（3x-ui / 裸内核），失败同样只记日志
-	if s.provisioner != nil {
-		if perr := s.provisioner.Dispatch(ctx, &api.User{
-			ID:       userID,
-			Email:    sql.NullString{String: email, Valid: true},
-			Protocol: "vless",
-		}); perr != nil {
-			s.logger.Printf("openapi: 下发 client 失败 order=%s user=%d err=%v", orderNo, userID, perr)
-		}
-	}
-
 	order, err := s.GetOrder(ctx, client, orderID)
 	if err != nil {
 		return nil, err

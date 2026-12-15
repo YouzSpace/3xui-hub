@@ -464,25 +464,6 @@ func (s *nodeSQLStore) RelayTargets(ctx context.Context, selfID uint64) ([]Relay
 	}
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
 
-	inboundRows, err := s.db.QueryContext(ctx,
-		"SELECT id, node_id, protocol, inbound_id FROM node_inbounds WHERE node_id IN ("+placeholders+") ORDER BY id", ids...)
-	if err != nil {
-		return nil, err
-	}
-	defer inboundRows.Close()
-	for inboundRows.Next() {
-		var row NodeInboundRecord
-		if err := inboundRows.Scan(&row.ID, &row.NodeID, &row.Protocol, &row.InboundID); err != nil {
-			return nil, err
-		}
-		if i, ok := index[row.NodeID]; ok {
-			out[i].Inbounds = append(out[i].Inbounds, row)
-		}
-	}
-	if err := inboundRows.Err(); err != nil {
-		return nil, err
-	}
-
 	xrayRows, err := s.db.QueryContext(ctx, "SELECT "+xrayInboundColumns+
 		" FROM xray_inbounds WHERE enabled = 1 AND node_id IN ("+placeholders+") ORDER BY sort, id", ids...)
 	if err != nil {

@@ -11,7 +11,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"database/sql"
 	"time"
 )
@@ -58,9 +57,9 @@ type Plan struct {
 	Price          float64
 	ResetPrice     float64
 	// ResetEnabled 是「允许用户自助重置流量」开关（plans.reset_enabled）。
-	ResetEnabled   bool
-	IncludeLocal   bool
-	ThirdPartyIDs  []int64 // third_party_sub_ids（JSON 数组；空 = 不含第三方）
+	ResetEnabled  bool
+	IncludeLocal  bool
+	ThirdPartyIDs []int64 // third_party_sub_ids（JSON 数组；空 = 不含第三方）
 }
 
 // Tutorial 是 tutorials 表一行；Category 已按 PHP 口径做过 COALESCE/NULLIF/TRIM。
@@ -125,24 +124,6 @@ type Node struct {
 	DispatchMode string
 
 	XrayInbounds []XrayInbound
-	Inbounds     []NodeInbound
-}
-
-// NodeInbound 是 node_inbounds 表一行（3x-ui 的 inbound_id 映射）。
-type NodeInbound struct {
-	Protocol  string
-	InboundID int64
-}
-
-// InboundIDsFor 对齐 Node::inboundIdsFor()：按协议取全部 inbound_id。
-func (n *Node) InboundIDsFor(protocol string) []int64 {
-	var ids []int64
-	for _, in := range n.Inbounds {
-		if in.Protocol == protocol {
-			ids = append(ids, in.InboundID)
-		}
-	}
-	return ids
 }
 
 // ThirdPartySub 是 third_party_subs 的注入所需列。
@@ -189,9 +170,6 @@ type Store interface {
 	// （3x-ui 看 node_inbounds，xray 看 xray_inbounds.enabled）。
 	// userID 用于按 user_nodes 绑定过滤：该用户没有任何绑定时走全量（老行为不变）。
 	OnlineNodesForProtocol(ctx context.Context, protocol string, userID uint64) ([]Node, error)
-	// EnabledNodesForSwitch 返回全部 enabled 节点（含凭据密文与 inbound 映射），
-	// 供协议切换使用。
-	EnabledNodesForSwitch(ctx context.Context) ([]Node, error)
 
 	ThirdPartySubsByIDs(ctx context.Context, ids []int64) ([]ThirdPartySub, error)
 }
@@ -213,31 +191,4 @@ type Cache interface {
 // Mailer 发送 HTML 邮件；实现见 mailer.go（SMTP），测试注入假实现。
 type Mailer interface {
 	Send(ctx context.Context, to, subject, htmlBody string) error
-}
-
-// Provisioner 是「建号后异步下发 3x-ui client」的接缝。
-//
-// 真实实现在 P5/P6（驱动层 + 队列）。P2 只保证与 PHP 相同的失败语义：
-// 派发失败只记日志，注册照样成功。
-type Provisioner interface {
-	Dispatch(ctx context.Context, user *User) error
-}
-
-// ProtocolSwitcher 是协议切换的接缝（真实实现走 3x-ui 面板 API，xray 节点为 no-op）。
-type ProtocolSwitcher interface {
-	Switch(ctx context.Context, user *User, newProtocol string) error
-}
-
-// ErrUnsupportedProtocol 对齐 ProtocolSwitchService 抛出的 DomainException('不支持的协议')。
-type domainError struct{ msg string }
-
-func (e *domainError) Error() string { return e.msg }
-
-// NewDomainError 构造业务层 DomainException 等价错误（handler 映射为 code 400）。
-func NewDomainError(msg string) error { return &domainError{msg: msg} }
-
-// IsDomainError 判定是否业务层 DomainException。
-func IsDomainError(err error) bool {
-	var de *domainError
-	return errors.As(err, &de)
 }

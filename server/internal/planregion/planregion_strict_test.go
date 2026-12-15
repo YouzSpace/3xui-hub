@@ -62,8 +62,8 @@ func TestInboundNodeFilterStrictFlag(t *testing.T) {
 		if strings.Contains(q, "dispatch_mode") {
 			t.Fatalf("非严格不该引用 dispatch_mode: %s", q)
 		}
-		if len(args) != 2 {
-			t.Fatalf("两处 IN 应带两份参数，实际 %v", args)
+		if len(args) != 1 {
+			t.Fatalf("一处 IN 应带一份参数，实际 %v", args)
 		}
 	})
 
@@ -76,8 +76,8 @@ func TestInboundNodeFilterStrictFlag(t *testing.T) {
 		if strings.Contains(q, "dispatch_mode") {
 			t.Fatalf("严格模式不该再引用 dispatch_mode: %s", q)
 		}
-		if len(args) != 2 {
-			t.Fatalf("两处 IN 应带两份参数，实际 %v", args)
+		if len(args) != 1 {
+			t.Fatalf("一处 IN 应带一份参数，实际 %v", args)
 		}
 	})
 

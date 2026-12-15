@@ -98,15 +98,6 @@ func EncodeUnescaped(v any) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// EncodeUnescapedString 返回字符串形态（拼接指纹、拼 URL 时更方便）。
-func EncodeUnescapedString(v any) (string, error) {
-	b, err := EncodeUnescaped(v)
-	if err != nil {
-		return "", err
-	}
-	return string(b), nil
-}
-
 type escapeMode int
 
 const (
@@ -292,15 +283,6 @@ func EncodeDefault(v any) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// EncodeDefaultString 返回字符串形态。
-func EncodeDefaultString(v any) (string, error) {
-	b, err := EncodeDefault(v)
-	if err != nil {
-		return "", err
-	}
-	return string(b), nil
-}
-
 // ParseOrdered 把 JSON 文本解析成保序结构：对象 → Object，数组 → Array，数字 → json.Number。
 //
 // 数字保留原文（不转 float），以免大整数（流量字节）与小数被改写；
@@ -368,40 +350,4 @@ func parseOrderedValue(dec *json.Decoder) (any, error) {
 		return a, nil
 	}
 	return nil, errors.New("phpjson: 非法的 JSON 分隔符")
-}
-
-// UnmarshalJSON 让保序结构可以直接作为结构体字段解码（测试夹具、配置反序列化用）。
-func (o *Object) UnmarshalJSON(data []byte) error {
-	v, err := ParseOrdered(data)
-	if err != nil {
-		return err
-	}
-	if v == nil {
-		*o = nil
-		return nil
-	}
-	obj, ok := v.(Object)
-	if !ok {
-		return errors.New("phpjson: 期望 JSON 对象")
-	}
-	*o = obj
-	return nil
-}
-
-// UnmarshalJSON 同上（数组）。
-func (a *Array) UnmarshalJSON(data []byte) error {
-	v, err := ParseOrdered(data)
-	if err != nil {
-		return err
-	}
-	if v == nil {
-		*a = nil
-		return nil
-	}
-	arr, ok := v.(Array)
-	if !ok {
-		return errors.New("phpjson: 期望 JSON 数组")
-	}
-	*a = arr
-	return nil
 }

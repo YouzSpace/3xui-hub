@@ -39,11 +39,6 @@ func GenerateKeypair() ([2]string, error) {
 	return keypairFromSecret(sk)
 }
 
-// GenerateKeypairFrom 用给定的 32 字节种子生成密钥对（测试可复现）。
-func GenerateKeypairFrom(seed [32]byte) ([2]string, error) {
-	return keypairFromSecret(seed)
-}
-
 func keypairFromSecret(raw [32]byte) ([2]string, error) {
 	sk := clampScalar(raw)
 	pk, err := curve25519.X25519(sk[:], curve25519.Basepoint)

@@ -108,6 +108,15 @@ var region10DDL = []string{
 	`CREATE TABLE users (
 		id bigint unsigned NOT NULL AUTO_INCREMENT,
 		email varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+		plan_id bigint unsigned DEFAULT NULL,
+		enabled tinyint(1) NOT NULL DEFAULT 1,
+		deleted_at timestamp NULL DEFAULT NULL,
+		traffic_disabled_at timestamp NULL DEFAULT NULL,
+		expired_at timestamp NULL DEFAULT NULL,
+		traffic_limit bigint NOT NULL DEFAULT 0,
+		traffic_used bigint NOT NULL DEFAULT 0,
+		monthly_traffic_limit bigint NOT NULL DEFAULT 0,
+		monthly_traffic_used bigint NOT NULL DEFAULT 0,
 		updated_at timestamp NULL DEFAULT NULL,
 		PRIMARY KEY (id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
@@ -330,7 +339,7 @@ func seedNodesUsers(t *testing.T, db *sql.DB) {
 	t.Helper()
 	mustExec10(t, db, "INSERT INTO nodes (id, name, host) VALUES (1, 'A', 'a.example.com'), (2, 'B', 'b.example.com')")
 	for id := 1; id <= 3; id++ {
-		mustExec10(t, db, "INSERT INTO users (id, email) VALUES (?, ?)", id, fmt.Sprintf("u%d@example.com", id))
+		mustExec10(t, db, "INSERT INTO users (id, email, plan_id, enabled) VALUES (?, ?, 1, 1)", id, fmt.Sprintf("u%d@example.com", id))
 		mustExec10(t, db, "INSERT INTO user_nodes (user_id, node_id) VALUES (?, 1)", id)
 	}
 }

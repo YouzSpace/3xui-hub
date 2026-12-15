@@ -38,6 +38,33 @@ func (c *toggleFakeConn) QueryContext(_ context.Context, query string, args []dr
 	switch {
 	case strings.Contains(query, "SELECT protocol FROM users WHERE id"):
 		return &toggleFakeRows{cols: []string{"protocol"}, vals: [][]driver.Value{{st.protocol}}}, nil
+	case strings.Contains(query, "uuid, protocol, plan_id"):
+		// xraySource.UserByID：xray 驱动下发前读用户行。
+		cols := []string{"id", "uuid", "protocol", "plan_id", "enabled", "traffic_limit", "expired_at"}
+		return &toggleFakeRows{cols: cols, vals: [][]driver.Value{{
+			int64(7), "00000000-0000-0000-0000-000000000007", st.protocol,
+			nil, int64(1), int64(0), nil,
+		}}}, nil
+	case strings.Contains(query, "FROM xray_inbounds xi"):
+		// VisibleInboundIDs：逐入站可见性。给每个测试节点造一条入站，
+		// 避免「无可见入站 → 跳过该节点」。
+		cols := []string{"id", "node_id", "region_id", "n_region_id", "dispatch_mode"}
+		var vals [][]driver.Value
+		for i, id := range st.nodeIDs {
+			vals = append(vals, []driver.Value{
+				int64(100 + i), id, nil, nil, "full",
+			})
+		}
+		return &toggleFakeRows{cols: cols, vals: vals}, nil
+	case strings.Contains(query, "reality_private_key"):
+		// xraySource.inbounds：xray 驱动下发前读该节点的入站清单。
+		cols := []string{"id", "tag", "remark", "protocol", "port", "listen", "client_port",
+			"settings", "stream_settings", "sniffing", "reality_private_key"}
+		vals := [][]driver.Value{{
+			int64(100), "in-100", nil, st.protocol, int64(443), "", nil,
+			"{}", "{}", nil, nil,
+		}}
+		return &toggleFakeRows{cols: cols, vals: vals}, nil
 	case strings.Contains(query, "FROM nodes WHERE enabled = 1"):
 		cols := []string{"id", "name", "host", "port", "scheme", "web_base_path", "username",
 			"password", "api_key", "enabled", "verify_ssl", "driver_type", "driver_config",
@@ -46,7 +73,7 @@ func (c *toggleFakeConn) QueryContext(_ context.Context, query string, args []dr
 		for _, id := range st.nodeIDs {
 			vals = append(vals, []driver.Value{
 				id, "n", "127.0.0.1", int64(80), "http", "", "", nil, nil,
-				int64(1), int64(0), "3x-ui", nil, "online", int64(0), nil, nil, nil, nil,
+				int64(1), int64(0), "xray", nil, "online", int64(0), nil, nil, nil, nil,
 			})
 		}
 		return &toggleFakeRows{cols: cols, vals: vals}, nil
@@ -56,8 +83,14 @@ func (c *toggleFakeConn) QueryContext(_ context.Context, query string, args []dr
 }
 
 func (c *toggleFakeConn) ExecContext(context.Context, string, []driver.NamedValue) (driver.Result, error) {
-	return driver.RowsAffected(0), nil
+	return toggleFakeResult{}, nil
 }
+
+// toggleFakeResult 支持 LastInsertId（xray 指令入队后要拿自增 id）。
+type toggleFakeResult struct{}
+
+func (toggleFakeResult) LastInsertId() (int64, error) { return 1, nil }
+func (toggleFakeResult) RowsAffected() (int64, error) { return 1, nil }
 
 type toggleFakeRows struct {
 	cols []string
@@ -195,10 +228,10 @@ func TestToggleClientRecoversPerNodePanic(t *testing.T) {
 	c := &Collector{
 		db:    gdb,
 		nowFn: func() time.Time { return time.Now().UTC() },
-		logf:  func(string, ...any) {},
+		logf:  func(f string, a ...any) { t.Logf("[log] "+f, a...) },
 	}
 	var confirmedCalls atomic.Int64
-	apply := func(_ context.Context, node nodeRow, _, _ string, _ bool) (bool, error) {
+	apply := func(_ context.Context, node nodeRow, _, _ string, _ bool, _ []int64) (bool, error) {
 		if node.ID == 1 {
 			panic("模拟 applyEnableOnNode panic")
 		}

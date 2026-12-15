@@ -62,12 +62,6 @@ func Register(p Platform) {
 	platformOrder = append(platformOrder, key)
 }
 
-// LookupPlatform 按标识取平台实现。
-func LookupPlatform(key string) (Platform, bool) {
-	p, ok := platforms[key]
-	return p, ok
-}
-
 // AllPlatforms 按注册顺序返回，后台卡片和文档页据此渲染。
 func AllPlatforms() []Platform {
 	out := make([]Platform, 0, len(platformOrder))

@@ -43,9 +43,6 @@ type Deps struct {
 	AssignNodes func(ctx context.Context, userID uint64) error
 	// PruneNodes 换套餐后清掉新套餐不允许地区的绑定。
 	PruneNodes func(ctx context.Context, userID uint64) (int64, error)
-	// Provisioner 新建用户后下发节点 client（3x-ui / 裸内核）。
-	// 为空时跳过，客户端由后台任务补建。
-	Provisioner api.Provisioner
 }
 
 // Service 对外 API 的业务入口。
@@ -57,7 +54,6 @@ type Service struct {
 
 	assignNodes func(ctx context.Context, userID uint64) error
 	pruneNodes  func(ctx context.Context, userID uint64) (int64, error)
-	provisioner api.Provisioner
 
 	// payStore 复用支付链路的 ApplyPlanFields，保证开通口径完全一致。
 	payStore *api.PaymentSQLStore
@@ -81,7 +77,6 @@ func NewService(d Deps) *Service {
 		logger:      logger,
 		assignNodes: d.AssignNodes,
 		pruneNodes:  d.PruneNodes,
-		provisioner: d.Provisioner,
 		payStore:    api.NewPaymentSQLStore(d.DB),
 		now:         time.Now,
 	}

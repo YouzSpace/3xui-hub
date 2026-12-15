@@ -7,7 +7,9 @@
  * form 是上下文里的表单对象，直接写它的字段（与拆分前同一份响应式数据）。
  */
 import { computed } from 'vue'
+import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
+import MultiSelect from '@/components/ui/MultiSelect.vue'
 import Select from '@/components/ui/Select.vue'
 import { CLIENT_OPTIONS, isPublicGroup, normalizeTargets, targetsLabel } from '@/composables/clientMatrix'
 import { INBOUND_PRESETS, isPresetActive, applyInboundPreset } from '@/composables/inboundPresets'
@@ -37,9 +39,21 @@ const {
   showSecuritySelect,
   securityFixedNote,
   protocolOptionsFiltered,
+  // 从其他服务器导入（新建时多选批量建）
+  importOpen,
+  importNodeId,
+  importSelectedIds,
+  importNodeOptions,
+  importInboundOptions,
+  importLoading,
+  importBusy,
+  toggleImport,
+  importFrom,
 } = useInboundCtx()
 
 const listenFamilyModel = writable(listenFamily)
+const importNodeIdModel = writable(importNodeId)
+const importSelectedModel = writable(importSelectedIds)
 
 const tcpHeaderOptions = [
   { label: '无', value: 'none' },
@@ -72,6 +86,42 @@ const currentPresetKey = computed(() => {
 
 <template>
   <div class="ch-form">
+<!-- ── 从其他服务器导入（仅新建）：均衡组要求组内配置一致，多选源入站原样搬过来。
+     对外地址 / 客户端连接端口不复制（CDN、IPv6 按新服务器自己填），其余全带。 ── -->
+<div v-if="!editing" class="an-import">
+  <Button variant="ghost" size="sm" :disabled="importBusy" @click="toggleImport">
+    {{ importOpen ? '收起导入' : '从其他服务器导入' }}
+  </Button>
+  <div v-if="importOpen" class="an-import-body">
+    <label class="an-field">
+      <span>源服务器</span>
+      <Select v-model="importNodeIdModel" :options="importNodeOptions" :disabled="importBusy" />
+    </label>
+    <label v-if="importNodeIdModel" class="an-field">
+      <span>要导入的入站（可多选）{{ importLoading ? ' · 读取中…' : '' }}</span>
+      <MultiSelect
+        v-model="importSelectedModel"
+        :options="importInboundOptions"
+        :disabled="importBusy || importLoading"
+      />
+    </label>
+    <div class="an-import-actions">
+      <Button
+        variant="secondary"
+        size="sm"
+        :loading="importBusy"
+        :disabled="!importSelectedModel.length || importBusy"
+        @click="importFrom"
+      >
+        导入{{ importSelectedModel.length ? ` ${importSelectedModel.length} 条` : '' }}
+      </Button>
+    </div>
+    <p class="an-hint">
+      端口 / SNI / Reality 密钥 / QUIC / 跳跃区间 / 客户端目标原样复制；
+      对外地址与客户端连接端口不复制，按新服务器自己填。逐条创建，单条失败不影响其余。
+    </p>
+  </div>
+</div>
 <!-- 下发客户端（issue #152）：表单第一段，必须先于协议。
      选完之后协议/传输下拉按交集收窄，非法组合从源头选不出来。 -->
 <div class="an-section-title"><span>下发客户端</span></div>

@@ -52,17 +52,3 @@ func DecryptPtrOrNil(cipherText *string, key []byte) *string {
 	plain := DecryptOrRaw(*cipherText, key)
 	return &plain
 }
-
-// DecryptStrictPtr 是 Decrypt 的指针版：nil / 空串 → nil。
-// Node::password / Node::api_key 的 accessor 在新值写入侧把空串存成 null，
-// 读回时空值即「未配置」，不是错误。
-func DecryptStrictPtr(cipherText *string, key []byte) (*string, error) {
-	if cipherText == nil || *cipherText == "" {
-		return nil, nil
-	}
-	plain, err := Decrypt(*cipherText, key)
-	if err != nil {
-		return nil, err
-	}
-	return &plain, nil
-}

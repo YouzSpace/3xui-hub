@@ -92,7 +92,6 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	apiStore := api.NewSQLStore(db)
 	apiCache := api.NewDBCache(db, "controlhub")
 	apiMailer := api.NewSMTPMailer(apiStore, cfg, logger)
-	apiSwitcher := api.NewPanelSwitcher(apiStore, cfg, logger)
 
 	// 异步队列（P9 task.Queue）：建号后异步下发 client
 	asyncSvc := task.NewService(db, nil)
@@ -102,36 +101,24 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 		// 缺省就有 5 分钟，这里显式写出来是为了让线上调参时一眼找到入口。
 		JobTimeout: queueJobTimeout(),
 	})
-	registerProvisionHandler(queue, db, cfg.AppKey, logger)
 	registerDomainHandler(queue, asyncSvc, db, logger)
-	// 节点类 Job（初始化 / 入站同步 / 扫描 / 删除清理）。不注册的话节点域派出的
-	// async_tasks 会被队列按「不支持的任务类型」丢掉，任务永远 pending。
-	registerNodeJobs(queue, db, cfg.AppKey, asyncSvc, logger)
 	// 用户节点下发（换套餐 / 支付完成）走后台任务：接口只改库，下发与失败原因进
 	// async_tasks，管理员在「异步任务」页能看到哪一步失败。
 	userOps := NewUserPanelOps(col, logger)
 	userDelivery := NewUserDelivery(queue, asyncSvc, admin.NewAdminUserSQLStore(db), userOps, logger)
 	registerUserDelivery(queue, userDelivery)
-	// 流量同步 item 的执行体。不注册的话 /sync-traffic 派出的 SyncNodeTrafficJob
-	// 会被队列按「不支持的任务类型」直接 failItem，按钮等于白点。
-	task.RegisterTrafficSync(queue, asyncSvc,
-		task.NewCollectorSyncer(col, db, cfg.AppKey), &task.SQLNodeGate{DB: db})
 	queue.Start()
-
-	provisioner := NewQueueProvisioner(db, queue, cfg.AppKey, logger)
 
 	// 用户端下行消息通道：WS 端点与「重置订阅」等管理动作共用同一实例。
 	userHub := api.NewUserHub()
 
 	apiHandler := api.New(api.Deps{
-		Store:          apiStore,
-		Cache:          apiCache,
-		Config:         cfg,
-		Mailer:         apiMailer,
-		Provisioner:    provisioner,
-		ProtocolSwitch: apiSwitcher,
-		UserHub:        userHub,
-		Logger:         logger,
+		Store:   apiStore,
+		Cache:   apiCache,
+		Config:  cfg,
+		Mailer:  apiMailer,
+		UserHub: userHub,
+		Logger:  logger,
 		// 人机验证入口开关的升级补写要直接写 site_configs（store 接口没有这个能力）。
 		DB: db,
 	})
@@ -184,10 +171,9 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	var openapiSvc *openapi.Service
 	if db != nil {
 		openapiSvc = openapi.NewService(openapi.Deps{
-			DB:          db,
-			AppKey:      cfg.AppKey,
-			Logger:      logger,
-			Provisioner: provisioner,
+			DB:     db,
+			AppKey: cfg.AppKey,
+			Logger: logger,
 			AssignNodes: func(ctx context.Context, userID uint64) error {
 				_, err := sched.Assign(ctx, userID)
 				return err
@@ -201,10 +187,9 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 		}
 	}
 
-	// 用户端补充端点（sync-traffic / invite / discount）
-	// sync-traffic 同样接 asyncSvc：用户端也会建 traffic_sync 任务，手搓 INSERT 一样永远 pending。
+	// 用户端补充端点（invite / discount / 余额 / 重置订阅）
 	userExtras := api.NewUserExtras(apiHandler, db, asyncSvc, payStore, paySvc).
-		// 重置订阅后重建节点 client（3x-ui + 裸内核都覆盖）：复用管理员端同一套下发实现。
+		// 重置订阅后重建节点 client（xray 裸内核）：复用管理员端同一套下发实现。
 		WithNodeRebuild(NewUserPanelOps(col, logger), admin.NewAdminUserSQLStore(db))
 	extrasAuth := r.Group("", apiHandler.AuthMiddleware())
 	userExtras.Register(extrasAuth)
@@ -341,8 +326,6 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 		Store:   nodeStore,
 		Regions: regionStore,
 		Ops:     admin.NewRealNodeOps(admin.NodeConfig{AppKey: cfg.AppKey, PanelURL: os.Getenv("APP_URL")}, nodeStore, logger),
-		// 节点任务（初始化 / 入站同步 / 删除清理）必须派发，否则永远 pending。
-		Tasks: newNodeTaskDispatcher(asyncSvc, queue),
 		Config: admin.NodeConfig{
 			AppKey:     cfg.AppKey,
 			PanelURL:   os.Getenv("APP_URL"),
@@ -453,9 +436,7 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	systemDomain.Register(adminGroup)
 	systemDomain.RegisterGeodata(adminGroup)
 
-	// 管理端补充端点（monitor / sync-traffic / async-tasks）
-	// sync-traffic 必须接 asyncSvc（已挂 queue）：只有 FindOrCreateTrafficSync 会拆 items
-	// 并派发 SyncNodeTrafficJob，手搓 INSERT 的任务永远 pending。
+	// 管理端补充端点（monitor / async-tasks / app-versions）
 	adminExtras := admin.NewAdminExtras(db, asyncSvc)
 	adminExtras.Register(adminGroup)
 

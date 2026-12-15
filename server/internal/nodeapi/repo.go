@@ -433,7 +433,9 @@ func (r *Repo) eligibleUsers(ctx context.Context, node Node) ([]RenderUser, erro
 		}
 	}
 
-	const base = "SELECT u.id, u.uuid, u.protocol, u.traffic_limit, u.expired_at, COALESCE(p.plan_grants, '') " +
+	// include_local 只管公共线路（2026-12-14 附加语义）：勾了严格组的套餐是否同时注入
+	// 公共线路由它决定，必须与 groupdispatch.LoadScope 同源读出，不能信 ParseGrants 的默认值。
+	const base = "SELECT u.id, u.uuid, u.protocol, u.traffic_limit, u.expired_at, COALESCE(p.plan_grants, ''), COALESCE(p.include_local, 1) " +
 		"FROM users u LEFT JOIN plans p ON p.id = u.plan_id " +
 		"WHERE u.plan_id IS NOT NULL AND u.enabled = 1 AND u.traffic_disabled_at IS NULL"
 	rows, err := r.DB.QueryContext(ctx, base)
@@ -445,18 +447,21 @@ func (r *Repo) eligibleUsers(ctx context.Context, node Node) ([]RenderUser, erro
 	var out []RenderUser
 	for rows.Next() {
 		var (
-			u     RenderUser
-			ex    sql.NullTime
-			grant sql.NullString
+			u            RenderUser
+			ex           sql.NullTime
+			grant        sql.NullString
+			includeLocal sql.NullBool
 		)
-		if err := rows.Scan(&u.ID, &u.UUID, &u.Protocol, &u.TrafficLimit, &ex, &grant); err != nil {
+		if err := rows.Scan(&u.ID, &u.UUID, &u.Protocol, &u.TrafficLimit, &ex, &grant, &includeLocal); err != nil {
 			return nil, fmt.Errorf("读取渲染用户失败: %w", err)
 		}
 		scope, _ := groupdispatch.ParseGrants(grant.String)
+		scope.IncludePublic = includeLocal.Valid && includeLocal.Bool
 		if !scope.NodeVisible(nctx, boundToNode[u.ID], legacyToNode[u.ID]) {
 			continue
 		}
 		u.Grants = scope
+		u.UserDefaultAccess = boundToNode[u.ID] || legacyToNode[u.ID]
 		if ex.Valid {
 			t := ex.Time
 			u.ExpiredAt = &t
@@ -492,7 +497,7 @@ func (r *Repo) fillInboundUsers(ctx context.Context, node Node, d *RenderData) e
 			if scope == nil {
 				scope = groupdispatch.UnrestrictedScope()
 			}
-			if groupdispatch.InboundVisible(scope, nodeRegion, node.ID, ib.RegionID, strictMap, ib.ID, explicitFull) {
+			if groupdispatch.InboundVisible(scope, nodeRegion, node.ID, ib.RegionID, strictMap, ib.ID, explicitFull, u.UserDefaultAccess) {
 				list = append(list, u)
 			}
 		}
@@ -520,7 +525,6 @@ func (r *Repo) boundUserSet(ctx context.Context, where string, args ...any) (map
 	return out, rows.Err()
 }
 
-
 // nodeGroupState 读节点的「组状态」：region_id 与所属地区是否严格（未归组 nodeRegion=nil）。
 func (r *Repo) nodeGroupState(ctx context.Context, nodeID int64) (regionID *int64, strict bool, err error) {
 	var rid sql.NullInt64
@@ -537,7 +541,6 @@ func (r *Repo) nodeGroupState(ctx context.Context, nodeID int64) (regionID *int6
 	}
 	return &v, strict, nil
 }
-
 
 func (r *Repo) enabledInbounds(ctx context.Context, nodeID int64) ([]RenderInbound, error) {
 	rows, err := r.DB.QueryContext(ctx,

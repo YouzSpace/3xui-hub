@@ -259,8 +259,7 @@ func TestSkipStatsStringIsStable(t *testing.T) {
 // TestGenerateOutcomeCarriesSkipped：整条 generate 链路把计数带出来，日志只打一条。
 func TestGenerateOutcomeCarriesSkipped(t *testing.T) {
 	repo := newStd02Repo()
-	// 只留一台 xray 节点，入站换成 xhttp（sing-box 不支持）。
-	repo.nodes = repo.nodes[1:]
+	// 仓储里只剩一台 xray 节点，入站换成 xhttp（sing-box 不支持）。
 	repo.xrayInbounds[20] = []XrayInbound{{
 		ID: 1, NodeID: 20, Tag: "xhttp", Protocol: "vless", Port: 8443,
 		Settings:       `{"decryption":"none"}`,

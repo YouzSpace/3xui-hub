@@ -174,86 +174,6 @@ const resetDateLabel = computed(() => {
   return new Date(user.value.next_traffic_reset_at).toLocaleDateString();
 });
 
-// 同步流量：提交任务 → 轮询任务态 → 终态后刷新流量 + Toast（沿用原 Dashboard 逻辑）
-const syncing = ref(false);
-const syncStatus = ref("");
-let syncPollTimer = null;
-let syncPollStartedAt = 0;
-
-// 任务态文案：排队中… / 同步中…
-const syncLabel = computed(() => {
-  if (!syncing.value) return "同步流量";
-  return syncStatus.value === "pending" ? "排队中…" : "同步中…";
-});
-
-// 同步任务到达终态：Toast 提示 + 刷新最新流量并停止轮询
-const stopSyncPolling = (refresh) => {
-  if (syncPollTimer) {
-    window.clearTimeout(syncPollTimer);
-    syncPollTimer = null;
-  }
-  if (refresh) {
-    auth.fetchMe().catch(() => {});
-  }
-  syncing.value = false;
-  syncStatus.value = "";
-};
-
-const pollSyncStatus = async () => {
-  syncPollTimer = null;
-  if (!syncing.value) return;
-  let status = "running";
-  try {
-    const data = await userApi.syncTaskStatus();
-    status = data?.status ?? "running";
-    syncStatus.value = status;
-  } catch (e) {
-    /* 单次失败继续轮询 */
-  }
-  const terminal = ["succeeded", "partial", "failed"].includes(status);
-  if (terminal) {
-    if (status === "failed") toast.error("同步失败");
-    else if (status === "partial") toast.success("同步完成（部分节点失败）");
-    else toast.success("同步完成，流量已刷新");
-    stopSyncPolling(true);
-    return;
-  }
-  // 超时兜底：任务一直非终态时停止轮询并刷新，避免无限轮询
-  if (Date.now() - syncPollStartedAt > 300000) {
-    stopSyncPolling(true);
-    return;
-  }
-  syncPollTimer = window.setTimeout(pollSyncStatus, 5000);
-};
-
-// 提交同步后开始轮询任务状态，完成时自动刷新页面数据
-const startSyncPolling = () => {
-  window.clearTimeout(syncPollTimer);
-  syncPollStartedAt = Date.now();
-  syncing.value = true;
-  syncStatus.value = "pending";
-  pollSyncStatus();
-};
-
-const syncTraffic = async () => {
-  if (syncing.value) return;
-  let submitted = false;
-  try {
-    const data = await userApi.syncTraffic();
-    toast.success(
-      data?.already_running ? "已有同步任务正在执行" : "同步任务已提交，完成后自动刷新",
-    );
-    submitted = true;
-    startSyncPolling();
-  } catch (e) {
-    toast.error(e.message || "同步失败");
-  }
-  if (!submitted) {
-    syncing.value = false;
-    syncStatus.value = "";
-  }
-};
-
 const loadNodes = async () => {
   try {
     nodes.value = await userApi.nodes();
@@ -498,7 +418,6 @@ onMounted(() => {
 
 onUnmounted(() => {
   stopPolling();
-  if (syncPollTimer) window.clearTimeout(syncPollTimer);
 });
 </script>
 
@@ -556,20 +475,6 @@ onUnmounted(() => {
           </template>
         </p>
         <div class="db-traffic-actions">
-          <!-- 用户端「同步流量」按钮暂时隐藏（用户 2026-11-08 定）：
-               页面进入时已自动刷新一次流量，这个按钮多余；且它会给用户反复
-               触发 traffic_sync 任务的机会（每个用户都能建一条），容易被用来
-               刷任务挤占队列。要恢复就删掉这段注释标记。
-          <button
-            type="button"
-            class="db-sync-btn uu-press"
-            :disabled="syncing"
-            @click="syncTraffic"
-          >
-            <UserIcon name="refresh" :size="16" :spin="syncing" />
-            {{ syncLabel }}
-          </button>
-          -->
           <button
             v-if="user.plan_id && isPeriod && resetEnabled"
             type="button"

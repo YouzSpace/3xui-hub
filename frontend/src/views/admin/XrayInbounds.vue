@@ -25,6 +25,7 @@ import InboundTable from '@/components/admin/inbound/InboundTable.vue'
 import InboundFormModal from '@/components/admin/inbound/InboundFormModal.vue'
 import InboundScanModal from '@/components/admin/inbound/InboundScanModal.vue'
 import InboundHopModal from '@/components/admin/inbound/InboundHopModal.vue'
+import InboundShareModal from '@/components/admin/inbound/InboundShareModal.vue'
 
 const toast = useToast()
 const nodeId = ref(null)
@@ -82,6 +83,27 @@ watch(nodeId, () => {
   load()
   formApi.loadNodeHost()
 })
+
+/* ── 单条入站分享 ──
+ * InboundTable 的「分享」按钮 emit share —— 之前这页没接这个事件也没挂弹窗，
+ * 点击等于对着空气发消息（用户实测：点了毫无反应、console 也不报错）。
+ * node 详情（host / name）在打开时拉一次并按节点缓存：client_host 没填时
+ * 连接地址回落到节点 host，name 用于弹窗标题下的归属行。
+ */
+const shareTarget = ref(null)
+const shareNode = ref(null)
+const shareOpen = ref(false)
+const openShareFor = async (ib) => {
+  shareTarget.value = ib
+  if (nodeId.value && shareNode.value?.id !== nodeId.value) {
+    try {
+      shareNode.value = await adminApi.getNode(nodeId.value)
+    } catch {
+      shareNode.value = null // 拉不到不阻塞：地址回落 client_host，弹窗里如实提示
+    }
+  }
+  shareOpen.value = true
+}
 
 /* ── 多选 / 批量删除（对齐 3x-ui 入站列表的 checkbox + bulk delete） ── */
 
@@ -191,11 +213,13 @@ const {
       @edit="openEdit"
       @delete="remove"
       @hop="openHop"
+      @share="openShareFor"
     />
 
     <InboundFormModal />
     <InboundScanModal />
     <InboundHopModal />
+    <InboundShareModal v-model="shareOpen" :inbound="shareTarget" :node="shareNode" />
   </div>
 </template>
 

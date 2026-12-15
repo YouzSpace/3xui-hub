@@ -2,12 +2,11 @@
 /**
  * 配置模板面板（#地区功能-20）。
  *
- * 模板 = 一套与具体节点无关的标准入站 / 出站 / 路由片段，可以一次套用到多台 xray 节点。
- * 三条与后端一致的约定：
+ * 模板 = 一套与具体节点无关的标准入站 / 出站 / 路由片段，可以一次套用到多台节点。
+ * 两条与后端一致的约定：
  *  1. JSON 列（settings / stream_settings）提交前先 JSON.parse 校验，格式错就当场提示、不发请求
  *     （后端也会 422，但没必要让用户白等一次往返）；
- *  2. 路由模板的 domains / ips 用逗号分隔输入，提交时拆成数组（后端按 JSON 数组存）；
- *  3. 3x-ui 节点没有这套表的对应概念，套用时整台跳过 —— 所以节点多选只列 driver_type=xray 的节点。
+ *  2. 路由模板的 domains / ips 用逗号分隔输入，提交时拆成数组（后端按 JSON 数组存）。
  */
 import { ref, onMounted } from 'vue'
 import Card from '@/components/ui/Card.vue'
@@ -229,9 +228,7 @@ const loadNodes = async () => {
   nodesLoading.value = true
   try {
     const res = await adminApi.listNodes({ all: 1 })
-    const list = Array.isArray(res) ? res : []
-    // 只有 xray 节点有模板的落点；3x-ui 节点套用时会被整台跳过，干脆不列出来
-    nodes.value = list.filter((n) => n.driver_type === 'xray')
+    nodes.value = Array.isArray(res) ? res : []
   } catch (e) {
     toast.error(e.message || '加载节点失败')
   } finally {
@@ -427,14 +424,13 @@ onMounted(() => {
         <div>
           <h3 class="xt-subtitle">套用到节点</h3>
           <p class="xt-muted-sm xt-mb0">
-            只列 xray 节点：3x-ui 节点的入站 / 出站 / 路由在面板侧，没有模板的对应表，套用时整台跳过。
-            单独改过配置的节点默认也跳过，勾上「覆盖」才会重写。
+            单独改过配置的节点默认跳过，勾上「覆盖」才会重写。
           </p>
         </div>
       </div>
 
       <div v-if="nodesLoading" class="xt-empty">加载节点…</div>
-      <div v-else-if="nodes.length === 0" class="xt-empty">还没有 xray 节点（去「节点管理」新建）</div>
+      <div v-else-if="nodes.length === 0" class="xt-empty">还没有节点（去「节点管理」新建）</div>
       <template v-else>
         <div class="xt-nodes">
           <label v-for="n in nodes" :key="n.id" class="xt-node">

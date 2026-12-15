@@ -56,6 +56,8 @@ func TestBalanceMovesOverCapacityUsers(t *testing.T) {
 	addNode(t, db, 502, 51, 10, true, "online")
 	addUsers(t, db, 1, 4, "2020-01-01 00:00:00")
 	bindUsers(t, db, 501, 1, 4)
+	seedDriverConfig(t, db, 501, `{"config_version":5}`)
+	seedDriverConfig(t, db, 502, `{"config_version":5}`)
 
 	// limit=1：只搬 1 个
 	moved, plan, err := s.Balance(context.Background(), 51, false, 1)
@@ -74,6 +76,12 @@ func TestBalanceMovesOverCapacityUsers(t *testing.T) {
 	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_node_migrations WHERE reason = 'balance'"); n != 1 {
 		t.Fatalf("应写 1 条 balance 迁移历史，实际 %d", n)
 	}
+	// 真的搬了人 → 源 / 目标都要立刻 bump，让节点重拉配置（与 Migrate 同款）。
+	for _, nodeID := range []int64{501, 502} {
+		if got := driverConfigVersion(t, db, nodeID); got != 6 {
+			t.Fatalf("节点 %d 的 config_version 应为 6（5+1），实际 %d", nodeID, got)
+		}
+	}
 
 	// limit=0：把剩下的超容量用户也搬完
 	moved, _, err = s.Balance(context.Background(), 51, false, 0)
@@ -89,6 +97,11 @@ func TestBalanceMovesOverCapacityUsers(t *testing.T) {
 	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_node_migrations WHERE reason = 'balance'"); n != 2 {
 		t.Fatalf("应有 2 条 balance 迁移历史，实际 %d", n)
 	}
+	for _, nodeID := range []int64{501, 502} {
+		if got := driverConfigVersion(t, db, nodeID); got != 7 {
+			t.Fatalf("第二次搬人后节点 %d 的 config_version 应为 7，实际 %d", nodeID, got)
+		}
+	}
 	if n := scalarInt(t, db, "SELECT COUNT(*) FROM users WHERE updated_at > '2021-01-01 00:00:00'"); n != 2 {
 		t.Fatalf("搬过的 2 个用户 updated_at 都必须变，实际变了 %d 个", n)
 	}
@@ -97,6 +110,43 @@ func TestBalanceMovesOverCapacityUsers(t *testing.T) {
 	moved, plan, err = s.Balance(context.Background(), 51, false, 0)
 	if err != nil || moved != 0 || len(plan) != 0 {
 		t.Fatalf("已均衡后再跑应为空操作，实际 moved=%d plan=%+v err=%v", moved, plan, err)
+	}
+	for _, nodeID := range []int64{501, 502} {
+		if got := driverConfigVersion(t, db, nodeID); got != 7 {
+			t.Fatalf("空操作不应 bump：节点 %d 的 config_version 应仍为 7，实际 %d", nodeID, got)
+		}
+	}
+}
+
+// 容量只数「有效套餐用户」：过期用户不算容量、也不会被搬走；
+// 超容量时先搬走的必须是有效套餐用户，否则反复均衡也收敛不了。
+func TestBalanceOnlyCountsAndMovesUsableUsers(t *testing.T) {
+	s, db := newTestScheduler(t, nil)
+
+	addRegion(t, db, 81, "均衡地区", 1)
+	addNode(t, db, 801, 81, 1, true, "online") // 容量 1
+	addNode(t, db, 802, 81, 10, true, "online")
+	bindUsers(t, db, 801, 1, 3) // 用户 1..3 绑定 801
+	// 1 号过期：不算容量，也不该被搬。
+	mustExec(t, db, "UPDATE users SET expired_at = '2020-01-01 00:00:00' WHERE id = 1")
+
+	moved, plan, err := s.Balance(context.Background(), 81, false, 0)
+	if err != nil {
+		t.Fatalf("均衡失败: %v", err)
+	}
+	// 有效用户 2、3 共 2 个 > 容量 1 → 搬走 1 个，且只能是最小的有效用户 2。
+	if moved != 1 || len(plan) != 1 || plan[0].UserID != 2 {
+		t.Fatalf("应只搬 1 个有效用户（user_id=2），实际 moved=%d plan=%+v", moved, plan)
+	}
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes WHERE node_id = 801 AND user_id = 1"); n != 1 {
+		t.Fatalf("过期用户 1 不该被搬走，实际绑定数 %d", n)
+	}
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes WHERE node_id = 802 AND user_id = 2"); n != 1 {
+		t.Fatalf("有效用户 2 应被搬到 802，实际 %d", n)
+	}
+	// 搬完后 801 的有效绑定 = 1（user 3）= 容量，不再超。
+	if moved, plan, err = s.Balance(context.Background(), 81, false, 0); err != nil || moved != 0 || len(plan) != 0 {
+		t.Fatalf("已收敛后再均衡应为空操作，实际 moved=%d plan=%+v err=%v", moved, plan, err)
 	}
 }
 

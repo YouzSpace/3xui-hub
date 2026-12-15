@@ -138,20 +138,6 @@ type DiscountCode struct {
 	Note           sql.NullString // 自定义说明（展示给用户，可空）
 }
 
-// Usable 对齐 DiscountCode::isUsable()（状态 / 次数 / 有效期）。
-func (d *DiscountCode) Usable(now time.Time) bool {
-	if d.Status != "active" {
-		return false
-	}
-	if d.UsedCount >= d.MaxUses {
-		return false
-	}
-	if d.ExpiresAt.Valid && d.ExpiresAt.Time.Before(now) {
-		return false
-	}
-	return true
-}
-
 // OrderListRow 是「我的订单」列表一行（含 plan 的展示名）。
 type OrderListRow struct {
 	Order

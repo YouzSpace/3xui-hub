@@ -58,7 +58,6 @@ type NodeRecord struct {
 	APIKeyEnc   *string
 
 	// 关联（列表/详情预加载）
-	Inbounds     []NodeInboundRecord
 	XrayInbounds []XrayInboundRecord
 
 	// ConfigVersion 是 driver_config.config_version（0 = 未设置）。
@@ -67,14 +66,6 @@ type NodeRecord struct {
 
 // IsXray 对应 Node::isXray()。
 func (n *NodeRecord) IsXray() bool { return n.DriverType == "xray" }
-
-// NodeInboundRecord 是 node_inbounds 一行（3x-ui 节点的入站挂载）。
-type NodeInboundRecord struct {
-	ID        uint64
-	NodeID    uint64
-	Protocol  string
-	InboundID int64
-}
 
 // NodeCreateInput 是创建节点的落库字段（handler 已完成默认值处理）。
 type NodeCreateInput struct {
@@ -100,8 +91,6 @@ type NodeCreateInput struct {
 	// 不能先建裸机再调 NodeSetRegion——那会把裸机当前可见的老用户快照成存量）。
 	RegionID *uint64
 	Capacity *int64
-	// Inbounds 仅 3x-ui 节点：新建时要落的入站。
-	Inbounds map[string][]int64
 }
 
 // NodeUpdateInput 是更新节点的字段集合（指针 = 请求里出现过）。
@@ -121,8 +110,6 @@ type NodeUpdateInput struct {
 	DriverType        *string
 	TrafficMultiplier *string
 	MultiplierSet     bool // 传了 traffic_multiplier（null 即清空回继承）
-	Inbounds          map[string][]int64
-	InboundsSet       bool
 	// HostV6 传了才改（null/空串 = 清空 driver_config.host_v6）。
 	HostV6    *string
 	HostV6Set bool
@@ -149,27 +136,6 @@ func (e *NodeBoundUsersError) Error() string {
 	return fmt.Sprintf("节点 %d 还有 %d 个用户绑定", e.NodeID, e.Count)
 }
 
-// NodeTaskRecord 是 async_tasks 一行（节点域只看这些列）。
-type NodeTaskRecord struct {
-	ID       uint64
-	Type     string
-	Status   string
-	Total    int64
-	Failed   int64
-	Meta     []byte
-	MaxTries int64
-}
-
-// TaskCreateInput 是建任务（含 items）的字段。
-type TaskCreateInput struct {
-	Type        string
-	SubjectType string
-	SubjectID   uint64
-	Meta        []byte
-	MaxAttempts int64
-	ItemKeys    []string
-}
-
 // CommandRecord 是 node_api_commands 一行。
 type CommandRecord struct {
 	ID     uint64
@@ -190,13 +156,13 @@ type XrayInboundRecord struct {
 	// ClientTargets 是下发客户端（issue #152）：["xray","clash","singbox"] 的子集；
 	// 空 = 公共组 = 三个客户端都发（老数据行为完全不变）。
 	ClientTargets []string
-	Tag      string
-	Remark   *string
-	Protocol string
-	Port     int64
-	Listen   string
+	Tag           string
+	Remark        *string
+	Protocol      string
+	Port          int64
+	Listen        string
 	// ClientHost 是订阅链接里给客户端用的地址（CDN 域名等）；空 = 用节点地址。
-	ClientHost        *string
+	ClientHost *string
 	// ClientPort 是订阅链接里给客户端用的端口（入口网关 / CDN 前置端口）。
 	// nil = 沿用入站自己的 Port（老数据与升级前行为完全一致）。
 	ClientPort        *int64
@@ -262,13 +228,13 @@ type XrayInboundInput struct {
 	// ClientTargetsSet=false 表示本次请求没带该字段（编辑时保持原值）。
 	ClientTargets    []string
 	ClientTargetsSet bool
-	Tag         string
-	Remark      *string
-	Protocol    string
-	Port        int64
-	Listen      string
+	Tag              string
+	Remark           *string
+	Protocol         string
+	Port             int64
+	Listen           string
 	// ClientHost 是订阅链接里给客户端用的地址（CDN 域名等）；空 = 用节点地址。
-	ClientHost        *string
+	ClientHost *string
 	// ClientPort 是订阅链接里给客户端用的端口（入口网关 / CDN 前置端口）；
 	// nil = 沿用入站 Port。ClientPortSet=false 表示本次请求没带该字段（编辑时保持原值）。
 	ClientPort        *int64
@@ -290,24 +256,24 @@ type XrayInboundInput struct {
 
 // XrayOutboundRecord 是 xray_outbounds 一行；SecretKey 为明文（wireguard 私钥）。
 type XrayOutboundRecord struct {
-	ID                  uint64
-	NodeID              uint64
-	Tag                 string
-	Protocol            string
-	Settings            []byte
-	StreamSettings      []byte
-	SecretKey           *string
-	Enabled             bool
-	Sort                int64
-	Remark              *string
-	RelayTargetNodeID   *uint64
+	ID                   uint64
+	NodeID               uint64
+	Tag                  string
+	Protocol             string
+	Settings             []byte
+	StreamSettings       []byte
+	SecretKey            *string
+	Enabled              bool
+	Sort                 int64
+	Remark               *string
+	RelayTargetNodeID    *uint64
 	RelayTargetInboundID *uint64
 	// UDP 探测结果（仅 socks 出站有意义）：nil 表示未探测或探测指纹已失配。
 	UDPSupport     *bool
 	UDPProbeTarget *string
 	UDPProbeAt     *time.Time
-	CreatedAt           *time.Time
-	UpdatedAt           *time.Time
+	CreatedAt      *time.Time
+	UpdatedAt      *time.Time
 }
 
 // XrayOutboundInput 是出站落库字段。
@@ -376,21 +342,21 @@ type RoutingRuleInput struct {
 
 // RelayClientRecord 是 xray_relay_clients 一行。
 type RelayClientRecord struct {
-	ID          uint64
-	NodeID      uint64
-	InboundID   uint64
-	Email       string
-	ClientID    string
+	ID           uint64
+	NodeID       uint64
+	InboundID    uint64
+	Email        string
+	ClientID     string
 	SourceNodeID *uint64
 }
 
 // RelayClientInput 是插入中转凭据的字段。
 type RelayClientInput struct {
-	NodeID         uint64
-	InboundID      uint64
-	Email          string
-	ClientID       string
-	SourceNodeID   uint64
+	NodeID          uint64
+	InboundID       uint64
+	Email           string
+	ClientID        string
+	SourceNodeID    uint64
 	SourceInboundID uint64
 }
 
@@ -507,9 +473,6 @@ type NodeStore interface {
 	// NodeBoundUserCount 数该节点绑定的用户数（删除护栏的预检查：
 	// 先问一句再派发清理任务，避免「任务已建好、节点却被拒删」留下悬空任务）。
 	NodeBoundUserCount(ctx context.Context, nodeID uint64) (int64, error)
-	// ReplaceNodeInbounds 全量替换入站挂载，返回「确实变化的协议 → 新入站集合」。
-	// 入参是「协议 → 入站 id」全集（含 hysteria / vmess / shadowsocks），不只 vless/trojan。
-	ReplaceNodeInbounds(ctx context.Context, nodeID uint64, inbounds map[string][]int64) (map[string][]int64, error)
 	// SetNodeSecret 加密写入 driver_config.node_secret。
 	SetNodeSecret(ctx context.Context, id uint64, secret string) error
 	// MergeDriverConfig 行锁内按键合并 driver_config（只 merge 自家键，不整块回写）。
@@ -521,15 +484,6 @@ type NodeStore interface {
 
 	// 用户口径
 	EligibleProtocolCounts(ctx context.Context, nodeID int64) (map[string]int64, error)
-	AllUserIDs(ctx context.Context) ([]uint64, error)
-	UserIDsWithPlanByProtocols(ctx context.Context, protocols []string) ([]uint64, error)
-
-	// 异步任务
-	ActiveNodeInitTask(ctx context.Context, nodeID uint64) (*NodeTaskRecord, error)
-	CreateTask(ctx context.Context, in TaskCreateInput) (*NodeTaskRecord, error)
-	UpdateTaskDesiredEnabled(ctx context.Context, taskID, nodeID uint64, enabled bool) error
-	CompleteEmptyTask(ctx context.Context, taskID uint64) (*NodeTaskRecord, error)
-	FinalizeInitTask(ctx context.Context, nodeID, taskID uint64) error
 
 	// 节点指令
 	CreateCommand(ctx context.Context, nodeID uint64, action string, payload any) (*CommandRecord, error)
@@ -635,7 +589,6 @@ type NodeStore interface {
 type RelayTarget struct {
 	Node         NodeRecord
 	XrayInbounds []XrayInboundRecord
-	Inbounds     []NodeInboundRecord
 }
 
 // ---- 接缝：NodeOps（外部副作用） ----
@@ -648,18 +601,6 @@ type HealthResult struct {
 	Mem       *float64
 	XrayState *string
 	Error     string
-}
-
-// ProbeConn 是 probe-inbounds 的表单连接参数。
-type ProbeConn struct {
-	Scheme      string
-	Host        string
-	Port        int64
-	WebBasePath string
-	APIKey      *string
-	Username    string
-	Password    string
-	VerifySSL   bool
 }
 
 // ManifestAgent 是面板 manifest 的 agent 段。
@@ -681,16 +622,6 @@ type ManifestAsset struct {
 type NodeOps interface {
 	// HealthCheck 对节点做一次健康检查。
 	HealthCheck(ctx context.Context, n *NodeRecord) (HealthResult, error)
-	// ProbeInbounds 用表单参数临时连 3x-ui 拉入站清单。
-	ProbeInbounds(ctx context.Context, conn ProbeConn) ([]map[string]any, error)
-	// ThreeXInbounds 读某 3x-ui 节点的入站清单（relay 候选用）。
-	ThreeXInbounds(ctx context.Context, n *NodeRecord) ([]map[string]any, error)
-	// ThreeXEnsureRelayClient 在 3x-ui 目标节点上确保 relay client 并返回其 uuid/密码。
-	ThreeXEnsureRelayClient(ctx context.Context, target *NodeRecord, inboundID int64, protocol, email string) (string, error)
-	// ThreeXDeleteClient 删除 3x-ui 上的 relay client（失败不阻断本地删除）。
-	ThreeXDeleteClient(ctx context.Context, target *NodeRecord, email string) error
-	// ThreeXClientLinks 读 3x-ui 面板为某 email 生成的分享链接。
-	ThreeXClientLinks(ctx context.Context, target *NodeRecord, email string) ([]string, error)
 	// RelayTestTarget 下发 test_outbound 指令并同步等待回执（≤8s）。
 	RelayTestTarget(ctx context.Context, nodeID uint64, host string, port int64) (status string, output string, pending bool)
 
@@ -780,4 +711,3 @@ func nodeConfigDefaults(c NodeConfig) NodeConfig {
 	}
 	return c
 }
-
