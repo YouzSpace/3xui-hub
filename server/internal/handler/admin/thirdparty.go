@@ -8,6 +8,8 @@ package admin
 
 import (
 	"github.com/gin-gonic/gin"
+
+	"controlhub-server/internal/httpx"
 )
 
 const thirdPartyEnabledKey = "third_party_enabled"
@@ -213,12 +215,17 @@ func (d *NodeDomain) fetchThirdPartySub(c *gin.Context, id uint64) bool {
 		return false
 	}
 
+	if err := httpx.ValidatePublicURL(ctx, sub.URL); err != nil {
+		if err := d.store.SaveThirdPartyFetch(ctx, id, nil, err.Error()); err != nil {
+			d.failServer(c, "记录第三方拉取失败", err)
+			return false
+		}
+		return true
+	}
 	links, fetchErr := d.ops.ThirdPartyFetch(ctx, sub.URL)
 	if fetchErr != nil || len(links) == 0 {
-		msg := ""
-		if fetchErr != nil {
-			msg = fetchErr.Error()
-		} else {
+		msg := fetchErr.Error()
+		if fetchErr == nil {
 			msg = "拉取成功但未解析到任何节点链接"
 		}
 		if err := d.store.SaveThirdPartyFetch(ctx, id, nil, msg); err != nil {

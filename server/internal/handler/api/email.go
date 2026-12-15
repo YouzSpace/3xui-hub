@@ -158,7 +158,8 @@ func (h *Handler) handleEmailVerifySend(c *gin.Context) {
 		h.logger.Printf("Send email verify code failed: %v", err)
 		// 审计：发信失败也记一条（error 截断 500 字），拒绝的请求（人机验证/限流）不记。
 		h.auditCodeMail(ctx, mailSceneEmailVerify, mailStatusFailed, email, ip, err.Error())
-		failStatus(c, "发送失败："+err.Error(), 500, http.StatusInternalServerError)
+		// 对外不暴露 SMTP 服务器地址/端口/认证失败等原始错误，只在日志与审计里保留。
+		failStatus(c, "发送失败，请稍后重试", 500, http.StatusInternalServerError)
 		return
 	}
 	h.auditCodeMail(ctx, mailSceneEmailVerify, mailStatusSent, email, ip, "")

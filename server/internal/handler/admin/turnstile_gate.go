@@ -221,6 +221,12 @@ func LoginConfigData(provider, fallback, turnstileSiteKey, capEndpoint, capSiteK
 // 用户先知道，所以站点级判断足够，不引入按用户名探测的接口（那会变成账号枚举）。
 // 读库失败或未接线（单测 h.db==nil）时回落 false —— 登录页不展示验证码框，
 // 与原行为一致，不会因为探测失败就把没开 2FA 的站挡在门外。
+// OtpRequired 是 otpRequired 的导出版本：供路由层 NoRoute 的反枚举假响应
+// 复用同一判定，保证真假 login-config 的 otp_required 一致、不可区分。
+func (h *AdminAuthRoutes) OtpRequired(ctx context.Context) bool {
+	return h.otpRequired(ctx)
+}
+
 func (h *AdminAuthRoutes) otpRequired(ctx context.Context) bool {
 	if h.db == nil {
 		return false

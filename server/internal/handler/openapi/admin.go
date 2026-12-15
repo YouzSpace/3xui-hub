@@ -19,6 +19,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	lcrypto "controlhub-server/internal/crypto"
+	"controlhub-server/internal/httpx"
 )
 
 // AdminDomain 后台管理接口。
@@ -530,18 +531,11 @@ func maskKey(k string) string {
 }
 
 // adminID 取当前管理员 id（拿不到就 0）。
+//
+// 中间件注入的是 httpx.AdminIdentity（键 httpx.admin），不是裸的 admin_id。
 func adminID(c *gin.Context) uint64 {
-	if v, ok := c.Get("admin_id"); ok {
-		switch t := v.(type) {
-		case uint64:
-			return t
-		case int64:
-			return uint64(t)
-		case int:
-			return uint64(t)
-		case float64:
-			return uint64(t)
-		}
+	if a := httpx.AdminFromContext(c); a != nil {
+		return a.ID
 	}
 	return 0
 }

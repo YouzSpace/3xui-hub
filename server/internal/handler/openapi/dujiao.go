@@ -92,14 +92,7 @@ func (p *dujiaoPlatform) categories(c *gin.Context, svc *Service) {
 func (p *dujiaoPlatform) listProducts(c *gin.Context, svc *Service) {
 	client := ClientFrom(c)
 
-	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
-	if page <= 0 {
-		page = 1
-	}
-	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "50"))
-	if pageSize <= 0 || pageSize > 200 {
-		pageSize = 50
-	}
+	page, pageSize := dujiaoPagination(c.DefaultQuery("page", "1"), c.DefaultQuery("page_size", "50"))
 
 	var after *time.Time
 	if v := strings.TrimSpace(c.Query("updated_after")); v != "" {
@@ -117,20 +110,42 @@ func (p *dujiaoPlatform) listProducts(c *gin.Context, svc *Service) {
 	}
 
 	total := len(all)
-	start := (page - 1) * pageSize
-	if start > total {
-		start = total
-	}
-	end := start + pageSize
-	if end > total {
-		end = total
-	}
+	start, end := dujiaoPageRange(total, page, pageSize)
 
 	items := make([]gin.H, 0, end-start)
 	for _, it := range all[start:end] {
 		items = append(items, dujiaoProduct(it))
 	}
 	writeJSON(c, gin.H{"total": total, "items": items, "includes_inactive": true})
+}
+
+// dujiaoPagination 解析并约束分页参数：page 至少 1，page_size 限制在 1..200。
+// 防止 page<=0 或超大导致 (page-1)*pageSize 为负 / 溢出后在切片时 panic。
+func dujiaoPagination(pageRaw, pageSizeRaw string) (page, pageSize int) {
+	page, _ = strconv.Atoi(pageRaw)
+	if page < 1 {
+		page = 1
+	}
+	pageSize, _ = strconv.Atoi(pageSizeRaw)
+	if pageSize < 1 {
+		pageSize = 1
+	} else if pageSize > 200 {
+		pageSize = 200
+	}
+	return page, pageSize
+}
+
+// dujiaoPageRange 计算 [start, end) 切片区间，避免 page 极大时乘法溢出。
+func dujiaoPageRange(total, page, pageSize int) (start, end int) {
+	start = total
+	if page-1 <= total/pageSize {
+		start = (page - 1) * pageSize
+	}
+	end = start + pageSize
+	if end > total {
+		end = total
+	}
+	return start, end
 }
 
 func (p *dujiaoPlatform) getProduct(c *gin.Context, svc *Service) {

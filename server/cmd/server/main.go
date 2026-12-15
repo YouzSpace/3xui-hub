@@ -175,13 +175,19 @@ func newRouter(app *httpx.App, col *collector.Collector, tgSender *tgbot.Sender,
 	// X-Forwarded-For 自报 IP」；按 IP 计的限流（登录/发码/试码/注册/兑换码）
 	// 因此能被伪造头清零重算。这里显式收敛成「只信本机反代」。
 	applyProxyTrust(r, log.Printf)
-	r.Use(gin.Logger(), gin.Recovery())
+	r.Use(accessLogger(), gin.Recovery())
 
 	// 路由注册随迁移阶段逐步接入（handler/api、handler/admin）。
 	// /api/ping 由 api.Handler.Register 注册（对齐 PHP 契约）。
 	wsServer, mailDomain := registerRoutes(r, app, col, tgSender, cacheClient)
 
 	return r, wsServer, mailDomain
+}
+
+// accessLogger 构造访问日志中间件。
+// SkipQueryString 避免 query 里的敏感参数（如 WS 的 ?access_token=）明文进访问日志。
+func accessLogger() gin.HandlerFunc {
+	return gin.LoggerWithConfig(gin.LoggerConfig{SkipQueryString: true})
 }
 
 // defaultTrustedProxies 是未设置 TRUSTED_PROXIES 时的可信代理白名单。

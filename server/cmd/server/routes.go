@@ -517,7 +517,7 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 			// 否则「多一个键」本身就变成识别真实后台前缀的指纹（见上）。
 			c.JSON(200, gin.H{
 				"code": 0,
-				"data": admin.LoginConfigData("", "", "", "", "", false),
+				"data": admin.LoginConfigData("", "", "", "", "", adminAuth.OtpRequired(c.Request.Context())),
 			})
 			return
 		}

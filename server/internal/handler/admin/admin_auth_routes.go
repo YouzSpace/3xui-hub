@@ -169,7 +169,13 @@ func (h *AdminAuthRoutes) Login(c *gin.Context) {
 		return
 	}
 
-	if creds.Google2FAEnabled && creds.Google2FASecret.Valid && creds.Google2FASecret.String != "" {
+	if creds.Google2FAEnabled {
+		// 开关开了但密钥缺失/为空属于脏数据：不能静默跳过 2FA 放行登录，
+		// 否则管理员以为开了二次验证、实际只凭密码就能进。拒绝并提示重置。
+		if !creds.Google2FASecret.Valid || creds.Google2FASecret.String == "" {
+			h.loginFailure(c, ip, body.Username, "二次验证配置异常，请管理员重置")
+			return
+		}
 		if body.OTP == "" {
 			h.loginFailure(c, ip, body.Username, "请输入验证码")
 			return
