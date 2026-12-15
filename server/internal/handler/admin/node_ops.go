@@ -11,9 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +19,7 @@ import (
 
 	"controlhub-server/internal/driver/threexui"
 	"controlhub-server/internal/driver/xray"
+	"controlhub-server/internal/httpx"
 )
 
 // RealNodeOps 实现 NodeOps 接口。
@@ -328,7 +327,7 @@ func (o *RealNodeOps) OutboundSubFetch(ctx context.Context, rawURL string) ([]an
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
-	client := &http.Client{Timeout: timeout}
+	client := httpx.NewGuardedClient(timeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, nil, fmt.Errorf("拉取失败: %w", err)
@@ -372,41 +371,19 @@ func (o *RealNodeOps) OutboundSubFetch(ctx context.Context, rawURL string) ([]an
 }
 
 // SanitizeSubURL 校验订阅 URL（仅 http/https + 非内网）。
+//
+// 复用 httpx.ValidatePublicURL 的完整判定（保留网段 / 非标准 IP 写法 / DNS
+// 解析到内网），不要在这里另写一份 —— 曾因两套实现并存导致 CGNAT
+// 100.64/10、192.0.0/24、198.18/15 等网段被旧实现放行。
 func (o *RealNodeOps) SanitizeSubURL(ctx context.Context, rawURL string) (string, error) {
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
 		return "", fmt.Errorf("订阅地址不能为空")
 	}
-	u, err := url.Parse(trimmed)
-	if err != nil {
-		return "", fmt.Errorf("订阅地址格式不正确")
-	}
-	scheme := strings.ToLower(u.Scheme)
-	if scheme != "http" && scheme != "https" {
-		return "", fmt.Errorf("订阅地址仅支持 http/https")
-	}
-	if u.Hostname() == "" {
-		return "", fmt.Errorf("订阅地址格式不正确")
-	}
-	if isPrivateOrLoopback(u.Hostname()) {
-		return "", fmt.Errorf("禁止使用内网/回环地址")
+	if err := httpx.ValidatePublicURL(ctx, trimmed); err != nil {
+		return "", fmt.Errorf("订阅地址不合法: %w", err)
 	}
 	return trimmed, nil
-}
-
-// isPrivateOrLoopback 判断 host 是否为内网/回环地址。
-func isPrivateOrLoopback(host string) bool {
-	// 去掉 IPv6 括号
-	host = strings.Trim(host, "[]")
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
-	}
-	// hostname: 检查 localhost / *.local
-	lower := strings.ToLower(host)
-	if lower == "localhost" || strings.HasSuffix(lower, ".local") || strings.HasSuffix(lower, ".internal") {
-		return true
-	}
-	return false
 }
 
 // ThirdPartyFetch 拉取第三方机场订阅，返回节点链接。
@@ -421,7 +398,7 @@ func (o *RealNodeOps) ThirdPartyFetch(ctx context.Context, rawURL string) ([]str
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
-	client := &http.Client{Timeout: timeout}
+	client := httpx.NewGuardedClient(timeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("拉取失败: %w", err)

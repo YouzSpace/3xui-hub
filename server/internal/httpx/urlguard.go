@@ -16,10 +16,62 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
 )
+
+// guardedDialControl 是连接层的 IP 校验；抽成变量便于测试隔离两层防护
+// （测试需要单独验证 CheckRedirect 时，把它替换成放行，否则内网靶子
+// 会被连接层先拦掉，重定向那一层根本没机会执行）。
+var guardedDialControl = func(network, address string, c syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return fmt.Errorf("地址格式不正确: %w", err)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		// 走到 Control 时对端必须已经是 IP，解析不出来说明异常，保守拒绝。
+		return fmt.Errorf("无法识别的目标地址: %s", host)
+	}
+	if isReservedIP(ip) {
+		return fmt.Errorf("不允许连接内网/保留地址: %s", host)
+	}
+	return nil
+}
+
+// NewGuardedClient 返回一个防 SSRF 的外呼 HTTP 客户端。
+//
+// 两道闸：
+//  1. CheckRedirect 拒绝一切 3xx —— URL 校验只看得到第一跳，公网地址 302 到
+//     127.0.0.1 / 169.254.169.254 时校验已通过，若不拦住就直接打穿内网。
+//  2. DialContext 的 Control 里对**解析后的 IP** 再查一遍保留网段 —— 防 DNS
+//     重绑定（校验时解析到公网、真正连接时解析到内网）。
+//
+// 调用方只需要：拿到用户填的 URL → ValidatePublicURL 一次 → 用本函数返回的
+// client 发请求。两处缺一不可。
+func NewGuardedClient(timeout time.Duration) *http.Client {
+	dialer := &net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control:   guardedDialControl,
+	}
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			DialContext:           dialer.DialContext,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: timeout,
+		},
+		// 3xx 一律不跟随：跟随就等于绕过第一跳的全部校验。
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
 
 // LookupIPFunc 是域名解析接缝；默认 net.DefaultResolver.LookupIPAddr。
 type LookupIPFunc func(ctx context.Context, host string) ([]net.IP, error)

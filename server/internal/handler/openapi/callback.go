@@ -35,8 +35,9 @@ func validateCallbackURL(ctx context.Context, raw string) error {
 	return httpx.ValidatePublicURL(checkCtx, raw)
 }
 
-// callbackClient 回调专用：超时短，避免下游挂了把 goroutine 拖死。
-var callbackClient = &http.Client{Timeout: 10 * time.Second}
+// callbackClient 回调专用：带 SSRF 防护（拒绝 3xx + 连接层校验解析后 IP），
+// 超时短，避免下游挂了把 goroutine 拖死。
+var callbackClient = httpx.NewGuardedClient(10 * time.Second)
 
 // notifyDownstream 异步把开通结果推给下游。
 func (s *Service) notifyDownstream(client *Client, callbackURL string, res *CreateOrderResult) {
