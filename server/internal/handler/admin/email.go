@@ -748,12 +748,17 @@ func (d *MailDomain) rateLimitConfig(ctx context.Context) (bool, int) {
 	return cfg["mail_rate_limit_enabled"] == "1", perMinute
 }
 
+// mailConfigReadTimeout 是 worker 读发信间隔配置的超时：库抖动时不能永久卡住发信 worker。
+const mailConfigReadTimeout = 3 * time.Second
+
 // mailSendInterval 读 mail_send_interval_ms（毫秒）——串行 worker 两封之间的间隔。
 //
 // 缺失键/坏值/负数一律按 0（不等），保持既有行为；配置在每封发完后重读，
 // 改配置后下一封立即生效。
 func (d *MailDomain) mailSendInterval() time.Duration {
-	cfg, err := d.store.MailConfigMany(context.Background(), []string{"mail_send_interval_ms"})
+	ctx, cancel := context.WithTimeout(context.TODO(), mailConfigReadTimeout)
+	defer cancel()
+	cfg, err := d.store.MailConfigMany(ctx, []string{"mail_send_interval_ms"})
 	if err != nil {
 		d.logger.Printf("admin 读发信间隔配置失败: %v", err)
 		return 0

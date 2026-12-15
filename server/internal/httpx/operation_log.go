@@ -84,11 +84,20 @@ func describeOperationAction(method, path string) (string, bool) {
 	return strings.ToUpper(method) + " /" + path, false
 }
 
-// responseRecorder 包装 gin.ResponseWriter，捕获状态码与 body。
+// oplogDBTimeout 是操作审计写库的超时上限：库抖动时请求 goroutine 不能被无限期挂住。
+const oplogDBTimeout = 3 * time.Second
+
+// oplogMaxBodyBytes 是响应体捕获上限。正常审计只需要错误响应的 JSON（几百字节）；
+// /api/sub/<token> 订阅可达 MB 级且并发拉取，整份复制会成倍放大内存。
+// 超过上限后不再累积正文，只保留状态码与路径。
+const oplogMaxBodyBytes = 64 * 1024
+
+// responseRecorder 包装 gin.ResponseWriter，捕获状态码与 body（有界）。
 type responseRecorder struct {
 	gin.ResponseWriter
-	body   *bytes.Buffer
-	status int
+	body      *bytes.Buffer
+	status    int
+	truncated bool
 }
 
 func (r *responseRecorder) WriteHeader(code int) {
@@ -100,7 +109,15 @@ func (r *responseRecorder) Write(data []byte) (int, error) {
 	if r.status == 0 {
 		r.status = 200
 	}
-	r.body.Write(data)
+	if !r.truncated {
+		if r.body.Len()+len(data) > oplogMaxBodyBytes {
+			// 超上限：丢弃已捕获正文并停止累积，避免留下截断 JSON 误导解析。
+			r.truncated = true
+			r.body.Reset()
+		} else {
+			r.body.Write(data)
+		}
+	}
 	return r.ResponseWriter.Write(data)
 }
 
@@ -133,7 +150,9 @@ func (m *OperationLogMiddleware) RecordProbe(c *gin.Context, status int) {
 	}
 	ip := c.ClientIP()
 	now := time.Now().UTC()
-	if _, err := m.db.ExecContext(context.Background(),
+	dbCtx, cancel := context.WithTimeout(context.TODO(), oplogDBTimeout)
+	defer cancel()
+	if _, err := m.db.ExecContext(dbCtx,
 		`INSERT INTO operation_logs (type, actor_id, actor_name, action, method, path, status, error, ip, created_at)
 		 VALUES ('system', NULL, NULL, ?, ?, ?, ?, NULL, ?, ?)`,
 		strings.ToUpper(c.Request.Method)+" /"+path, c.Request.Method, path, status, ip, now,
@@ -160,7 +179,9 @@ func (m *OperationLogMiddleware) RecordBan(ev BanEvent) {
 		at = at.UTC()
 	}
 	detail := ev.Detail()
-	if _, err := m.db.ExecContext(context.Background(),
+	dbCtx, cancel := context.WithTimeout(context.TODO(), oplogDBTimeout)
+	defer cancel()
+	if _, err := m.db.ExecContext(dbCtx,
 		`INSERT INTO operation_logs (type, actor_id, actor_name, action, method, path, status, error, ip, created_at)
 		 VALUES ('system', NULL, NULL, ?, ?, ?, ?, ?, ?, ?)`,
 		ev.Action, method, path, http.StatusTooManyRequests, detail, ev.IP, at,
@@ -313,7 +334,9 @@ func (m *OperationLogMiddleware) Handler() gin.HandlerFunc {
 		ip := c.ClientIP()
 		now := time.Now().UTC()
 
-		if _, err := m.db.ExecContext(context.Background(),
+		dbCtx, cancel := context.WithTimeout(context.TODO(), oplogDBTimeout)
+		defer cancel()
+		if _, err := m.db.ExecContext(dbCtx,
 			`INSERT INTO operation_logs (type, actor_id, actor_name, action, method, path, status, error, ip, created_at)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			logType, actorID, actorName, action, method, trimPath, status, errMsg, ip, now,

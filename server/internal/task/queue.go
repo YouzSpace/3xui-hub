@@ -285,10 +285,32 @@ func (q *Queue) worker(_ int) {
 			// 「执行中」那份 —— 中间不留空窗，超时清扫不会看到 0。
 			q.markInflight(inflightKey(job.TaskID, job.ItemKey), -1)
 			atomic.AddInt64(&q.running, 1)
-			q.execute(q.ctx, job)
+			q.safeExecute(job)
 			atomic.AddInt64(&q.running, -1)
 		}
 	}
+}
+
+// safeExecute 执行一条单元并在 execute 本身 panic 时兜底：把子项标失败、归还水位，
+// 保证 worker 不会因单条单元的异常永久退出（4 个 worker 全挂会让 Enqueue 永久阻塞）。
+func (q *Queue) safeExecute(job JobPayload) {
+	defer func() {
+		if r := recover(); r != nil {
+			q.logf("[queue] %s task=%d item=%s 执行 panic：%v", job.Kind, job.TaskID, job.ItemKey, r)
+			// 兜底标失败本身也可能再 panic（例如 svc 为 nil/坏 DB），这里再包一层，
+			// 不能因为清理失败把整个 worker 带走。
+			func() {
+				defer func() {
+					if r2 := recover(); r2 != nil {
+						q.logf("[queue] %s task=%d item=%s 兜底标记失败时 panic：%v",
+							job.Kind, job.TaskID, job.ItemKey, r2)
+					}
+				}()
+				q.failItem(q.ctx, job, fmt.Sprintf("执行 panic: %v", r))
+			}()
+		}
+	}()
+	q.execute(q.ctx, job)
 }
 
 // defaultJobTimeout 是单个单元整条重试链的默认时限（用户定：超过 5 分钟没跑完就该放开）。

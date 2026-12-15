@@ -209,6 +209,16 @@ func (c *Collector) EnableAccount(ctx context.Context, userID int64) (bool, erro
 // —— 扫描器的成本主要在 3x-ui 的 get+update 往返，P9 接入调度后再按节点池调并发
 // （届时复用同一套「全部确认」判定）。语义完全一致，只是本阶段不抢 P9 的工作。
 func (c *Collector) toggleClient(ctx context.Context, userID int64, enable, bookkeep bool) (toggleOutcome, error) {
+	return c.toggleClientWith(ctx, userID, enable, bookkeep, c.applyEnableOnNode)
+}
+
+// applyEnableOnNodeFn 是 toggleClient 单节点下发的接缝（默认为 c.applyEnableOnNode；
+// 测试可注入 panic）。单独抽出只为验证「单节点 panic 不带走进程、记为未确认」。
+type applyEnableOnNodeFn func(ctx context.Context, node nodeRow, protocol, email string, enable bool) (bool, error)
+
+// toggleClientWith 是 toggleClient 的可注入版本。
+func (c *Collector) toggleClientWith(ctx context.Context, userID int64, enable, bookkeep bool,
+	apply applyEnableOnNodeFn) (toggleOutcome, error) {
 	var out toggleOutcome
 
 	var (
@@ -260,7 +270,12 @@ func (c *Collector) toggleClient(ctx context.Context, userID int64, enable, book
 		go func(n nodeRow) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			ok, err := c.applyEnableOnNode(ctx, n, protocol, email, enable)
+			defer func() {
+				if r := recover(); r != nil {
+					c.logf_("切换 client 开关 panic（node=%d user=%d enable=%v）: %v", n.ID, userID, enable, r)
+				}
+			}()
+			ok, err := apply(ctx, n, protocol, email, enable)
 			if err != nil {
 				// 单节点异常已在内部归一成「未确认」，这里的 err 只用于记录。
 				c.logf_("切换 client 开关失败（node=%d user=%d enable=%v）: %v", n.ID, userID, enable, err)

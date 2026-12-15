@@ -27,6 +27,7 @@ package collector
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -120,7 +121,7 @@ func (c *Collector) cachedInboundsWith(ctx context.Context, nodeID int64,
 	cache.inflight[nodeID] = f
 	cache.mu.Unlock()
 
-	snap, err := fetch(ctx)
+	snap, err := c.runInboundFetch(nodeID, f, ctx, fetch)
 
 	cache.mu.Lock()
 	delete(cache.inflight, nodeID)
@@ -135,6 +136,25 @@ func (c *Collector) cachedInboundsWith(ctx context.Context, nodeID int64,
 	close(f.done)
 
 	return snap, err
+}
+
+// runInboundFetch 调用 fetch 并在 panic 时先写好 leader 结果、清掉 inflight 再关闭 done，
+// 保证同节点的跟随方拿到错误而不是一直等一个永远不会关闭的 done。panic 继续向上抛出。
+func (c *Collector) runInboundFetch(nodeID int64, f *inboundFetch, ctx context.Context,
+	fetch func(context.Context) (*inboundSnapshot, error)) (snap *inboundSnapshot, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			cache := &c.inbounds
+			cache.mu.Lock()
+			f.snap = nil
+			f.err = fmt.Errorf("inbounds 拉取 panic: %v", r)
+			delete(cache.inflight, nodeID)
+			cache.mu.Unlock()
+			close(f.done)
+			panic(r)
+		}
+	}()
+	return fetch(ctx)
 }
 
 // invalidateInboundSnapshot 丢掉某节点的缓存（节点上刚写过 client 状态时调用）。

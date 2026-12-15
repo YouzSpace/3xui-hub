@@ -48,6 +48,21 @@ func (o *userPanelOps) ProvisionUser(ctx context.Context, user *admin.UserRow) e
 	if err != nil {
 		return err
 	}
+	return o.provisionDrivers(ctx, user, drivers)
+}
+
+// provisionOnNodeFn 是单节点下发的接缝（默认为 3x-ui / xray 两条分支；
+// 测试可注入 panic）。单独抽出只为验证「单节点 panic 不带走进程、不影响其它节点」。
+type provisionOnNodeFn func(ctx context.Context, nd collector.NodeDriver, user *admin.UserRow, email string)
+
+// provisionDrivers 遍历 drivers 并发下发（节点级并发 + 离线跳过 + 单节点 panic 兜底）。
+func (o *userPanelOps) provisionDrivers(ctx context.Context, user *admin.UserRow, drivers []collector.NodeDriver) error {
+	return o.provisionDriversWith(ctx, user, drivers, o.provisionOneNode)
+}
+
+// provisionDriversWith 是 provisionDrivers 的可注入版本：provision 为单节点下发实现。
+func (o *userPanelOps) provisionDriversWith(ctx context.Context, user *admin.UserRow,
+	drivers []collector.NodeDriver, provision provisionOnNodeFn) error {
 
 	// 组级过滤：只给「该用户按套餐可见」的节点下发。
 	// 默认组是「每人 1 台（组内跟随）」—— 用户绑到 A 之后，可见集合只剩 A；
@@ -77,20 +92,30 @@ func (o *userPanelOps) ProvisionUser(ctx context.Context, user *admin.UserRow) e
 		go func(nd collector.NodeDriver) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			switch {
-			case nd.ThreeX != nil:
-				if err := o.provisionThreeX(ctx, nd.ThreeX, nd.NodeID, user, email); err != nil {
-					o.logger.Printf("[userops] provision 3x-ui 失败 user=%d node=%d: %v", user.ID, nd.NodeID, err)
+			defer func() {
+				if r := recover(); r != nil {
+					o.logger.Printf("[userops] provision panic user=%d node=%d: %v", user.ID, nd.NodeID, r)
 				}
-			case nd.Xray != nil:
-				if err := o.provisionXray(ctx, nd.Xray, user, email); err != nil {
-					o.logger.Printf("[userops] provision xray 失败 user=%d node=%d: %v", user.ID, nd.NodeID, err)
-				}
-			}
+			}()
+			provision(ctx, nd, user, email)
 		}(nd)
 	}
 	wg.Wait()
 	return nil
+}
+
+// provisionOneNode 是单节点下发的默认实现（3x-ui / xray 两条分支）。
+func (o *userPanelOps) provisionOneNode(ctx context.Context, nd collector.NodeDriver, user *admin.UserRow, email string) {
+	switch {
+	case nd.ThreeX != nil:
+		if err := o.provisionThreeX(ctx, nd.ThreeX, nd.NodeID, user, email); err != nil {
+			o.logger.Printf("[userops] provision 3x-ui 失败 user=%d node=%d: %v", user.ID, nd.NodeID, err)
+		}
+	case nd.Xray != nil:
+		if err := o.provisionXray(ctx, nd.Xray, user, email); err != nil {
+			o.logger.Printf("[userops] provision xray 失败 user=%d node=%d: %v", user.ID, nd.NodeID, err)
+		}
+	}
 }
 
 // ResetClientTraffic 遍历节点清零 client 已用流量（xray 流量由 agent 推送，跳过）。

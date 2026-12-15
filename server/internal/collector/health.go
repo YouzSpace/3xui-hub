@@ -261,6 +261,12 @@ func healthcheckRetries() int {
 	return n
 }
 
+// checkNodeFn 是 CheckMany 探测单节点的接缝（默认为 c.checkNode；测试可注入 panic）。
+//
+// 单独抽出只为让「单节点探测 panic 不带走进程、不影响同批其它节点」可被单测覆盖，
+// 生产路径始终走 c.checkNode。
+type checkNodeFn func(ctx context.Context, node nodeRow) (HealthResult, error)
+
 // CheckMany 复刻 HealthCheckService::checkMany()：批内并发探测 + 失败补测。
 //
 // 与 PHP 的差异（有意，唯一一处）：
@@ -270,6 +276,11 @@ func healthcheckRetries() int {
 //     这个理由不成立。判定规则、超时、写库字段与 check() 完全一致。
 //   - 单节点异常在内部消化（该节点记 offline），不牵连同批其它节点。
 func (c *Collector) CheckMany(ctx context.Context, nodes []nodeRow) (CheckManyResult, error) {
+	return c.checkManyWith(ctx, nodes, c.checkNode)
+}
+
+// checkManyWith 是 CheckMany 的可注入版本：probe 为要调用的单节点探测函数。
+func (c *Collector) checkManyWith(ctx context.Context, nodes []nodeRow, probe checkNodeFn) (CheckManyResult, error) {
 	out := CheckManyResult{Results: map[int64]HealthResult{}}
 	concurrency := healthcheckConcurrency()
 	retries := healthcheckRetries()
@@ -304,7 +315,13 @@ func (c *Collector) CheckMany(ctx context.Context, nodes []nodeRow) (CheckManyRe
 				wg.Add(1)
 				go func(i int, node nodeRow) {
 					defer wg.Done()
-					res, err := c.checkNode(ctx, node)
+					defer func() {
+						if r := recover(); r != nil {
+							c.logf_("健康检查节点 #%d(%s) panic：%v", node.ID, node.Name, r)
+							results[i] = outcome{node: node, err: fmt.Errorf("健康检查 panic: %v", r)}
+						}
+					}()
+					res, err := probe(ctx, node)
 					results[i] = outcome{node: node, result: res, err: err}
 				}(i, node)
 			}

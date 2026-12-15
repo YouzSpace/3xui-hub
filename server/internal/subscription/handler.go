@@ -3,6 +3,7 @@ package subscription
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/url"
@@ -516,6 +517,9 @@ func newRenderCache(ttlSeconds int64, now func() time.Time) *renderCache {
 //
 // gen 的第二个返回值 cacheable=false 表示这次结果不能进缓存（例如正文残缺：
 // 有节点取数失败），此时照样返回正文给本次请求，但不落缓存 —— 下一次请求必须重新取。
+//
+// gen 发生 panic 时：照样清理 flight 并关闭 done，等待方拿到错误而不是永久阻塞；
+// panic 继续向上抛出（由 HTTP 层的 recover 中间件接住），不影响之后的同键请求。
 func (c *renderCache) load(key string, gen func() (cacheResult, bool, error)) (cacheResult, error) {
 	if c == nil || c.ttl <= 0 {
 		res, _, err := gen()
@@ -540,7 +544,7 @@ func (c *renderCache) load(key string, gen func() (cacheResult, bool, error)) (c
 	c.flight[key] = f
 	c.mu.Unlock()
 
-	res, cacheable, err := gen()
+	res, cacheable, err := c.runGeneration(key, f, gen)
 
 	c.mu.Lock()
 	f.result, f.err = res, err
@@ -553,6 +557,24 @@ func (c *renderCache) load(key string, gen func() (cacheResult, bool, error)) (c
 	close(f.done)
 
 	return res, err
+}
+
+// runGeneration 调用 gen 并在 panic 时先写好 flight 结果、清掉 flight 再关闭 done，
+// 保证等待方不会因 leader 崩溃而永久 hang。panic 本身继续向上抛出。
+func (c *renderCache) runGeneration(key string, f *cacheFlight,
+	gen func() (cacheResult, bool, error)) (res cacheResult, cacheable bool, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			c.mu.Lock()
+			f.result = cacheResult{}
+			f.err = fmt.Errorf("订阅生成 panic: %v", r)
+			delete(c.flight, key)
+			c.mu.Unlock()
+			close(f.done)
+			panic(r)
+		}
+	}()
+	return gen()
 }
 
 // storeLocked 写入一条记录，条目过多时先清过期、再按最早到期淘汰。

@@ -34,6 +34,8 @@ type Server struct {
 	pollInterval time.Duration
 	authTimeout  time.Duration
 	overflowLog  time.Duration
+	// readWait 是单条连接等待下一次读消息的上限（半开连接判定；测试可缩短）。
+	readWait time.Duration
 
 	nowFn func() time.Time
 	logf  func(format string, args ...any)
@@ -65,6 +67,7 @@ func NewServer(opts Options) *Server {
 		pollInterval: time.Duration(POLL_INTERVAL) * time.Second,
 		authTimeout:  time.Duration(AUTH_TIMEOUT) * time.Second,
 		overflowLog:  time.Duration(OVERFLOW_LOG_INTERVAL) * time.Second,
+		readWait:     connReadWait,
 		nowFn:        opts.Now,
 		logf:         opts.Logf,
 	}
@@ -170,11 +173,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.readLoop(r.Context(), c, node.ID)
 }
 
+// connReadWait 是单次读消息的等待上限（略大于两个心跳周期 75s / 心跳间隔 30s）。
+//
+// 节点半开连接（TCP 没断但对端消失）时 ReadMessage 会永久阻塞：readLoop 的 goroutine
+// 与 registry 条目一起泄漏，onClose 永不执行。心跳每 30s 发 ping、agent 会回 pong，
+// 所以活跃连接每 30s 必然有读事件；超过两倍心跳无任何消息即可判定僵死并断开重连。
+const connReadWait = 2*time.Duration(PING_INTERVAL)*time.Second + 15*time.Second
+
 // readLoop 读上行消息直到断开（对应 Workerman onMessage + onClose）。
 func (s *Server) readLoop(ctx context.Context, c *Conn, nodeID int64) {
 	defer s.onClose(c, nodeID)
 
 	for {
+		_ = c.ws.SetReadDeadline(time.Now().Add(s.readWait))
 		_, raw, err := c.ws.ReadMessage()
 		if err != nil {
 			return
