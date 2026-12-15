@@ -13,7 +13,7 @@ SERVER   := server
 FRONTEND := frontend
 
 .DEFAULT_GOAL := help
-.PHONY: help deps build build-backend build-frontend test test-backend test-frontend typecheck lint verify
+.PHONY: help deps build build-backend build-frontend test test-backend test-frontend typecheck lint verify verify-bundle
 
 help: ## 列出所有可用目标 / List all available targets
 	$(info ControlHub —— 构建与校验 / build & verify)
@@ -74,3 +74,9 @@ lint: ## 后端 golangci-lint / lint backend
 verify: build test typecheck ## 提交前校验：构建 + 单测 + 类型检查 / pre-push check
 	$(info )
 	$(info verify 全部通过 / all checks passed)
+
+# 发版后验收：解压 Release 上的部署包，核对包内 manifest 与 Release 上的 agent 是否一致。
+# 必须单独跑：build/test/lint 只看源码，看不见 tar.gz 里装的是什么（v4.0.0 就是这样漏的）。
+verify-bundle: ## 验收发布包（需指定 TAG）/ verify a published bundle
+	@[ -n "$(TAG)" ] || { echo "用法: make verify-bundle TAG=v4.0.0"; exit 1; }
+	bash scripts/verify-bundle.sh --release $(TAG)

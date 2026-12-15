@@ -48,12 +48,11 @@ builds:
       - -X main.Version={{ .Version }}
 
   # 节点 agent 不再由 goreleaser 编译：scripts/prepare-agent.sh 在打包前产出唯一一份，
-  # 打进部署整包（assets/node-bin/agent/）并经 release.extra_files 作为独立资产上传。
-  # 一次编译保证包内 manifest 的 sha256 与实际字节永远一致。
+  # 经 release.extra_files 作为独立 Release 资产上传（agent 历来不随部署包分发）。
+  # 关键收益：manifest 的 sha256 按这份字节现算，不再指向上一版。
 
 # server 仍出裸二进制（用户服务器直接 wget，脚本按固定名字拼 URL）；
-# 另出一份部署整包 tar.gz：装完不再 clone 仓库，包内自带后端二进制、3hub、建表 SQL、
-# 节点脚本与 agent 二进制（离线可装）。
+# 另出一份部署整包 tar.gz：装完不再 clone 仓库，包内自带后端二进制、3hub、建表 SQL 与节点资产。
 archives:
   - id: server-binary
     ids:
@@ -101,12 +100,6 @@ archives:
           mode: 0755
       - src: assets/node-agent.sh
         dst: assets/node-agent.sh
-        info:
-          mode: 0755
-      # agent 二进制随包分发：install.sh / 3hub 会把它落到 shared/assets/node-bin/agent/，
-      # 面板直接下发本地这份（sha256 与包内 manifest 同源），不依赖 GitHub 可达。
-      - src: build/agent/controlhub-agent-linux-64
-        dst: assets/node-bin/agent/controlhub-agent-linux-64
         info:
           mode: 0755
 
