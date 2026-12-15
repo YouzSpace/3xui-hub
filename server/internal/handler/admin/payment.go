@@ -6,6 +6,7 @@ package admin
 // 协议清单来自 driver/payment.Registry 的 Definition()；新增协议自动出现在清单里。
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 
@@ -294,6 +295,10 @@ func (d *PaymentDomain) paymentDestroy(c *gin.Context) {
 		return
 	}
 	if err := d.store.DeletePayment(ctxOf(c), row.ID); err != nil {
+		if errors.Is(err, ErrPaymentConfigInUse) {
+			d.fail(c, "该支付配置仍有待支付订单在使用，无法删除", 400)
+			return
+		}
 		d.failServer(c, "删除支付配置", err)
 		return
 	}

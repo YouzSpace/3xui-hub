@@ -246,6 +246,32 @@ func (s *paymentSQLStore) UpdatePayment(ctx context.Context, id uint64, in Payme
 }
 
 func (s *paymentSQLStore) DeletePayment(ctx context.Context, id uint64) error {
-	_, err := s.db.ExecContext(ctx, "DELETE FROM payment_configs WHERE id = ?", id)
-	return err
+	// 带条件删除：同一语句里排除仍被 pending 订单引用的配置，避免「先查后删」窗口内
+	// 并发下单把配置删掉（外键 ON DELETE SET NULL 会把在途订单的 payment_config_id 置空，
+	// 用户付了钱也永远拿不到链接/发不了货）。
+	res, err := s.db.ExecContext(ctx,
+		`DELETE FROM payment_configs
+		 WHERE id = ? AND NOT EXISTS (
+		   SELECT 1 FROM orders WHERE payment_config_id = ? AND status = 'pending'
+		 )`, id, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	// 没删到：区分「仍有待支付订单」与「行已不存在」。
+	var pending int64
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM orders WHERE payment_config_id = ? AND status = 'pending'`, id).Scan(&pending); err != nil {
+		return err
+	}
+	if pending > 0 {
+		return ErrPaymentConfigInUse
+	}
+	return nil
 }

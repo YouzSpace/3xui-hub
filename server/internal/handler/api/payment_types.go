@@ -191,12 +191,16 @@ type PaymentStore interface {
 	// （false = 已被另一次回调兑现，调用方必须跳过开通/加流量等副作用）。
 	MarkOrderPaid(ctx context.Context, id uint64, tradeNo sql.NullString, paidAt time.Time) (bool, error)
 	// AddResetTraffic 加总流量 + 清零月用量（completeResetOrder 的用户侧变更）。
-	AddResetTraffic(ctx context.Context, userID uint64, addTraffic int64) error
+	// 按订单幂等：同一订单重复调用只加一次。
+	AddResetTraffic(ctx context.Context, orderID, userID uint64, addTraffic int64) error
 
 	DiscountCodeByCode(ctx context.Context, code string) (*DiscountCode, error)
 	DiscountCodeByID(ctx context.Context, id int64) (*DiscountCode, error)
 	// CountPaidOrdersWithCode 数「该用户 + 该码」已支付的订单数（excludeOrderID>0 时排除它）。
 	CountPaidOrdersWithCode(ctx context.Context, codeID, userID int64, excludeOrderID uint64) (int64, error)
+	// PendingOrdersWithCode 取仍在使用该码、状态为 pending 的订单（含过期判断所需的时间列，
+	// 由调用方用 EffectivePayExpiresAt 过滤；已被兜底任务置 expired 的不在其中）。
+	PendingOrdersWithCode(ctx context.Context, codeID int64) ([]*Order, error)
 	// ExpireDiscountCode 把过期码落库（PHP 里顺手 save 的那一步，幂等）。
 	ExpireDiscountCode(ctx context.Context, id int64) error
 	// ConsumeDiscountCode 原子占用一次（对齐 DiscountCodeService::consume）：

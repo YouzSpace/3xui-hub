@@ -8,11 +8,16 @@ package admin
 
 import (
 	"context"
+	"errors"
 	"log"
 	"time"
 
 	"controlhub-server/internal/driver/payment"
 )
+
+// ErrPaymentConfigInUse 表示支付配置仍被 pending 订单引用，不能直接删除
+// （orders.payment_config_id 是 ON DELETE SET NULL，删掉会让在途订单永远拿不到支付链接/无法回调）。
+var ErrPaymentConfigInUse = errors.New("admin: 支付配置仍有待支付订单在使用")
 
 // PaymentRow 是 payment_configs 的一行（含 driver_config 解析结果）。
 //

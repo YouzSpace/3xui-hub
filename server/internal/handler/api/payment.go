@@ -260,6 +260,10 @@ func (h *PaymentHandlers) handlePaymentCreateReset(c *gin.Context) {
 			fail(c, err.Error(), 400)
 			return
 		}
+		if IsPayURLMissing(err) {
+			fail(c, "获取支付链接失败，请稍后再试", 500)
+			return
+		}
 		h.logf("payment/create-reset 失败: %v", err)
 		fail(c, "创建订单失败", 500)
 		return

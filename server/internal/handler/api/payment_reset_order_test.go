@@ -14,6 +14,9 @@ package api
 import (
 	"context"
 	"database/sql"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -26,21 +29,19 @@ type resetStore struct {
 }
 
 func (s *resetStore) FirstEnabledPaymentConfig(_ context.Context) (*PaymentConfig, error) {
-	return &PaymentConfig{ID: 1, Name: "网关A", Enabled: true}, nil
+	return &PaymentConfig{ID: 1, Name: "网关A", Enabled: true, Gateway: "https://pay.example.test", APIKey: "test-key"}, nil
 }
 
 func (s *resetStore) PaymentConfigByID(_ context.Context, id uint64) (*PaymentConfig, error) {
 	if id != 1 {
 		return nil, sql.ErrNoRows
 	}
-	return &PaymentConfig{ID: 1, Name: "网关A", Enabled: true}, nil
+	return &PaymentConfig{ID: 1, Name: "网关A", Enabled: true, Gateway: "https://pay.example.test", APIKey: "test-key"}, nil
 }
 
 func (s *resetStore) PrimaryDomain(_ context.Context) (string, bool, error) {
 	s.domainsLookedUp = true
-	// 主域未配置 → notifyURLFor 报「支付回调地址未配置」→ buildPayURL 返回临时故障，
-	// 下单流程照常走完（pay_url 为空、状态 pending），不触网。
-	return "", false, nil
+	return "example.test", true, nil
 }
 
 func (s *resetStore) UpdateOrderStatus(_ context.Context, _ uint64, _ string) error {
@@ -48,10 +49,22 @@ func (s *resetStore) UpdateOrderStatus(_ context.Context, _ uint64, _ string) er
 	return nil
 }
 
+// resetHTTP 返回 payindex 成功响应，避免重置下单用例真实触网。
+type resetHTTP struct{}
+
+func (resetHTTP) Do(_ *http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader(`{"status":1,"h5_url":"https://pay.example.test/h5/reset"}`)),
+	}, nil
+}
+
 // newResetService 组装一个时钟固定的支付服务。
 func newResetService(store PaymentStore) *PaymentService {
 	return NewPaymentService(store, PaymentServiceOptions{
-		Now: func() time.Time { return fixedNow },
+		Now:  func() time.Time { return fixedNow },
+		HTTP: resetHTTP{},
 	}, nil)
 }
 

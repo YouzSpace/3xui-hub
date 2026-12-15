@@ -374,18 +374,24 @@ func (s *PaymentSQLStore) orderByID(ctx context.Context, id uint64) (*Order, err
 
 func (s *PaymentSQLStore) UpdateOrderStatus(ctx context.Context, id uint64, status string) error {
 	now := time.Now().UTC().Truncate(time.Second)
+	// 旧状态条件（pending）防止并发下同一订单被重复流转：唯一能走到这里的入口是
+	// 「pending 单作废/过期」，RowsAffected()==0 说明已被另一路处理，按幂等成功返回。
 	// 作废（expired）时同步清空缓存的下单链接：不给「已过期」订单留一个可能还在的旧链接
 	// （用户所说「过期就自动删除对应的缓存」）。其它状态流转不动 pay_url。
 	if status == "expired" {
-		_, err := s.db.ExecContext(ctx,
-			`UPDATE orders SET status = ?, pay_url = NULL, updated_at = ? WHERE id = ?`,
-			status, now, id)
+		if _, err := s.db.ExecContext(ctx,
+			`UPDATE orders SET status = ?, pay_url = NULL, updated_at = ? WHERE id = ? AND status = ?`,
+			status, now, id, "pending"); err != nil {
+			return err
+		}
+		return nil
+	}
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE orders SET status = ?, updated_at = ? WHERE id = ? AND status = ?`,
+		status, now, id, "pending"); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx,
-		`UPDATE orders SET status = ?, updated_at = ? WHERE id = ?`,
-		status, now, id)
-	return err
+	return nil
 }
 
 // SetOrderPayURL 缓存下单拿到的支付链接（供「我的订单」续付直接复用，不再打网关）。
@@ -418,11 +424,41 @@ func (s *PaymentSQLStore) MarkOrderPaid(ctx context.Context, id uint64, tradeNo 
 	return n > 0, nil
 }
 
-func (s *PaymentSQLStore) AddResetTraffic(ctx context.Context, userID uint64, addTraffic int64) error {
-	_, err := s.db.ExecContext(ctx,
+// AddResetTraffic 给重置流量订单加一次总流量并清零月用量。
+//
+// 幂等闸门：orders.reset_traffic_applied 标记 + 条件 UPDATE（同 MarkOrderPaid 的
+// pending→paid 做法）。并发两次重置订单只有一次能抢到标记；另一次 RowsAffected==0，
+// 直接按已处理返回，不会再给用户多加一遍流量。
+func (s *PaymentSQLStore) AddResetTraffic(ctx context.Context, orderID, userID uint64, addTraffic int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	// 用自增而非置 1：条件被去掉时重复调用会继续累加并返回 RowsAffected=1（可被测试捕获），
+	// 保留条件时只有从未加过（=0）的那一次能命中。
+	res, err := tx.ExecContext(ctx,
+		`UPDATE orders SET reset_traffic_applied = reset_traffic_applied + 1, updated_at = ?
+		 WHERE id = ? AND reset_traffic_applied = 0`, now, orderID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		// 已被另一路处理（或重复回调）：视为幂等成功，不再加流量。
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx,
 		`UPDATE users SET traffic_limit = traffic_limit + ?, monthly_traffic_used = 0, updated_at = ?
-		 WHERE id = ?`, addTraffic, time.Now().UTC().Truncate(time.Second), userID)
-	return err
+		 WHERE id = ?`, addTraffic, now, userID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ---- discount_codes ----
@@ -482,6 +518,32 @@ func (s *PaymentSQLStore) CountPaidOrdersWithCode(ctx context.Context, codeID, u
 	var n int64
 	err := s.db.QueryRowContext(ctx, q, args...).Scan(&n)
 	return n, err
+}
+
+// PendingOrdersWithCode 取使用该折扣码的 pending 订单；支付窗口是否仍有效由调用方
+// 按 EffectivePayExpiresAt 判定（pending 状态在兜底任务跑之前可能已经过期）。
+func (s *PaymentSQLStore) PendingOrdersWithCode(ctx context.Context, codeID int64) ([]*Order, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+orderColumns+` FROM orders
+		 WHERE discount_code_id = ? AND status = 'pending'
+		 ORDER BY id`, codeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []*Order
+	for rows.Next() {
+		o, err := scanOrder(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *PaymentSQLStore) ExpireDiscountCode(ctx context.Context, id int64) error {

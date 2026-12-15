@@ -93,14 +93,46 @@ func (s *PaymentService) validateAndApply(ctx context.Context, user *User, rawCo
 		return nil, NewPaymentError("该优惠码仅限指定套餐使用")
 	}
 
-	// 5.5 每用户次数校验：只数**已支付成功**的订单，pending 不占次数；去重维度不带 plan_id。
-	//     邀请码天然每人一次（consume 时锁 used_invite_code_id），这里不重复拦。
-	if code.Source != "invite" && code.MaxUsesPerUser > 0 {
-		used, cerr := s.store.CountPaidOrdersWithCode(ctx, code.ID, int64(user.ID), 0)
-		if cerr != nil {
-			return nil, cerr
+	// 5.5 每用户次数 + 待支付占位校验（只数已支付 + 仍有效的 pending）：
+	//
+	// 下单本身不占次数（used_count 只在支付成功时 +1），但如果允许多笔仍可支付的
+	// pending 单同时挂在一张有次数上限的码上，它们都支付成功时会全部按折后价成交 ——
+	// 支付成功时 ConsumeDiscountCode 只会拦住 used_count 不越界，已经付了款的那几单仍要
+	// 照常开通，等于一张一次性码被用了多次。所以下单校验就按「已支付 + 有效 pending」
+	// 一起看额度，已占满的直接拒绝；pending 单过期（或兜底任务置 expired）后额度自动释放。
+	// 邀请码天然每人一次（consume 时锁 used_invite_code_id），这里不重复拦。
+	if code.Source != "invite" {
+		var usedByMe int64
+		if code.MaxUsesPerUser > 0 {
+			used, cerr := s.store.CountPaidOrdersWithCode(ctx, code.ID, int64(user.ID), 0)
+			if cerr != nil {
+				return nil, cerr
+			}
+			if used >= code.MaxUsesPerUser {
+				return nil, NewPaymentError("该优惠码您已使用过，无法再次使用")
+			}
+			usedByMe = used
 		}
-		if used >= code.MaxUsesPerUser {
+
+		pending, perr := s.store.PendingOrdersWithCode(ctx, code.ID)
+		if perr != nil {
+			return nil, perr
+		}
+		nowUTC := s.now().UTC()
+		var activePending, activePendingByMe int64
+		for _, o := range pending {
+			if o == nil || OrderPayExpired(o, nowUTC) {
+				continue
+			}
+			activePending++
+			if o.UserID == user.ID {
+				activePendingByMe++
+			}
+		}
+		if code.MaxUses > 0 && code.UsedCount+activePending >= code.MaxUses {
+			return nil, NewPaymentError("%s", codeInvalidMsg)
+		}
+		if code.MaxUsesPerUser > 0 && usedByMe+activePendingByMe >= code.MaxUsesPerUser {
 			return nil, NewPaymentError("该优惠码您已使用过，无法再次使用")
 		}
 	}

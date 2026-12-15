@@ -4,7 +4,7 @@
  * 协议字段由后台 /admin-api/payments/protocols 下发，按所选协议动态渲染；
  * 通用字段（名称/回调地址/启用）保持现有交互。
  */
-import { ref, computed, onMounted, onActivated } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import Card from '@/components/ui/Card.vue'
 import Button from '@/components/ui/Button.vue'
 import Badge from '@/components/ui/Badge.vue'
@@ -304,7 +304,6 @@ onMounted(() => {
   loadProtocols()
   loadSettings()
 })
-onActivated(load)
 </script>
 
 <template>

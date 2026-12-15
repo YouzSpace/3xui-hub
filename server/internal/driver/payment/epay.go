@@ -3,6 +3,7 @@ package payment
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"regexp"
 	"sort"
@@ -115,6 +116,11 @@ func extractRedirectURL(body string) string {
 // Pay 下单。
 func (d *EpayV1Driver) Pay(ctx context.Context, req PayRequest, cfg Config) PayResult {
 	order := req.Order
+	apiKey := cfg.Cfg("api_key", "")
+	if strings.TrimSpace(apiKey) == "" {
+		// 密钥为空时签名退化成可预测字符串，回调可被任意伪造：直接拒绝下单。
+		return PayResult{Err: errors.New("payment: 未配置通信密钥")}
+	}
 	productName := order.ProductName
 	if productName == "" {
 		productName = "套餐购买-"
@@ -138,7 +144,7 @@ func (d *EpayV1Driver) Pay(ctx context.Context, req PayRequest, cfg Config) PayR
 		{"return_url", params["return_url"]},
 		{"name", params["name"]},
 		{"money", params["money"]},
-		{"sign", EpaySignParams(params, cfg.Cfg("api_key", ""))},
+		{"sign", EpaySignParams(params, apiKey)},
 		{"sign_type", "MD5"},
 	}
 
@@ -198,7 +204,12 @@ func (d *EpayV1Driver) VerifySignature(data map[string]string, cfg Config) bool 
 	if sign == "" {
 		return false
 	}
-	return strings.EqualFold(sign, EpaySignParams(data, cfg.Cfg("api_key", "")))
+	key := cfg.Cfg("api_key", "")
+	if strings.TrimSpace(key) == "" {
+		// 空密钥的签名任何人都能算出来，绝不能当作验签通过。
+		return false
+	}
+	return strings.EqualFold(sign, EpaySignParams(data, key))
 }
 
 // Query：该协议不支持查单。

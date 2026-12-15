@@ -24,6 +24,10 @@ type fakePaymentStore struct {
 	payURLs  map[uint64]string // SetOrderPayURL 的记录
 	// markPaidNoop 为 true 时 MarkOrderPaid 返回 false，模拟「订单已被另一次回调兑现」。
 	markPaidNoop bool
+	// applyPlanErr / setEnabledErr 模拟写库失败（故障注入：afterPaid 必须记日志后继续）。
+	applyPlanErr  error
+	setEnabledErr error
+	enabledCalls  int // SetUserEnabled 调用次数（含失败调用）
 }
 
 // SetOrderPayURL 记录缓存的支付链接（下单后落 orders.pay_url）。
@@ -50,11 +54,18 @@ func (f *fakePaymentStore) UserByIDPayment(_ context.Context, id uint64) (*User,
 }
 
 func (f *fakePaymentStore) ApplyPlanFields(_ context.Context, _ uint64, fields PlanFields) error {
+	if f.applyPlanErr != nil {
+		return f.applyPlanErr
+	}
 	f.applied = append(f.applied, fields)
 	return nil
 }
 
 func (f *fakePaymentStore) SetUserEnabled(_ context.Context, _ uint64, enabled bool) error {
+	f.enabledCalls++
+	if f.setEnabledErr != nil {
+		return f.setEnabledErr
+	}
 	f.enableds = append(f.enableds, enabled)
 	return nil
 }

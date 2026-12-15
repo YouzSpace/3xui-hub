@@ -234,6 +234,7 @@ func (s *PaymentService) CreateOrder(ctx context.Context, in PaymentCreateInput)
 	if original.cents <= 0 {
 		if err := s.CompleteOrder(ctx, order, sql.NullString{}); err != nil {
 			s.logf("免费订单完成失败 order=%s: %v", order.OrderNo, err)
+			return nil, fmt.Errorf("免费订单完成失败: %w", err)
 		}
 		return &CreateOrderResult{
 			OrderNo: order.OrderNo,
@@ -251,7 +252,13 @@ func (s *PaymentService) CreateOrder(ctx context.Context, in PaymentCreateInput)
 		}
 	}
 
-	payURL, failMsg, _ := s.buildPayURL(ctx, payPayment, order)
+	payURL, failMsg, buildErr := s.buildPayURL(ctx, payPayment, order)
+	// buildErr 非空且 failMsg 为空 = 临时故障（回调地址解析不到等），不是网关拒绝：
+	// 不能作废订单，但要向上报错，否则前端拿到空链接只会显示「获取支付链接失败」，
+	// 运维看不出是配置问题还是网关问题。
+	if buildErr != nil && failMsg == "" {
+		return nil, fmt.Errorf("生成支付链接失败: %w", buildErr)
+	}
 
 	// 复用旧单出链接失败，且原因是「网关认为该订单号已存在」时，旧单号已彻底不可用：
 	// 必须作废它、换新单号重下，否则用户每次购买都会撞同一笔单，永久报「获取支付链接失败」。
@@ -280,7 +287,10 @@ func (s *PaymentService) CreateOrder(ctx context.Context, in PaymentCreateInput)
 			return nil, err
 		}
 		order = newOrder
-		payURL, failMsg, _ = s.buildPayURL(ctx, payPayment, order)
+		payURL, failMsg, buildErr = s.buildPayURL(ctx, payPayment, order)
+		if buildErr != nil && failMsg == "" {
+			return nil, fmt.Errorf("生成支付链接失败: %w", buildErr)
+		}
 		if payURL == "" {
 			// 兜底失败也要把网关原因写进日志，否则只有「获取支付链接失败」这一句，没法排查。
 			s.logf("换新单号重下仍失败 order_no=%s gateway_msg=%s", order.OrderNo, failMsg)
@@ -771,22 +781,30 @@ func (s *PaymentService) afterPaid(ctx context.Context, order *Order) error {
 	oldPlanID := user.PlanID
 	fields := planFieldsForUser(user.ID, plan, now)
 	if err := s.store.ApplyPlanFields(ctx, user.ID, fields); err != nil {
-		return err
+		// 钱已经收了，订单已置 paid：这里只记日志并继续，绝不能向上抛 ——
+		// 抛出去回调会返回 FAIL；而网关重推时订单已是 paid，CompleteOrder 会早退，
+		// 用户付费后的套餐永远不会被开通。
+		s.logf("完成订单: 写入套餐字段失败 order_no=%s user_id=%d plan_id=%d: %v（订单已支付，继续完成）",
+			order.OrderNo, user.ID, plan.ID, err)
+	} else {
+		user.PlanID = fields.PlanID
+		user.TrafficLimit = fields.TrafficLimit
+		user.TrafficUsed = fields.TrafficUsed
+		user.MonthlyTrafficUsed = fields.MonthlyTrafficUsed
+		user.MonthlyTrafficLimit = fields.MonthlyTrafficLimit
+		user.NextTrafficResetAt = fields.NextTrafficResetAt
+		user.ExpiredAt = fields.ExpiredAt
 	}
-	user.PlanID = fields.PlanID
-	user.TrafficLimit = fields.TrafficLimit
-	user.TrafficUsed = fields.TrafficUsed
-	user.MonthlyTrafficUsed = fields.MonthlyTrafficUsed
-	user.MonthlyTrafficLimit = fields.MonthlyTrafficLimit
-	user.NextTrafficResetAt = fields.NextTrafficResetAt
-	user.ExpiredAt = fields.ExpiredAt
 
 	// 续费后总是启用 3x-ui client（PHP: if (!$user->enabled) enabled=true）。
 	if !user.Enabled {
 		if err := s.store.SetUserEnabled(ctx, user.ID, true); err != nil {
-			return err
+			// 同 ApplyPlanFields：钱已经收了，只记日志、继续后续副作用，不回滚也不打回 FAIL。
+			s.logf("完成订单: 启用用户失败 order_no=%s user_id=%d: %v（订单已支付，继续完成）",
+				order.OrderNo, user.ID, err)
+		} else {
+			user.Enabled = true
 		}
-		user.Enabled = true
 	}
 
 	// 换套餐的地区收敛（#地区功能-15）：新套餐可能不允许旧套餐某些地区的节点。
@@ -946,7 +964,7 @@ func (s *PaymentService) completeResetOrder(ctx context.Context, order *Order, t
 	s.restoreReminders(ctx, user)
 
 	addTraffic := plan.MonthlyTraffic.Int64
-	if err := s.store.AddResetTraffic(ctx, user.ID, addTraffic); err != nil {
+	if err := s.store.AddResetTraffic(ctx, order.ID, user.ID, addTraffic); err != nil {
 		return err
 	}
 	user.TrafficLimit += addTraffic
@@ -1016,7 +1034,7 @@ func (s *PaymentService) rewardInviter(ctx context.Context, order *Order) error 
 	if err != nil {
 		return err
 	}
-	return s.store.CreateRedeemCode(ctx, CreateRedeemCodeInput{
+	err = s.store.CreateRedeemCode(ctx, CreateRedeemCodeInput{
 		Code:           newCode,
 		UserID:         uint64(code.UserID.Int64),
 		Discount:       discount,
@@ -1024,6 +1042,12 @@ func (s *PaymentService) rewardInviter(ctx context.Context, order *Order) error 
 		MaxUsesPerUser: 1,
 		SourceOrderID:  order.ID,
 	})
+	if err != nil && isDuplicateKey(err) {
+		// 并发回调撞 discount_codes.source_order_id 唯一索引：另一路已经发过奖，
+		// 视为幂等成功，不再当作失败告警。
+		return nil
+	}
+	return err
 }
 
 // ---------------------------------------------------------------------------
@@ -1117,7 +1141,11 @@ func (s *PaymentService) CreateResetOrder(ctx context.Context, user *User, payme
 		return nil, err
 	}
 
-	payURL, failMsg, _ := s.buildPayURL(ctx, payCfg, order)
+	payURL, failMsg, berr := s.buildPayURL(ctx, payCfg, order)
+	if berr != nil {
+		s.logf("重置订单出链接异常 order_no=%s: %v", order.OrderNo, berr)
+		return nil, fmt.Errorf("获取支付链接失败: %w", berr)
+	}
 
 	// 重置订单号带 RST 前缀且每次新生成，正常不会判重；万一网关仍拒绝，
 	// 作废后换新单号重下一次，避免把一笔永远拿不到链接的单丢给用户。
@@ -1141,7 +1169,18 @@ func (s *PaymentService) CreateResetOrder(ctx context.Context, user *User, payme
 			return nil, cerr
 		}
 		order = newOrder
-		payURL, _, _ = s.buildPayURL(ctx, payCfg, order)
+		payURL, failMsg, berr = s.buildPayURL(ctx, payCfg, order)
+		if berr != nil {
+			s.logf("重置订单换新单号出链接异常 order_no=%s: %v", order.OrderNo, berr)
+			return nil, fmt.Errorf("获取支付链接失败: %w", berr)
+		}
+	}
+	if payURL == "" {
+		s.logf("重置订单获取支付链接失败 order_no=%s gateway_msg=%s", order.OrderNo, failMsg)
+		if failMsg == "" {
+			failMsg = "网关未返回支付链接"
+		}
+		return nil, fmt.Errorf("%w: %s", errPayURLMissing, failMsg)
 	}
 
 	s.cachePayURL(ctx, order.ID, payURL)

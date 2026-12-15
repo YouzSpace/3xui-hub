@@ -5,6 +5,7 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"sort"
 	"strings"
 )
@@ -195,6 +196,10 @@ func (d *PayindexDriver) Pay(ctx context.Context, req PayRequest, cfg Config) Pa
 	}
 
 	apiKey := cfg.Cfg("api_key", "")
+	if strings.TrimSpace(apiKey) == "" {
+		// 密钥为空时签名退化成可预测字符串，回调可被任意伪造：直接拒绝下单。
+		return PayResult{Err: errors.New("payment: 未配置通信密钥")}
+	}
 
 	// 请求体按 payBodyFields 顺序发全部 10 个字段，签名只覆盖 sign_fields 指定的字段
 	// （默认 7 个，商品名/IP/type 默认不参与）。
@@ -265,6 +270,10 @@ func (d *PayindexDriver) VerifySignature(data map[string]string, cfg Config) boo
 		return false
 	}
 	key := cfg.Cfg("api_key", "")
+	if strings.TrimSpace(key) == "" {
+		// 空密钥的签名任何人都能算出来，绝不能当作验签通过。
+		return false
+	}
 	if strings.EqualFold(sign, signSelected(data, callbackSignFields, key, SignEncodeRaw)) {
 		return true
 	}
@@ -275,6 +284,9 @@ func (d *PayindexDriver) VerifySignature(data map[string]string, cfg Config) boo
 func (d *PayindexDriver) Query(ctx context.Context, order Order, cfg Config) *QueryResult {
 	queryGateway := cfg.Cfg("query_gateway", "")
 	if queryGateway == "" {
+		return nil
+	}
+	if strings.TrimSpace(cfg.Cfg("api_key", "")) == "" {
 		return nil
 	}
 

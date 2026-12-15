@@ -16,6 +16,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -27,6 +30,25 @@ const (
 	rechargeMinCents int64 = 100
 	rechargeMaxCents int64 = 10_000_000
 )
+
+// 余额支付连点幂等窗口（秒）：同用户+同套餐在该窗口内已有 pending/paid 余额订单时，
+// 直接复用原单而不是新建单再扣一次款。可用环境变量 BALANCE_PAY_REUSE_SECONDS 调整（0=关闭复用）。
+const (
+	envBalancePayReuseSeconds     = "BALANCE_PAY_REUSE_SECONDS"
+	defaultBalancePayReuseSeconds = 60
+)
+
+func balancePayReuseWindow() time.Duration {
+	raw := strings.TrimSpace(os.Getenv(envBalancePayReuseSeconds))
+	if raw == "" {
+		return time.Duration(defaultBalancePayReuseSeconds) * time.Second
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 {
+		return time.Duration(defaultBalancePayReuseSeconds) * time.Second
+	}
+	return time.Duration(n) * time.Second
+}
 
 // CreateRechargeOrder 创建余额充值订单并出支付链接（规划 §3.1.4 第 1–2 步）：
 // 订单 order_type=balance、amount=充值金额，支付配置与出链接复用现有第三方支付框架。
@@ -138,7 +160,9 @@ func (s *PaymentService) PayPlanWithBalance(ctx context.Context, user *User, pla
 		}
 	}
 
-	order, err := s.balance.DeductForOrder(ctx, BalancePayInput{
+	now := s.now().UTC().Truncate(time.Second)
+	window := balancePayReuseWindow()
+	in := BalancePayInput{
 		OrderNo:        s.generateOrderNo(),
 		UserID:         user.ID,
 		PlanID:         plan.ID,
@@ -148,8 +172,13 @@ func (s *PaymentService) PayPlanWithBalance(ctx context.Context, user *User, pla
 		DiscountCents:  discountCents,
 		Note:           "余额支付-" + plan.Name,
 		PayIP:          payIP,
-		Now:            s.now().UTC().Truncate(time.Second),
-	})
+		Now:            now,
+	}
+	if window > 0 {
+		in.PayExpiresAt = PayExpiresAt(now, window)
+	}
+
+	order, changed, err := s.payBalanceIdempotent(ctx, user, plan.ID, in, window)
 	if err != nil {
 		if errors.Is(err, ErrBalanceInsufficient) {
 			return nil, NewPaymentError("余额不足")
@@ -157,10 +186,63 @@ func (s *PaymentService) PayPlanWithBalance(ctx context.Context, user *User, pla
 		return nil, err
 	}
 
-	if aerr := s.afterPaid(ctx, order); aerr != nil {
-		s.logf("余额支付开通套餐失败 order_no=%s: %v", order.OrderNo, aerr)
+	if changed {
+		if aerr := s.afterPaid(ctx, order); aerr != nil {
+			s.logf("余额支付开通套餐失败 order_no=%s: %v", order.OrderNo, aerr)
+		}
 	}
-	return &BalancePayResult{OrderNo: order.OrderNo, Amount: money{cents: final.cents}, Status: order.Status}, nil
+	return &BalancePayResult{OrderNo: order.OrderNo, Amount: mustMoney(order.Amount), Status: order.Status}, nil
+}
+
+// payBalanceIdempotent 执行余额支付（幂等）：窗口内已有同用户+同套餐的 pending 余额订单则复用；
+// 扣款走条件 UPDATE（pending→paid）保证同一订单只成功一次。changed=false 表示该订单已被
+// 另一次请求支付完成，本次不再重复扣款/开通。
+func (s *PaymentService) payBalanceIdempotent(ctx context.Context, user *User, planID uint64, in BalancePayInput, window time.Duration) (*Order, bool, error) {
+	since := in.Now.Add(-window)
+	if window <= 0 {
+		// 关闭复用：since 放到未来，事务内复查也不会命中已有订单。
+		since = in.Now.Add(time.Second)
+	}
+	if window > 0 {
+		existing, err := s.balance.FindRecentOrder(ctx, user.ID, planID, since)
+		if err != nil {
+			s.logf("余额支付查询已有订单失败 user=%d plan=%d: %v", user.ID, planID, err)
+			existing = nil
+		}
+		if existing != nil {
+			if existing.Status == "paid" {
+				return existing, false, nil
+			}
+			order, changed, perr := s.balance.PayPendingOrder(ctx, existing.ID, in)
+			if perr != nil {
+				return nil, false, perr
+			}
+			return order, changed, nil
+		}
+	}
+	balance, err := s.balance.Balance(ctx, user.ID)
+	if err != nil {
+		return nil, false, err
+	}
+	if cerr := checkBalance(balance, in.AmountCents); cerr != nil {
+		return nil, false, cerr
+	}
+
+	order, err := s.balance.CreatePendingOrder(ctx, in, since)
+	if err != nil {
+		return nil, false, err
+	}
+	if order == nil {
+		return nil, false, errors.New("余额支付创建订单失败")
+	}
+	if order.Status == "paid" {
+		return order, false, nil
+	}
+	paid, changed, err := s.balance.PayPendingOrder(ctx, order.ID, in)
+	if err != nil {
+		return nil, false, err
+	}
+	return paid, changed, nil
 }
 
 // completeRechargeOrder 处理 order_type=balance 的充值订单到账（规划 §3.1.4 第 3–4 步）：
