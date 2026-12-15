@@ -47,12 +47,13 @@ if [ -n "$TAG" ]; then
         "https://github.com/${REPO}/releases/download/${TAG}/controlhub-${VER}-linux-amd64.tar.gz" \
         || fail "下载失败（Release 不存在或资产缺失）"
 else
-    VER="$(basename "$BUNDLE" | sed -E 's/^controlhub-(.+-)?linux-amd64\.tar\.gz$/\1/')"
+    # 版本从包名推断；推断不出就从包内清单的 url 反解（重命名过的包也能校验）。
+    VER="$(basename "$BUNDLE" | sed -nE 's/^controlhub-(.+-)?linux-amd64\.tar\.gz$/\1/p')"
     VER="${VER%-}"
 fi
 
 [ -f "$BUNDLE" ] || fail "找不到包：$BUNDLE"
-echo "校验发布包：$(basename "$BUNDLE")（版本 ${VER:-未知}）"
+echo "校验发布包：$(basename "$BUNDLE")（版本 ${VER:-待定}）"
 
 EX="$TMP/x"
 mkdir -p "$EX"
@@ -77,6 +78,14 @@ PY
 EOF
 
 [ -n "$M_SHA" ] || fail "包内 manifest 的 agent.sha256 为空"
+
+# 版本仍未知（包被重命名）就从清单 url 里取 /download/vX.Y.Z/
+if [ -z "${VER:-}" ]; then
+    VER="$(printf '%s' "$M_URL" | sed -nE 's#.*/download/v([^/]+)/.*#\1#p')"
+    [ -n "$VER" ] || fail "无法确定版本：包名无版本号，清单 url 也解析不出 tag"
+    echo "  --  版本从清单 url 推断：$VER"
+fi
+
 echo "  包内清单：version=$M_VER sha256=${M_SHA:0:16}… size=$M_SIZE"
 
 # ── 3. 清单 url 必须指向本次发布的 tag（旧值说明打包用了旧快照）──

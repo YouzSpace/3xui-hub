@@ -64,15 +64,23 @@ jobs:
 
       # agent 版本号从 manifest 读。prepare-agent.sh 用它做 -X main.agentVersion，
       # 保证包内二进制的版本与清单一致（agent 版本不跟 tag 走：面板发版而 agent 没变时不重复升级）。
-      - name: 读取 agent 版本（manifest 的 agent.version，不跟 tag）
+      - name: 读取 agent 版本
         run: |
           AGENT_VER=$(python3 -c "import json;print(json.load(open('assets/manifest.json'))['agent']['version'])")
           echo "agent 版本：$AGENT_VER"
           echo "AGENT_VERSION=$AGENT_VER" >> "$GITHUB_ENV"
 
-      # GoReleaser 的 before.hooks 会跑 scripts/prepare-agent.sh：
-      # 编译 agent → 回写 manifest 的 sha256/size/url → 归档时打进包。
-      # 因此包内清单与包内 agent 二进制同源，不再需要「发布后再回写」来补救。
+      # prepare-agent.sh 靠这个拼 manifest 里的下载地址。必须显式传：
+      # goreleaser 不把 GORELEASER_CURRENT_TAG 导出给 before.hooks 的子进程，
+      # 脚本里读它只会拿到空值，发版会直接中止。
+      - name: 注入发版 tag（供 prepare-agent.sh 用）
+        env:
+          REF: ${{ inputs.ref || github.ref_name }}
+        run: echo "RELEASE_TAG=$REF" >> "$GITHUB_ENV"
+
+      # GoReleaser 的 before.hooks 会跑 scripts/prepare-agent.sh（tag 经 RELEASE_TAG 传入）：
+      # 编译 agent → 生成 build/agent/manifest.json → 归档时用它覆盖包内 assets/manifest.json。
+      # 因此包内清单与本次上传的 agent 天然同源，不再需要「发布后再回写」来补救。
       - name: GoReleaser
         uses: goreleaser/goreleaser-action@v7
         with:
@@ -129,25 +137,21 @@ jobs:
               packaged = json.load(tf.extractfile("assets/manifest.json"))
           entry = packaged["agent"]["assets"][0]
 
+          # agent 不随包分发（面板按 manifest.url 现拉），所以这里校验的是：
+          # 包内清单声明的 sha256/size/url 必须与实际上传的 agent 资产一致。
           problems = []
           if entry["sha256"].lower() != sha:
               problems.append(f"manifest.sha256 包内={entry['sha256'][:16]}… 实际={sha[:16]}…")
           if entry["size"] != size:
               problems.append(f"manifest.size 包内={entry['size']} 实际={size}")
-
-          with tarfile.open(f"dist/controlhub-{ver}-linux-amd64.tar.gz") as tf:
-              bundled = tf.extractfile(f"assets/node-bin/agent/{fname}")
-              if bundled is None:
-                  problems.append("包内缺少 assets/node-bin/agent/" + fname)
-              else:
-                  bundled_sha = hashlib.sha256(bundled.read()).hexdigest()
-                  if bundled_sha != sha:
-                      problems.append(f"包内二进制 sha256={bundled_sha[:16]}… 与资产 {sha[:16]}… 不符")
+          want_url = f"/releases/download/v{ver}/{fname}"
+          if not entry.get("url", "").endswith(want_url):
+              problems.append(f"manifest.url 包内={entry.get('url','')} 未指向 v{ver}")
 
           if problems:
-              print("::error::发布包与 agent 资产不一致：" + "；".join(problems))
+              print("::error::发布包内的 manifest 与实际 agent 资产不一致：" + "；".join(problems))
               sys.exit(1)
-          print(f"校验通过：sha256={sha[:16]}… size={size}（manifest 与包内二进制一致）")
+          print(f"校验通过：包内 manifest 声明 sha256={sha[:16]}… size={size} url 指向 v{ver}，与实际资产一致")
 
           with open("assets/manifest.json", encoding="utf-8") as f:
               m = json.load(f)

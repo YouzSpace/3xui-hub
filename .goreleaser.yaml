@@ -23,8 +23,11 @@ before:
     # npm --prefix 而不是 cd，Windows 本机（cmd）与 Linux CI 都能跑。
     - npm --prefix frontend ci
     - npm --prefix frontend run build
-    # agent 在打包前构建并把 sha256/size/url 写进 assets/manifest.json：
-    # 包内清单必须与包内二进制同源，否则全新安装会拉到旧 agent、升级会 checksum mismatch。
+    # agent 在打包前构建，并把 sha256/size/url 写进 build/agent/manifest.json：
+    # 包内清单必须与本次上传的 agent 同源，否则全新安装会拉到旧 agent、
+    # 升级会被判定「已是最新」而静默跳过安全修复。
+    # RELEASE_TAG 由 release.yml 注入 —— goreleaser 不把 GORELEASER_CURRENT_TAG
+    # 导出给 hook 子进程，只能从环境变量显式传。
     - bash scripts/prepare-agent.sh
 
 builds:
@@ -90,7 +93,10 @@ archives:
         dst: schema/seed.sql
         info:
           mode: 0644
-      - src: assets/manifest.json
+      # 发布用的清单只能来自 prepare-agent.sh（sha256/size/url 按本次 agent 现算）。
+      # 仓库里那份 assets/manifest.json 只是 agent 版本号的登记处，内容永远滞后，
+      # 绝不能进包 —— 只列这一条，没有覆盖冲突，缺了就让 goreleaser 直接报错。
+      - src: build/agent/manifest.json
         dst: assets/manifest.json
         info:
           mode: 0644
