@@ -119,7 +119,9 @@ const load = async () => {
     extra.search = q
   }
 
-  const res = await fetchPage((params, config) => adminApi.auditLogs({ ...params, ...extra }), null)
+  // config 必须透传给 auditLogs：usePagedList 靠其中的 abort signal 取消上一个在飞请求，
+  // 否则旧筛选的迟到响应会覆盖新结果。
+  const res = await fetchPage((params, config) => adminApi.auditLogs({ ...params, ...extra }, config), null)
   if (!res) return
   // 「其他系统事件」是排除式：后端没办法表达，落地时把两类高危记录剔掉
   rows.value =

@@ -3,7 +3,7 @@
  * Tutorials — 使用文档全屏页（二级页面）。
  * 数据来自 userApi.tutorials()（GET /api/tutorials，后端已按 sort 升序）。
  */
-import { ref, onMounted, onActivated } from 'vue'
+import { ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { userApi } from '@/api/user'
 import ListGroup from '@/components/user/ListGroup.vue'
@@ -39,7 +39,7 @@ const groupDocs = (list) => {
     .sort((a, b) => a.minSort - b.minSort)
 }
 
-/** 拉取并分组（供 onMounted 与「回到前台」复用）。 */
+/** 拉取并分组。 */
 const load = async () => {
   try { docs.value = (await userApi.tutorials()) || [] } catch (e) { docs.value = [] }
   groups.value = groupDocs(docs.value)
@@ -48,8 +48,6 @@ const load = async () => {
 const openDoc = (id) => router.push(`/dashboard/tutorial/${id}`)
 
 onMounted(load)
-// keep-alive 回到本页时重新拉一次：管理员刚改过排序/分类，用户端不该还是旧顺序。
-onActivated(load)
 </script>
 
 <template>

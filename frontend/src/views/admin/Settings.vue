@@ -2,7 +2,8 @@
 /**
  * Admin 设置页：修改管理员用户名 + 密码 + 谷歌二步验证。
  */
-import { ref, computed, onMounted, onActivated } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
+import QRCode from 'qrcode'
 import Card from '@/components/ui/Card.vue'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
@@ -36,6 +37,23 @@ const tfaQrDisplay = computed(() => {
   if (!tfaSecret.value) return ''
   return `otpauth://totp/${encodeURIComponent('ControlHub:' + (admin.value?.username || 'admin'))}`
     + `?secret=${encodeURIComponent(tfaSecret.value)}&issuer=ControlHub`
+})
+
+// 二维码在浏览器本地生成（qrcode 库），不再把含 TOTP secret 的 otpauth 链接发给第三方服务。
+const tfaQrImg = ref('')
+let tfaQrSeq = 0
+watch(tfaQrDisplay, async (text) => {
+  const seq = ++tfaQrSeq
+  if (!text) {
+    tfaQrImg.value = ''
+    return
+  }
+  try {
+    const dataUrl = await QRCode.toDataURL(text, { width: 200, margin: 2 })
+    if (seq === tfaQrSeq) tfaQrImg.value = dataUrl
+  } catch (e) {
+    if (seq === tfaQrSeq) tfaQrImg.value = ''
+  }
 })
 
 const load = async () => {
@@ -163,7 +181,6 @@ const cancel2fa = () => {
 }
 
 onMounted(load)
-onActivated(load)
 </script>
 
 <template>
@@ -236,8 +253,8 @@ onActivated(load)
           <p class="st-info">1. 用 Google Authenticator 扫描下方二维码：</p>
           <div class="st-tfa-qr">
             <img
-              v-if="tfaQrDisplay"
-              :src="`https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(tfaQrDisplay)}`"
+              v-if="tfaQrImg"
+              :src="tfaQrImg"
               alt="2FA QR"
             />
             <p v-else class="st-info">二维码生成失败，请用下方密钥手动添加。</p>

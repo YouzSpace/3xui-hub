@@ -10,7 +10,7 @@
  * 空值语义：两个模板留空 = 服务端使用内置默认模板。编辑器里的「当前：内置默认」
  * 与保存按钮旁的提示说的是同一件事。
  */
-import { ref, computed, onMounted, onActivated } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import Card from '@/components/ui/Card.vue'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
@@ -131,7 +131,6 @@ const singboxSlots = computed(() => singboxSlotsIn(form.value.sub_singbox_templa
 const insertSingboxSlot = (slot) => singboxEditorRef.value?.insertSnippet(slot)
 
 onMounted(load)
-onActivated(load)
 </script>
 
 <template>

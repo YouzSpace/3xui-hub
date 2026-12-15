@@ -2,7 +2,7 @@
 /**
  * 用户注册 — 精致优雅风格
  */
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import Input from '@/components/ui/Input.vue'
 import Icon from '@/components/ui/Icon.vue'
@@ -141,6 +141,13 @@ const sendEmailCode = async () => {
     }
   } finally { emailCodeSending.value = false }
 }
+
+onUnmounted(() => {
+  if (emailCodeTimer) {
+    clearInterval(emailCodeTimer)
+    emailCodeTimer = null
+  }
+})
 </script>
 
 <template>

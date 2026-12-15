@@ -18,7 +18,7 @@
  * client_targets（PR #159）的分组口径在 composables/inboundGroups.js，表格视图直接
  * 复用 InboundTable.vue 的「按客户端 / 全部入站」两种模式 —— 分桶、表单联动、校验都不重写。
  */
-import { ref, computed, watch, provide, onMounted } from 'vue'
+import { ref, computed, watch, provide, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Card from '@/components/ui/Card.vue'
 import Button from '@/components/ui/Button.vue'
@@ -141,6 +141,11 @@ let pendingPage = null
 let skipAutoApply = false
 // 搜索框防抖；下拉切换立即生效。
 let searchTimer = null
+// 离开页面时清掉挂起的搜索防抖：否则旧页面的定时器到点后会带着旧筛选条件改写新页面 URL。
+onUnmounted(() => {
+  clearTimeout(searchTimer)
+  searchTimer = null
+})
 
 const goToPage = (next) => {
   const target = Math.max(1, next)

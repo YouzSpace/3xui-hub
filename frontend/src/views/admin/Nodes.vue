@@ -5,7 +5,7 @@
  * 搜索 / 状态筛选 / 排序在**当前全部服务器**上做（筛选生效时走 all=1 取全量，避免只筛当前页）。
  * 列表有两种视图：默认卡片，可切回原表格；选择记 localStorage。
  */
-import { ref, computed, watch, onMounted, onActivated, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Card from '@/components/ui/Card.vue'
 import Button from '@/components/ui/Button.vue'
@@ -1074,7 +1074,6 @@ const cardMetrics = (n) =>
   })
 
 onMounted(() => { load(); loadRegions(); loadMonthTraffic() })
-onActivated(() => { load(); loadRegions(); loadMonthTraffic() })
 onUnmounted(() => clearTimeout(searchTimer))
 </script>
 

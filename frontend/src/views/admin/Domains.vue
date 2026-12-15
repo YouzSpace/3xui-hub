@@ -2,7 +2,7 @@
 /**
  * Admin 域名管理：域名列表 + 添加 + 设主域 + 删除 + 应用 + 状态轮询。
  */
-import { ref, onMounted, onActivated, onUnmounted } from 'vue'
+import { ref, onMounted, onUnmounted } from 'vue'
 import Card from '@/components/ui/Card.vue'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
@@ -19,7 +19,18 @@ const domainsLoading = ref(false)
 const newDomain = ref('')
 const domainSaving = ref(false)
 const busyIds = ref([]) // 正在应用/续签的域名 id
-let pollTimer = null
+// 轮询等待的定时器集中登记：卸载时全部取消并 resolve，避免 await 永远挂起。
+const pendingSleeps = new Set()
+let disposed = false
+
+const sleep = (ms) => new Promise((resolve) => {
+  const entry = { resolve, timer: null }
+  entry.timer = setTimeout(() => {
+    pendingSleeps.delete(entry)
+    resolve()
+  }, ms)
+  pendingSleeps.add(entry)
+})
 
 const loadDomains = async () => {
   domainsLoading.value = true
@@ -82,11 +93,11 @@ const setBusy = (id, on) => {
 // 轮询该域名状态（listDomains，间隔 2s，最多 60s）→ ok / failed
 const pollDomainUntilSettled = async (id) => {
   const deadline = Date.now() + 60_000
-  while (Date.now() < deadline) {
-    await new Promise((r) => {
-      pollTimer = setTimeout(r, 2000)
-    })
+  while (!disposed && Date.now() < deadline) {
+    await sleep(2000)
+    if (disposed) return
     await refreshDomains()
+    if (disposed) return
     const d = domains.value.find((x) => x.id === id)
     if (!d) {
       setBusy(id, false)
@@ -162,11 +173,13 @@ const removeDomain = async (d) => {
 onMounted(() => {
   loadDomains()
 })
-onActivated(() => {
-  loadDomains()
-})
 onUnmounted(() => {
-  if (pollTimer) clearTimeout(pollTimer)
+  disposed = true
+  for (const entry of pendingSleeps) {
+    clearTimeout(entry.timer)
+    entry.resolve()
+  }
+  pendingSleeps.clear()
 })
 </script>
 

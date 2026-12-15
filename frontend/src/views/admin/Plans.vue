@@ -4,7 +4,7 @@
  * 两种类型：周期套餐（period）、总量套餐（total）。
  * 列表分页：每页 50 条，页码走 ?page=（刷新/切页回来不丢页）。
  */
-import { ref, watch, computed, onMounted, onActivated } from 'vue'
+import { ref, watch, computed, onMounted } from 'vue'
 import Card from '@/components/ui/Card.vue'
 import Button from '@/components/ui/Button.vue'
 import Badge from '@/components/ui/Badge.vue'
@@ -349,7 +349,6 @@ onMounted(() => {
   load()
   loadRegions()
 })
-onActivated(load)
 </script>
 
 <template>

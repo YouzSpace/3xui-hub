@@ -15,7 +15,7 @@
  * 末格给的是**平均倍率 = 计费 ÷ 用户原始**（weighted 就是原始乘节点倍率，所以这个比值就是实测平均倍率）；
  * 服务器那格只用于看两个口径的量级差距（网卡双向计数，天然≈用户原始的 2 倍，不能当倍率分母）。
  */
-import { computed, onActivated, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import Card from '@/components/ui/Card.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
@@ -326,16 +326,22 @@ const nodeDetailShare = (node) =>
 /** 倍率标注（设计稿：JP1（1.5×））。 */
 const multiplierText = (value) => (finite(value) ? `${value}×` : '—')
 
+// 请求序号：快速切换用户口径时间窗时，先发起的慢响应可能后返回并覆盖新窗口数据，只允许最后一次请求落地。
+let userTrafficSeq = 0
+
 const loadUserTraffic = async () => {
+  const seq = ++userTrafficSeq
+  const win = userWindow.value
   userTrafficLoading.value = true
   userTrafficFailed.value = false
 
   try {
     const [users, nodes] = await Promise.all([
-      adminApi.userTrafficRanking(userWindow.value),
-      adminApi.nodeTrafficRanking(userWindow.value),
+      adminApi.userTrafficRanking(win),
+      adminApi.nodeTrafficRanking(win),
     ])
 
+    if (seq !== userTrafficSeq) return
     userRanking.value = users || null
     nodeRanking.value = nodes || null
 
@@ -350,10 +356,11 @@ const loadUserTraffic = async () => {
       }
     }
   } catch (e) {
+    if (seq !== userTrafficSeq) return
     userTrafficFailed.value = true
     toast.error(e?.message || '用户流量数据加载失败')
   } finally {
-    userTrafficLoading.value = false
+    if (seq === userTrafficSeq) userTrafficLoading.value = false
   }
 }
 
@@ -486,8 +493,6 @@ const load = () => {
 }
 
 onMounted(load)
-// keep-alive 页面：切回来拉一次最新的（不是轮询）
-onActivated(load)
 
 /**
  * 测试用出口：本组件的状态与纯函数都靠 defineExpose 暴露，

@@ -3,7 +3,7 @@
  * Admin 系统监控：队列 worker 心跳 + 定时任务状态 + 异步任务（含失败重试）。
  * 操作日志已拆到独立页「操作审计」（分页 + 筛选、不轮询）。
  */
-import { ref, onMounted, onActivated, onUnmounted, onDeactivated } from 'vue'
+import { ref, onMounted, onUnmounted } from 'vue'
 import Card from '@/components/ui/Card.vue'
 import Button from '@/components/ui/Button.vue'
 import Badge from '@/components/ui/Badge.vue'
@@ -205,7 +205,7 @@ const stopTimer = () => {
   }
 }
 const startTimer = () => {
-  stopTimer() // 幂等：mounted 与 activated 都会调用，避免建出两个
+  stopTimer() // 幂等：重复调用也不会建出两个
   timer = setInterval(load, 30000)
 }
 
@@ -213,11 +213,6 @@ onMounted(() => {
   load()
   startTimer()
 })
-onActivated(() => {
-  load()
-  startTimer()
-})
-onDeactivated(stopTimer)
 onUnmounted(stopTimer)
 </script>
 

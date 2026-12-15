@@ -20,6 +20,7 @@ const router = useRouter()
 const auth = useAuthStore()
 const siteConfig = useSiteConfigStore()
 const plans = ref([])
+const plansError = ref(false)
 const planTab = ref('period')
 const container = ref(null)
 let ctx
@@ -91,7 +92,12 @@ onMounted(async () => {
   if (!siteConfig.loaded) {
     try { await siteConfig.fetch() } catch (e) { /* 拉不到就走默认首页 */ }
   }
-  try { plans.value = await userApi.plans() } catch (e) {}
+  try {
+    plans.value = await userApi.plans()
+    plansError.value = false
+  } catch (e) {
+    plansError.value = true
+  }
   // 等 Vue 把套餐卡片渲染进 DOM，再建立动画（否则元素不存在，动画静默失效）
   await nextTick()
   if (!container.value) return
@@ -438,7 +444,8 @@ const hasCustomHome = computed(() => customHtml.value !== '')
           </div>
         </div>
       </div>
-      <p v-if="!filteredPlans.length" class="lp-empty">暂无可用套餐</p>
+      <p v-if="plansError" class="lp-empty">套餐加载失败，请刷新页面重试</p>
+      <p v-else-if="!filteredPlans.length" class="lp-empty">暂无可用套餐</p>
     </section>
 
     <!-- CTA -->

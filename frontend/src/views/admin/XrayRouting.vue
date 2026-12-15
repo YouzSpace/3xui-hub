@@ -125,7 +125,11 @@ const isTcpOnlyTarget = (tag) => ['socks', 'http'].includes(outboundProtocol(tag
 // 规则会命中 UDP 且目标是 TCP-only 出站（命中时自动护栏生效，界面标注「UDP→直连」）
 const udpGuardHit = (r) => isTcpOnlyTarget(r.outbound_tag) && (!r.network || r.network === 'udp')
 
+// 请求序号：快速切节点时，先发起的慢请求后返回会覆盖新节点的规则，只有最后一次 load 能落地。
+let loadSeq = 0
+
 const load = async () => {
+  const seq = ++loadSeq
   // 延时结果属于「这一次读取的这份出站定义」：切节点或出站被改过就该作废，
   // 否则旧延时会被当成本节点的实测值展示。
   latencyByTag.value = {}
@@ -135,11 +139,14 @@ const load = async () => {
     outboundTags.value = []
     inboundTags.value = []
     renderPreview.value = []
+    loading.value = false
     return
   }
+  const nid = nodeId.value
   loading.value = true
   try {
-    const res = await adminApi.listXrayRouting(nodeId.value)
+    const res = await adminApi.listXrayRouting(nid)
+    if (seq !== loadSeq) return
     rules.value = res?.rules || []
     outboundTags.value = res?.outbound_tags || []
     inboundTags.value = res?.inbounds || []
@@ -148,9 +155,10 @@ const load = async () => {
     domainStrategyOptions.value = res?.domain_strategies || ['AsIs', 'IPIfNonMatch', 'IPOnDemand']
     domainMatcherOptions.value = res?.domain_matchers || ['', 'mph', 'hybrid']
   } catch (e) {
+    if (seq !== loadSeq) return
     toast.error(e.message || '加载失败')
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 watch(nodeId, load)

@@ -5,7 +5,7 @@
  * 面板每周一 04:45 自动从上游检查更新并分发到节点；本页可手动检查更新、
  * 补推节点。节点侧 sha256 相同则跳过（不重载内核），失败保留旧文件。
  */
-import { ref, onMounted, onActivated } from 'vue'
+import { ref, onMounted } from 'vue'
 import Card from '@/components/ui/Card.vue'
 import Button from '@/components/ui/Button.vue'
 import Badge from '@/components/ui/Badge.vue'
@@ -86,7 +86,6 @@ const dispatch = async () => {
 }
 
 onMounted(load)
-onActivated(load)
 </script>
 
 <template>

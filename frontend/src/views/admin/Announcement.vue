@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted, onActivated } from 'vue'
+import { ref, onMounted } from 'vue'
 import { useToast } from '@/components/ui/Toast.vue'
 import { adminApi } from '@/api/admin'
 import Card from '@/components/ui/Card.vue'
@@ -16,7 +16,11 @@ const form = ref({
 })
 
 /* ── 反馈与联系列表（feedback_links）：与公告共用底部「保存全部」一个按钮 ── */
-const fbItems = ref([]) // [{title, type, url}]
+// 每行带稳定 _key 作 v-for 的 key：增删/上下移后输入框 DOM 跟着行走，
+// 不会因为按下标复用到别的行上导致焦点和未提交输入串位。
+let fbKeySeq = 0
+const nextFbKey = () => `fb-${++fbKeySeq}`
+const fbItems = ref([]) // [{_key, title, type, url}]
 
 /** 解析后端存的 feedback_links JSON（坏数据静默回空，不崩页面）。 */
 const parseFeedbackLinks = (raw) => {
@@ -27,6 +31,7 @@ const parseFeedbackLinks = (raw) => {
       ? arr
           .filter((it) => it && typeof it === 'object' && typeof it.title === 'string')
           .map((it) => ({
+            _key: nextFbKey(),
             title: it.title || '',
             type: it.type === 'qr' ? 'qr' : 'link',
             url: typeof it.url === 'string' ? it.url : '',
@@ -38,7 +43,7 @@ const parseFeedbackLinks = (raw) => {
 }
 
 const addFbItem = () => {
-  fbItems.value.push({ title: '', type: 'link', url: '' })
+  fbItems.value.push({ _key: nextFbKey(), title: '', type: 'link', url: '' })
 }
 
 const removeFbItem = (i) => {
@@ -74,7 +79,6 @@ const load = async () => {
 }
 
 onMounted(load)
-onActivated(load)
 
 const onSave = async () => {
   if (!loaded) {
@@ -90,7 +94,8 @@ const onSave = async () => {
       toast.error('反馈与联系里有未填完的行（标题或链接为空），请补全或删除')
       return
     }
-    payload.feedback_links = JSON.stringify(items)
+    // 提交时剥掉仅用于渲染的 _key，只落后端认识的字段
+    payload.feedback_links = JSON.stringify(items.map(({ title, type, url }) => ({ title, type, url })))
     await adminApi.updateSiteSettings(payload)
     toast.success('保存成功')
     // 成功反馈：按钮短暂变对勾（Submit Morph 成功段）
@@ -122,7 +127,7 @@ const onSave = async () => {
         不填列表时退回下方「反馈链接」整行跳转的老行为。
       </p>
 
-      <div v-for="(it, i) in fbItems" :key="i" class="ann-fb-row">
+      <div v-for="(it, i) in fbItems" :key="it._key" class="ann-fb-row">
         <Input v-model="it.title" placeholder="标题（如：Telegram 群）" class="ann-fb-title" />
         <select v-model="it.type" class="ann-fb-type">
           <option value="link">链接</option>

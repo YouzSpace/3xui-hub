@@ -13,7 +13,7 @@
  *     用 6 路并发拉，避免一次打 50 个请求，也避免串行等 50 轮。
  *  2. 调账金额输入按「元」收，提交前用 yuanToCents 换成整数分（后端只认分）。
  */
-import { ref, computed, watch, onMounted, onActivated, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Card from '@/components/ui/Card.vue'
 import Button from '@/components/ui/Button.vue'
@@ -230,17 +230,6 @@ const submitAdjust = async () => {
 }
 
 onMounted(load)
-// 列表页在 AdminLayout 里被 keep-alive 缓存：切走再切回来要看到最新余额。
-// 首次挂载时 activated 也会触发（此时 onMounted 已经拉过），所以第一跳忽略，
-// 否则一进页面就是两轮「列表 + 50 个余额查询」。
-let activatedOnce = false
-onActivated(() => {
-  if (!activatedOnce) {
-    activatedOnce = true
-    return
-  }
-  load()
-})
 </script>
 
 <template>

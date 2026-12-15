@@ -16,7 +16,7 @@
  * 直接交给 new Date() 会被当成本地时间，+08:00 机器上整整差 8 小时 —— 撤销窗口会算错，
  * 所以统一按 UTC 解析（见 parseServerTime）。
  */
-import { ref, computed, watch, onMounted, onActivated, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Card from '@/components/ui/Card.vue'
 import Button from '@/components/ui/Button.vue'
@@ -204,8 +204,6 @@ onMounted(() => {
   load()
   loadNodeNames()
 })
-// keep-alive 回来时刷新：用户可能刚在「地区与调度」里迁过人，历史要跟着变
-onActivated(load)
 </script>
 
 <template>

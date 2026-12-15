@@ -7,7 +7,7 @@
  *   - 字母排序：组标题旁的按钮，按标题 localeCompare 写回 sort（用户端同步变）
  *   - 两种方式改的都是同一个 sort 字段，用户端顺序立即生效
  */
-import { ref, computed, onMounted, onActivated } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { adminApi } from '@/api/admin'
 import { useToast } from '@/components/ui/Toast.vue'
@@ -290,7 +290,6 @@ const saveGroupSort = async () => {
 }
 
 onMounted(load)
-onActivated(load)
 </script>
 
 <template>

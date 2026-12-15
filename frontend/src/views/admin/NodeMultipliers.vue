@@ -6,7 +6,7 @@
  * 改原始倍率只影响「继承中」的节点 —— 手动指定过的节点永远不受影响，
  * 所以这里没有任何「批量应用到全部节点」的操作，那与原始倍率的概念冲突。
  */
-import { ref, computed, onMounted, onActivated } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import Card from '@/components/ui/Card.vue'
 import Button from '@/components/ui/Button.vue'
 import Badge from '@/components/ui/Badge.vue'
@@ -145,7 +145,6 @@ const effective = (n) => (n.traffic_multiplier == null ? (n.original_multiplier 
 const isInherited = (n) => n.traffic_multiplier == null
 
 onMounted(load)
-onActivated(load)
 </script>
 
 <template>

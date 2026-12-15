@@ -3,7 +3,7 @@
  * Admin 订单管理：查看所有支付订单 + 搜索。
  * 列表分页：每页 50 条，页码走 ?page=（刷新/切页回来不丢页）。
  */
-import { ref, computed, watch, onMounted, onActivated, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Card from '@/components/ui/Card.vue'
 import Button from '@/components/ui/Button.vue'
@@ -86,11 +86,18 @@ watch(() => route.query.q, (v) => {
   if (q !== searchQuery.value) searchQuery.value = q
 })
 
-watch(orderType, () => { page.value = 1; load() })
+// page 是只读 computed（页码在 URL 里），不能直接赋值：回第 1 页要改路由 query，
+// 由 watch(page, load) 重拉；本来就在第 1 页则直接重拉。
+watch(orderType, () => {
+  if (page.value !== 1) {
+    router.push({ query: { ...route.query, page: undefined } })
+  } else {
+    load()
+  }
+})
 
 onUnmounted(() => clearTimeout(searchTimer))
 onMounted(load)
-onActivated(load)
 </script>
 
 <template>

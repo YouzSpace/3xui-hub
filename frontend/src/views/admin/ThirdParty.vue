@@ -6,7 +6,7 @@
  * - 拉取：后台每 2 小时自动；页面可「立即刷新」；失败保留上次成功缓存并标红原因
  * - 节点在用户端统一命名「地区+序号」，不暴露机场原名
  */
-import { ref, onMounted, onActivated } from 'vue'
+import { ref, onMounted } from 'vue'
 import Card from '@/components/ui/Card.vue'
 import Button from '@/components/ui/Button.vue'
 import Badge from '@/components/ui/Badge.vue'
@@ -146,7 +146,6 @@ const statusText = (s) => ({ success: '成功', failed: '失败', pending: '待�
 const fmtTime = (iso) => (iso ? new Date(iso).toLocaleString() : '—')
 
 onMounted(load)
-onActivated(load)
 </script>
 
 <template>

@@ -17,6 +17,20 @@ const advOpenModel = writable(advOpen)
 // 备用目标上限与后端一致（realitySpareMax）。
 const maxSpares = 3
 
+// 每行用对象身份取稳定 key（不往表单数据里塞字段）：删除中间一行后后面的输入框跟着数据走，
+// 不会按下标复用 DOM 串位。
+const spareKeys = new WeakMap()
+let spareKeySeq = 0
+const spareKey = (spare) => {
+  if (!spare || typeof spare !== 'object') return undefined
+  let key = spareKeys.get(spare)
+  if (!key) {
+    key = `spare-${++spareKeySeq}`
+    spareKeys.set(spare, key)
+  }
+  return key
+}
+
 /** 新增一条空备用目标（上限内）。 */
 function addSpare() {
   if (!Array.isArray(form.value.target_spares)) form.value.target_spares = []
@@ -104,7 +118,7 @@ const fingerprintOptions = [
       主目标连续探测失败时，面板会按顺序切到第一个能连通的备用目标。保存时会逐个拨测，
       连不通的会被丢弃并告诉你原因。
     </p>
-    <div v-for="(spare, idx) in form.target_spares" :key="idx" class="an-grid an-spare-row">
+    <div v-for="(spare, idx) in form.target_spares" :key="spareKey(spare)" class="an-grid an-spare-row">
       <label class="an-field">
         <span>备用 {{ idx + 1 }}（域名:端口）</span>
         <Input v-model="spare.dest" placeholder="备用.target.com:443" />

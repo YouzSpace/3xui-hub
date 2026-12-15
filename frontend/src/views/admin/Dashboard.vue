@@ -18,7 +18,7 @@ const RANK_PREVIEW = 5
  * up/down/total 返回 null（不是 0），这里一律显示「— / 无数据」，绝不兜底成 0 ——
  * 0 会被读成「这台机器在这个窗口里没流量」，采购/扩容决策直接看错。
  */
-import { computed, ref, onMounted, onActivated, watch } from 'vue'
+import { computed, ref, onMounted, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import Card from '@/components/ui/Card.vue'
 import Badge from '@/components/ui/Badge.vue'
@@ -366,16 +366,22 @@ const loadBusiness = async () => {
   }
 }
 
+// 请求序号：快速切换时间窗时，先发起的慢响应可能后返回并覆盖新窗口数据，只允许最后一次请求落地。
+let trafficSeq = 0
+
 const loadTraffic = async () => {
+  const seq = ++trafficSeq
+  const win = windowKey.value
   trafficLoading.value = true
   trafficFailed.value = false
 
   try {
     const [sum, ser] = await Promise.all([
-      adminApi.monitorSummary(windowKey.value),
-      adminApi.monitorSeries(windowKey.value),
+      adminApi.monitorSummary(win),
+      adminApi.monitorSeries(win),
     ])
 
+    if (seq !== trafficSeq) return
     summary.value = sum || null
     series.value = Array.isArray(ser) ? ser : []
 
@@ -384,11 +390,12 @@ const loadTraffic = async () => {
       selectedView.value = AGGREGATE
     }
   } catch (e) {
+    if (seq !== trafficSeq) return
     // 失败保留上一次成功的数据，只把状态标成失败并给重试入口 —— 不清空成 0
     trafficFailed.value = true
     toast.error(e?.message || '流量数据加载失败')
   } finally {
-    trafficLoading.value = false
+    if (seq === trafficSeq) trafficLoading.value = false
   }
 }
 
@@ -412,8 +419,6 @@ const money = (value) => `¥${Number(value || 0).toFixed(2)}`
 watch(windowKey, loadTraffic)
 
 onMounted(load)
-// keep-alive 页面：切回来拉一次最新的（不是轮询）
-onActivated(load)
 </script>
 
 <template>

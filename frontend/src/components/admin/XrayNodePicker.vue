@@ -22,9 +22,11 @@ const router = useRouter()
 
 const nodes = ref([])
 const loading = ref(true)
+const loadError = ref(false)
 
 const load = async () => {
   loading.value = true
+  loadError.value = false
   try {
     const res = await adminApi.listNodes({ all: 1 })
     const list = Array.isArray(res) ? res : []
@@ -35,6 +37,7 @@ const load = async () => {
     if (valid !== props.modelValue) emit('update:modelValue', valid)
   } catch {
     nodes.value = []
+    loadError.value = true
   } finally {
     loading.value = false
   }
@@ -75,7 +78,8 @@ defineExpose({ reload: load })
       {{ nodes.find((n) => n.id === modelValue)?.status === 'online' ? '在线' : '离线' }}
     </Badge>
     <Badge v-if="modelValue && nodes.find((n) => n.id === modelValue)?.ws_connected" variant="info">WS 实时</Badge>
-    <span v-if="!loading && nodes.length === 0" class="xnp-empty">还没有 xray 节点，请先到「节点列表」新建并安装内核</span>
+    <span v-if="loadError" class="xnp-empty" role="alert">节点列表加载失败，请稍后刷新重试</span>
+    <span v-else-if="!loading && nodes.length === 0" class="xnp-empty">还没有 xray 节点，请先到「节点列表」新建并安装内核</span>
   </div>
 </template>
 

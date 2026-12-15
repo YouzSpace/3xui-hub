@@ -635,7 +635,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, onActivated, onDeactivated, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useToast } from '@/components/ui/Toast.vue'
 import { adminApi } from '@/api/admin'
@@ -759,7 +759,7 @@ const fillDefaultDomains = () => {
 // 不做「加载失败就禁用保存」的前端门禁——后端 save() 已挡空值覆盖，
 // 前端再拦一层只会误伤正常操作。
 const load = async () => {
-  // 同一份配置同时只允许一个加载在飞（keep-alive 下 onMounted/onActivated 会重复触发）
+  // 同一份配置同时只允许一个加载在飞（避免重复触发时并发覆盖）
   if (formLoading) return
   formLoading = true
   const seq = formSaveSeq
@@ -815,8 +815,7 @@ let scheduleTimer = null
 let lastAutoSaveToastAt = 0
 
 // ===== 加载安全（修「滑动开关打开了却没保存 / 限制发送没生效」）=====
-// 本页是 keep-alive 页面：首次进入 onMounted 与 onActivated 会各触发一次加载，
-// 且加载响应可能比用户的手速更晚到达。迟到的响应会把刚打开/刚填好的值覆盖回服务器
+// 加载响应可能比用户的手速更晚到达。迟到的响应会把刚打开/刚填好的值覆盖回服务器
 // 旧值，随后自动保存又把这个旧值提交回去 —— 表现就是「开关状态没保存」。
 // 两道闸：
 //   ①同一份配置同时只允许一个加载在飞（去掉重复请求）；
@@ -1252,9 +1251,8 @@ const batchPercent = computed(() => {
 
 // ===== 批次进度轮询 =====
 // 每 5 秒拉一次 batch-progress；done 后停表（后端 queued/sending 归零才算完）。
-// 定时器与在飞请求都要能撤：切 Tab / 离开页面后不许再回写已卸载组件的状态
-// （本页是 keep-alive，onUnmounted 只在真正销毁时触发），所以 onUnmounted +
-// onDeactivated 都清；重新 onActivated 且还没发完时再续上。
+// 定时器与在飞请求都要能撤：切 Tab / 离开页面后不许再回写已卸载组件的状态；
+// 卸载时清表，切回「设置」Tab 且还没发完时再续上。
 let batchTimer = null
 let batchPollSeq = 0
 
@@ -1309,7 +1307,7 @@ const startBatchPolling = () => {
   pollBatchProgress(batchPollSeq)
 }
 
-// 从暂停状态续上（切回「设置」Tab / keep-alive 回来）：不清已有进度，立刻刷新一次，
+// 从暂停状态续上（切回「设置」Tab）：不清已有进度，立刻刷新一次，
 // 免得用户回来先看到 5 秒前的旧数字。
 const resumeBatchPolling = () => {
   if (batchDone.value || !batchResult.value?.batch_id || batchTimer) return
@@ -1547,15 +1545,8 @@ watch(schedule, () => {
 }, { deep: true })
 
 onMounted(() => { load(); loadNotify(); loadSchedule(); loadPlans(); loadLogs(); loadPool() })
-onActivated(() => {
-  load(); loadNotify(); loadSchedule(); loadLogs(); loadPool()
-  // keep-alive 退场时轮询被停了：回来时若这批还没发完、也还在「设置」Tab，接着看进度。
-  // 已 done 的不再重启，否则每次切 Tab 回来都多打一次已经没意义的请求。
-  if (tab.value === 'settings') resumeBatchPolling()
-})
-// 切走（keep-alive 缓存）与真正销毁都要停表：定时器留着会继续打接口，
+// 真正销毁时停表：定时器留着会继续打接口，
 // 在飞的响应还会回写一个用户已经看不到的页面状态。
-onDeactivated(() => stopBatchPolling())
 onUnmounted(() => stopBatchPolling())
 </script>
 

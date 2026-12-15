@@ -10,7 +10,7 @@
  * 实时曲线是**本次浏览观测**：每轮把当前值记一个点，只保留最近 5 分钟，刷新即清空。
  * 不落库、不做历史 —— 历史趋势需要服务端采样表，是另一件事。
  */
-import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import Card from '@/components/ui/Card.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
@@ -295,13 +295,6 @@ onMounted(() => {
   startTimers()
   document.addEventListener('visibilitychange', onVisibilityChange)
 })
-
-// keep-alive 页面：切回来立即拉一次，切走时停掉轮询
-onActivated(() => {
-  load()
-  startTimers()
-})
-onDeactivated(stopTimers)
 
 onBeforeUnmount(() => {
   stopTimers()

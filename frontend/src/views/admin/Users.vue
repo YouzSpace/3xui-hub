@@ -5,7 +5,7 @@
  * 无套餐 = 没有流量、不可用。
  * 列表分页：每页 50 条，页码走 ?page=（刷新/切页回来不丢页）。
  */
-import { ref, computed, watch, onMounted, onActivated, onDeactivated, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Card from '@/components/ui/Card.vue'
 import Button from '@/components/ui/Button.vue'
@@ -249,6 +249,7 @@ let searchTimer = null
 watch(searchQuery, () => {
   clearTimeout(searchTimer)
   searchTimer = setTimeout(() => {
+    searchTimer = null
     const q = searchQuery.value.trim()
     // 还在第 1 页：只改 query 不写历史记录，但数据必须重拉
     if (!page.value || page.value === 1) {
@@ -272,7 +273,7 @@ watch(() => route.query.q, (v) => {
   if (q !== searchQuery.value) searchQuery.value = q
 })
 
-onUnmounted(() => clearTimeout(searchTimer))
+onUnmounted(() => { clearTimeout(searchTimer); searchTimer = null })
 
 const openCreate = () => {
   editing.value = null
@@ -518,10 +519,14 @@ const silentRefresh = async () => {
   silentInFlight = true
   try {
     const q = searchQuery.value.trim()
+    const nodeAt = nodeFilter.value
     const pageAt = page.value
-    const res = await adminApi.listUsers({ page: pageAt, ...(q ? { search: q } : {}) })
-    // 期间用户翻页/搜索变了就丢弃这次结果，避免用旧页数据覆盖新页
-    if (res && page.value === pageAt && searchQuery.value.trim() === q) {
+    const params = { page: pageAt }
+    if (q) params.search = q
+    if (nodeAt !== '' && nodeAt != null) params.node_id = nodeAt
+    const res = await adminApi.listUsers(params)
+    // 期间用户翻页/搜索/切节点筛选变了就丢弃这次结果，避免用旧条件的数据覆盖新页面
+    if (res && page.value === pageAt && searchQuery.value.trim() === q && nodeFilter.value === nodeAt) {
       users.value = res
     }
   } catch {
@@ -549,8 +554,6 @@ const onVisibility = () => {
 }
 
 onMounted(() => { load(); loadPlans(); loadNodeOptions(); startSilentPoll(); document.addEventListener('visibilitychange', onVisibility) })
-onActivated(() => { load(); loadPlans(); loadNodeOptions(); startSilentPoll() })
-onDeactivated(stopSilentPoll)
 onUnmounted(() => { stopSyncWatch(); stopSilentPoll(); document.removeEventListener('visibilitychange', onVisibility) })
 </script>
 

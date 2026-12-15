@@ -17,7 +17,7 @@
  *     local-dir 归面板机 acme.sh（root crontab --cron + 每 6 小时目录同步）；
  *     manual 归每日远程续签任务，但它只处理「有入站引用」的证书。
  */
-import { ref, onMounted, onActivated } from 'vue'
+import { ref, onMounted } from 'vue'
 import Card from '@/components/ui/Card.vue'
 import Button from '@/components/ui/Button.vue'
 import Badge from '@/components/ui/Badge.vue'
@@ -252,7 +252,6 @@ const removeCert = async (row) => {
 }
 
 onMounted(load)
-onActivated(load)
 </script>
 
 <template>

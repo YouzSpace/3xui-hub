@@ -10,7 +10,7 @@
  *
  * 后端接口由并行任务实现，字段缺失时一律兜底成「—」/「不限」，页面不能崩。
  */
-import { ref, computed, onMounted, onActivated, onBeforeUnmount } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import Card from '@/components/ui/Card.vue'
 import Button from '@/components/ui/Button.vue'
 import Badge from '@/components/ui/Badge.vue'
@@ -654,17 +654,7 @@ const toggleStrict = async (r) => {
   }
 }
 
-// 布局是 keep-alive：onMounted 已覆盖首屏，onActivated 只在「切回来」时刷新，
-// 避免首挂载时 onMounted + onActivated 各拉一遍。
-let firstActivate = true
 onMounted(load)
-onActivated(() => {
-  if (firstActivate) {
-    firstActivate = false
-    return
-  }
-  load()
-})
 onBeforeUnmount(stopPoll)
 </script>
 

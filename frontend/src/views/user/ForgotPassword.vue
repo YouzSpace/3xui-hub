@@ -2,7 +2,7 @@
 /**
  * 找回密码 — 与登录/注册同款精致优雅风格
  */
-import { computed, ref } from 'vue'
+import { computed, ref, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import Input from '@/components/ui/Input.vue'
 import Icon from '@/components/ui/Icon.vue'
@@ -79,6 +79,13 @@ const sendEmailCode = async () => {
     }
   }
 }
+
+onUnmounted(() => {
+  if (emailCodeTimer) {
+    clearInterval(emailCodeTimer)
+    emailCodeTimer = null
+  }
+})
 </script>
 
 <template>

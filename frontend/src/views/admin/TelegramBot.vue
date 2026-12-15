@@ -163,7 +163,10 @@ const onTest = async () => {
 }
 
 onMounted(load)
-onUnmounted(() => clearTimeout(sentTimer))
+onUnmounted(() => {
+  clearTimeout(sentTimer)
+  clearTimeout(timer)
+})
 </script>
 
 <style scoped src="@/assets/styles/pages/admin/TelegramBot.css"></style>

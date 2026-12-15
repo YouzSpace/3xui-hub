@@ -35,20 +35,28 @@ const rotateOptions = [
 ]
 const rotateHours = ref(0)
 
+// 请求序号：快速切节点时，先发起的慢请求后返回会覆盖新节点的状态，只有最后一次 load 能落地。
+let loadSeq = 0
+
 const load = async () => {
+  const seq = ++loadSeq
   if (!nodeId.value) {
     state.value = null
+    loading.value = false
     return
   }
+  const nid = nodeId.value
   loading.value = true
   try {
-    const res = await adminApi.getXrayWarp(nodeId.value)
+    const res = await adminApi.getXrayWarp(nid)
+    if (seq !== loadSeq) return
     state.value = res || null
     rotateHours.value = res?.auto_rotate_hours ?? 0
   } catch (e) {
+    if (seq !== loadSeq) return
     toast.error(e.message || '加载失败')
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 watch(nodeId, load)

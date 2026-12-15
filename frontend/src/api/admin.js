@@ -284,7 +284,7 @@ export const adminApi = {
   // 系统状态（操作日志 + 定时任务 + worker）
   getSystemStatus: () => client.get('/admin-api/system/status'),
   // 操作审计（独立分页，不跟监控轮询一起刷）
-  auditLogs: (params) => client.get('/admin-api/audit-logs', { params }),
+  auditLogs: (params, config) => client.get('/admin-api/audit-logs', { params, ...config }),
 
   // 邮箱
   // 人机验证配置（独立域，和邮件设置无关）
