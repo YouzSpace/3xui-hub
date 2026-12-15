@@ -87,6 +87,11 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	if err := os.WriteFile(tmp, data, perm); err != nil {
 		return err
 	}
+	// 残留的 .tmpwrite 可能带着旧权限（WriteFile 对已存在文件不改 mode），
+	// 显式收紧一次，避免敏感配置以 0644 落盘。
+	if err := os.Chmod(tmp, perm); err != nil {
+		return err
+	}
 	return os.Rename(tmp, path)
 }
 

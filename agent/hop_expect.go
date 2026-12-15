@@ -162,7 +162,14 @@ func runStartupReconcile(p Paths) {
 		return
 	}
 	g.started = true
-	go func(p Paths) { reconcileHopOnce(p) }(p)
+	go func(p Paths) {
+		defer func() {
+			if r := recover(); r != nil {
+				logf("启动 hop 对账发生 panic（已恢复）：%v", r)
+			}
+		}()
+		reconcileHopOnce(p)
+	}(p)
 }
 
 // runReconnectReconcile WS 重连成功后的对账：只有断线过（wasDown）才跑，
@@ -180,6 +187,11 @@ func runReconnectReconcile(p Paths) {
 			g.mu.Lock()
 			g.running = false
 			g.mu.Unlock()
+		}()
+		defer func() {
+			if r := recover(); r != nil {
+				logf("重连 hop 对账发生 panic（已恢复）：%v", r)
+			}
 		}()
 		reconcileHopOnce(p)
 	}(p)

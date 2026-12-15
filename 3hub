@@ -868,7 +868,7 @@ cmd_status() {
 
     # 数据库
     if command -v mysql &>/dev/null; then
-        DB_SIZE=$(mysql -u root controlhub -e "SELECT ROUND(SUM(data_length + index_length) / 1024 / 1024, 2) AS size_mb FROM information_schema.tables WHERE table_schema = 'controlhub';" -sN 2>/dev/null)
+        DB_SIZE=$(mysql -u root "$(_hub_db_name)" -e "SELECT ROUND(SUM(data_length + index_length) / 1024 / 1024, 2) AS size_mb FROM information_schema.tables WHERE table_schema = '$(_hub_db_name)';" -sN 2>/dev/null)
         echo -e "数据库:    ${GREEN}${DB_SIZE} MB (MySQL)${NC}"
     else
         echo -e "数据库:    ${YELLOW}MySQL${NC}"
@@ -877,7 +877,7 @@ cmd_status() {
     # 统计（Go 后端直连 MySQL，直接 SQL 查询）
     echo ""
     echo -e "${CYAN}--- 数据统计 ---${NC}"
-    mysql -u root controlhub -sN -e "
+    mysql -u root "$(_hub_db_name)" -sN -e "
         SELECT CONCAT('用户:      ', COUNT(*)) FROM users;
         SELECT CONCAT('服务器:    ', COUNT(*)) FROM nodes;
         SELECT CONCAT('节点:      ', COUNT(*)) FROM node_inbounds;
@@ -895,7 +895,7 @@ cmd_status() {
     fi
 
     # Go 后端服务（单进程：HTTP + scheduler + WS 内置）
-    if systemctl is-active controlhub &>/dev/null; then
+    if systemctl is-active "${HUB_SERVICE:-$(_systemd_service)}" &>/dev/null; then
         echo -e "Go 后端:   ${GREEN}运行中${NC}（面板 API + 定时调度 + 节点 WS 通道）"
     else
         echo -e "Go 后端:   ${RED}未运行${NC}"
@@ -1023,7 +1023,7 @@ _update_snapshot() {
 
     # 数据库备份：失败仅告警，不阻断升级。回滚只回代码，这份备份是额外保险，
     # 让人工在必要时有数据库回滚点可用。Go 化后直接 mysqldump，不再走 artisan。
-    if ! mysqldump -u root controlhub 2>/dev/null | gzip > "${BACKUP_DIR}/pre-update-$(date +%Y%m%d%H%M%S).sql.gz"; then
+    if ! mysqldump -u root "$(_hub_db_name)" 2>/dev/null | gzip > "${BACKUP_DIR}/pre-update-$(date +%Y%m%d%H%M%S).sql.gz"; then
         echo -e "${YELLOW}数据库备份失败，回滚时将没有数据库回滚点${NC}"
     fi
 
@@ -1131,6 +1131,41 @@ fetch_backend_binary() {
 # 环境变量与 install.sh 对齐：CONTROLHUB_ROOT / CONTROLHUB_INSTANCE 决定根与实例后缀。
 _systemd_service() {
     printf 'controlhub%s' "${INSTANCE:+-${INSTANCE}}"
+}
+
+# 当前实例的数据库名（与 install.sh 对齐：主实例 controlhub，旁路 controlhub_<inst>）。
+# 优先从当前实例的 ENV_FILE 读显式库名（DB_DSN 的 /<库名>? 优先，其次 DB_DATABASE），
+# 兼容手工改过库名的部署；都取不到才按实例名回退。
+_hub_db_name() {
+    local envf="${ENV_FILE}" dsn name=""
+    if [ -f "$envf" ]; then
+        dsn=$(grep -E '^[[:space:]]*DB_DSN=' "$envf" 2>/dev/null | head -1 \
+            | sed -E 's/^[[:space:]]*DB_DSN=//')
+        dsn=$(printf '%s' "$dsn" | sed -E "s/^[\"']//; s/[\"']$//")
+        name=$(printf '%s\n' "$dsn" | sed -nE 's/.*\)\/([^?]*)(\?.*)?$/\1/p')
+        if [ -z "$name" ]; then
+            name=$(grep -E '^[[:space:]]*DB_DATABASE=' "$envf" 2>/dev/null | head -1 \
+                | cut -d= -f2- | sed -E "s/^[\"']//; s/[\"']$//")
+        fi
+    fi
+    if [ -z "$name" ]; then
+        name="controlhub${INSTANCE:+_${INSTANCE}}"
+    fi
+    printf '%s' "$name"
+}
+
+# 把发布包里随版本分发的共享资产同步到 shared/assets：缺文件或内容不同才覆盖。
+# 不能只在目标不存在时补 —— 否则 shared 里留着旧 manifest / 节点脚本，
+# 升级后节点永远显示「已是最新」。
+_sync_bundled_assets() {
+    local src_dir="$1" f
+    for f in manifest.json node-install.sh node-agent.sh; do
+        [ -f "${src_dir}/${f}" ] || continue
+        if [ ! -f "${ASSET_DIR}/${f}" ] || ! cmp -s "${src_dir}/${f}" "${ASSET_DIR}/${f}"; then
+            cp -f "${src_dir}/${f}" "${ASSET_DIR}/${f}" && \
+                chmod +x "${ASSET_DIR}/${f}" 2>/dev/null || true
+        fi
+    done
 }
 
 # 检出部署布局参数。
@@ -1725,15 +1760,10 @@ _migrate_legacy_to_tar() {
         cp -R "${src}/schema" "${RELEASES_DIR}/${ver}/" || rc=1
     fi
     [ "$rc" -eq 0 ] || { echo -e "${RED}迁移中止：schema 复制失败${NC}"; return 1; }
-    # 包内 assets 只是「默认值」：运行时资产在 shared/assets，shared 缺才补
+    # 包内 assets 只是「默认值」：运行时资产在 shared/assets，缺文件或内容不同才覆盖
     if [ -d "${src}/assets" ]; then
         cp -R "${src}/assets" "${RELEASES_DIR}/${ver}/" || true
-        for f in manifest.json node-install.sh node-agent.sh; do
-            if [ -f "${src}/assets/${f}" ] && [ ! -f "${ASSET_DIR}/${f}" ]; then
-                cp -f "${src}/assets/${f}" "${ASSET_DIR}/${f}" && \
-                    chmod +x "${ASSET_DIR}/${f}" 2>/dev/null || true
-            fi
-        done
+        _sync_bundled_assets "${src}/assets"
     fi
     # .env 只放 shared/：--preserve 保留 640 权限语义（cp -p 在部分文件系统上会告警，忽略）
     cp -f "$env_src" "${SHARED_DIR}/.env" 2>/dev/null \
@@ -1867,7 +1897,7 @@ cmd_update_phase2() {
         if _migrate_legacy_to_tar; then
             _install_cli_from "$CURRENT_LINK" 2>/dev/null || true
             echo -e "${CYAN}迁移完成，继续升级到最新版...${NC}"
-            exec bash "${CURRENT_LINK}/3hub" update
+            CONTROLHUB_INSTANCE="$INSTANCE" exec bash "${CURRENT_LINK}/3hub" update
         fi
         echo -e "${RED}迁移失败（已回退到原结构），本次 update 中止${NC}"
         _update_rollback "$SNAP"
@@ -1979,13 +2009,8 @@ _update_commit_stage() {
 
     # 1) 运行时共享目录在位（.env / assets / storage 属于 shared，不在包里）
     mkdir -p "$ASSET_DIR/geo" "$ASSET_DIR/node-bin" "$STORAGE_DIR" 2>/dev/null || true
-    # 包里的默认资产只在 shared 缺文件时补：运行时会往 shared 下载缓存，绝不能反向覆盖
-    for f in manifest.json node-install.sh node-agent.sh; do
-        if [ -f "${RELEASES_DIR}/${ver}/assets/${f}" ] && [ ! -f "${ASSET_DIR}/${f}" ]; then
-            cp -f "${RELEASES_DIR}/${ver}/assets/${f}" "${ASSET_DIR}/${f}" && \
-                chmod +x "${ASSET_DIR}/${f}" 2>/dev/null || true
-        fi
-    done
+    # 包里的默认资产同步进 shared：缺文件或内容不同才覆盖（内容相同不刷 mtime）
+    _sync_bundled_assets "${RELEASES_DIR}/${ver}/assets"
 
     # 2) 旧机器：.env 还在安装目录 / 部署根时先搬到 shared/.env（幂等）。
     #    必须放在「缺 .env 就退出」之前：否则 ENV_FILE 尚不存在时直接 return，
@@ -2038,6 +2063,8 @@ _update_commit_stage() {
     else
         echo -e "${RED}没有可回滚的上一版本目录，current 保持原状，请人工处理${NC}"
     fi
+    # 回滚后按当前版本重新收敛受管配置（避免 nginx 等停留在新版本形态）
+    _post_update_converge
     # 无论成败都撤掉临时放宽，避免留在机器上改变长期行为
     _update_ratelimit_dropin "$svc" remove
     return 1
@@ -2353,7 +2380,7 @@ cmd_admin_user() {
         return 1
     fi
 
-    mysql -u root controlhub -e "UPDATE admins SET username='${NEW_USER}' WHERE id=(SELECT MIN(id) FROM admins);" 2>/dev/null
+    mysql -u root "$(_hub_db_name)" -e "UPDATE admins SET username='${NEW_USER}' WHERE id=(SELECT MIN(id) FROM admins);" 2>/dev/null
     echo -e "${GREEN}管理员账号已修改${NC}"
 }
 
@@ -2376,7 +2403,7 @@ cmd_admin_pass() {
         return 1
     fi
     HASH=$(htpasswd -bnBC 12 "" "$NEW_PASS" | cut -d: -f2)
-    mysql -u root controlhub -e "UPDATE admins SET password='${HASH}' WHERE id=(SELECT MIN(id) FROM admins);" 2>/dev/null
+    mysql -u root "$(_hub_db_name)" -e "UPDATE admins SET password='${HASH}' WHERE id=(SELECT MIN(id) FROM admins);" 2>/dev/null
     echo -e "${GREEN}管理员密码已修改${NC}"
 }
 
@@ -2396,7 +2423,7 @@ cmd_sync_status() {
     echo ""
 
     # Go 后端 scheduler 内置：流量同步 / 封禁检查 / 健康检查 / 月度重置等定时任务
-    if systemctl is-active controlhub &>/dev/null; then
+    if systemctl is-active "${HUB_SERVICE:-$(_systemd_service)}" &>/dev/null; then
         echo -e "Go 后端:   ${GREEN}运行中${NC}（调度器随进程内置）"
     else
         echo -e "Go 后端:   ${RED}未运行${NC}（定时任务已停）"
@@ -2420,7 +2447,6 @@ cmd_sync_status() {
 cmd_backup() {
     check_install
 
-    local BACKUP_DIR="/var/backups/3xui-hub"
     mkdir -p "$BACKUP_DIR"
     local TS
     TS=$(date +%Y%m%d%H%M%S)
@@ -2431,7 +2457,7 @@ cmd_backup() {
         return 1
     fi
 
-    if ! mysqldump -u root controlhub 2>/dev/null | gzip > "$FILE"; then
+    if ! mysqldump -u root "$(_hub_db_name)" 2>/dev/null | gzip > "$FILE"; then
         echo -e "${RED}备份失败${NC}（常见原因：数据库连接失败、磁盘空间不足）"
         rm -f "$FILE"
         return 1
@@ -2659,19 +2685,26 @@ cmd_port() {
     fi
 
     # 2) nginx：用新端口渲染（HUB_LISTEN_PORT 临时覆盖优先级，避免读到还没生效的旧值）
+    local ok=1
     if [ -f "$conf" ]; then
         cp -f "$conf" "$conf_bak" 2>/dev/null || true
-        HUB_LISTEN_PORT="$NEW" ensure_nginx_go_proxy >/dev/null 2>&1 || true
+        local nginx_out
+        if ! nginx_out=$(HUB_LISTEN_PORT="$NEW" ensure_nginx_go_proxy 2>&1); then
+            ok=0
+            echo -e "${RED}nginx 配置更新失败，正在回滚到 ${cur}${NC}"
+            printf '%s\n' "$nginx_out" | tail -3
+        fi
     fi
 
     # 3) 重启后端；起不来说明新端口有问题（被占 / 权限），整组回滚
-    systemctl restart "${HUB_SERVICE:-controlhub}" >/dev/null 2>&1 || true
-    sleep 1
-    local ok=1
-    if ! systemctl is-active --quiet "${HUB_SERVICE:-controlhub}"; then
-        ok=0
-        echo -e "${RED}后端在新端口 ${NEW} 启动失败，正在回滚到 ${cur}${NC}"
-        journalctl -u "${HUB_SERVICE:-controlhub}" -n 10 --no-pager 2>/dev/null || true
+    if [ "$ok" -eq 1 ]; then
+        systemctl restart "${HUB_SERVICE:-controlhub}" >/dev/null 2>&1 || true
+        sleep 1
+        if ! systemctl is-active --quiet "${HUB_SERVICE:-controlhub}"; then
+            ok=0
+            echo -e "${RED}后端在新端口 ${NEW} 启动失败，正在回滚到 ${cur}${NC}"
+            journalctl -u "${HUB_SERVICE:-controlhub}" -n 10 --no-pager 2>/dev/null || true
+        fi
     fi
 
     # 4) nginx 校验；不过同样回滚
@@ -2703,11 +2736,15 @@ cmd_port() {
 }
 
 cmd_restart() {
+    local svc
+    deploy_layout_init || true
+    svc="${HUB_SERVICE:-$(_systemd_service)}"
+
     echo -e "${CYAN}重启服务...${NC}"
 
     # Go 后端（单进程：HTTP + scheduler + WS 内置）
-    if systemctl is-active controlhub &>/dev/null; then
-        systemctl restart "${HUB_SERVICE:-controlhub}"
+    if systemctl is-active "$svc" &>/dev/null; then
+        systemctl restart "$svc"
         echo -e "Go 后端: ${GREEN}已重启${NC}"
     else
         echo -e "Go 后端: ${YELLOW}未运行${NC}"

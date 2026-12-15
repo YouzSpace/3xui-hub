@@ -334,7 +334,23 @@ install_go() {
         error_exit "Go 下载失败（已尝试所有镜像）"
     fi
 
-    rm -rf /usr/local/go
+    # 旧 Go 不能直接 rm -rf：机器上的 /usr/local/go 可能是生产在用的工具链
+    # （甚至由系统包管理器管理），直接删除不可恢复。统一移到带时间戳的备份目录，
+    # 保留现场并明确告知用户位置；安装失败还能手动移回。
+    if [ -d /usr/local/go ] || [ -L /usr/local/go ]; then
+        local GO_BACKUP="/usr/local/go.bak.$(date +%Y%m%d%H%M%S)"
+        if command -v dpkg >/dev/null 2>&1 && dpkg -S /usr/local/go >/dev/null 2>&1; then
+            warn "检测到 /usr/local/go 由 dpkg 包管理器管理，已移至备份 ${GO_BACKUP}；如需彻底清理请用 dpkg 卸载旧包"
+        elif command -v rpm >/dev/null 2>&1 && rpm -qf /usr/local/go >/dev/null 2>&1; then
+            warn "检测到 /usr/local/go 由 rpm 包管理器管理，已移至备份 ${GO_BACKUP}；如需彻底清理请用 rpm 卸载旧包"
+        else
+            info "检测到已有 /usr/local/go，先移至备份目录 ${GO_BACKUP}（不删除）"
+        fi
+        if ! mv /usr/local/go "$GO_BACKUP"; then
+            error_exit "旧 Go 备份失败（无法移动到 ${GO_BACKUP}），已中止安装以免破坏现有 Go"
+        fi
+        success "旧 Go 已备份到 ${GO_BACKUP}（确认新版本可用后可手动删除）"
+    fi
     tar -C /usr/local -xzf "$downloaded"
     export PATH="/usr/local/go/bin:$PATH"
     rm -f "$downloaded"

@@ -113,7 +113,8 @@ esac
 echo "  架构: $MACHINE → 资产 arch: $ARCH"
 
 echo "==> 拉取面板资产清单"
-MANIFEST_JSON=$(curl -fsSL "$HUB/node-bin/manifest.json")
+MANIFEST_JSON=$(curl -fsSL "$HUB/node-bin/manifest.json") \
+  || { echo "拉取资产清单失败：$HUB/node-bin/manifest.json（请检查面板地址与网络连通性后重跑）"; exit 1; }
 # python3 取 default 版本 + 该架构条目（Debian 12 自带）
 DEFAULT_VER=$(printf '%s' "$MANIFEST_JSON" | python3 -c 'import sys,json;print(json.load(sys.stdin)["default"])')
 FILE=$(printf '%s' "$MANIFEST_JSON" \

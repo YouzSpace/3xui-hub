@@ -66,13 +66,50 @@ EOF
 fi
 
 # ── 建表 + 默认管理员（Go 直连 MySQL，不跑 Laravel migrate）──
-TABLE_COUNT=$(mysql -u root -N -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='controlhub'" 2>/dev/null || echo 0)
-if [ "$TABLE_COUNT" -gt 0 ]; then
-    echo "  数据库已有 ${TABLE_COUNT} 张表，跳过建表"
+# schema.sql 是全新安装形态：若上次建表中途失败只建了部分表，按「表数量 > 0」
+# 判断会永远跳过补建。这里检查关键表是否齐全：缺任何一张就补建 schema.sql 中
+# 尚不存在的表（跳过已存在表的 CREATE TABLE 语句，避免重复建表报错），并补跑
+# 幂等的 seed.sql；仍失败直接退出，不带着半截库启动。
+CORE_TABLES="admins users nodes orders xray_inbounds site_configs"
+MISSING_TABLES=""
+for t in $CORE_TABLES; do
+    EXISTS=$(mysql -u root -N -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='controlhub' AND table_name='$t'" 2>/dev/null || echo 0)
+    if [ "$EXISTS" -eq 0 ]; then
+        MISSING_TABLES="$MISSING_TABLES $t"
+    fi
+done
+if [ -z "$MISSING_TABLES" ]; then
+    echo "  关键表已存在，跳过建表"
 else
-    echo "[5/5] 初始化数据库表结构..."
-    mysql -u root controlhub < /var/www/html/server/schema/schema.sql
-    mysql -u root controlhub < /var/www/html/server/schema/seed.sql
+    echo "[5/5] 初始化数据库表结构（缺少:$MISSING_TABLES）..."
+    declare -A TABLE_EXISTS=()
+    while IFS= read -r tbl; do
+        [ -n "$tbl" ] && TABLE_EXISTS["$tbl"]=1
+    done < <(mysql -u root -N -e "SELECT table_name FROM information_schema.tables WHERE table_schema='controlhub'" 2>/dev/null || true)
+
+    PATCH_SQL=$(mktemp)
+    skip_table=0
+    while IFS= read -r line || [ -n "$line" ]; do
+        if [ "$skip_table" -eq 0 ] && [[ "$line" == 'CREATE TABLE `'* ]]; then
+            tbl="${line#CREATE TABLE \`}"
+            tbl="${tbl%%\`*}"
+            if [ -n "${TABLE_EXISTS[$tbl]:-}" ]; then
+                skip_table=1
+                continue
+            fi
+        fi
+        if [ "$skip_table" -eq 1 ]; then
+            [[ "$line" == ')'*';' ]] && skip_table=0
+            continue
+        fi
+        printf '%s\n' "$line" >> "$PATCH_SQL"
+    done < /var/www/html/server/schema/schema.sql
+
+    mysql -u root controlhub < "$PATCH_SQL" \
+        || { rm -f "$PATCH_SQL"; echo "schema.sql 执行失败，请检查数据库状态后重试"; exit 1; }
+    rm -f "$PATCH_SQL"
+    mysql -u root controlhub < /var/www/html/server/schema/seed.sql \
+        || { echo "seed.sql 执行失败，请检查数据库状态后重试"; exit 1; }
 fi
 
 echo "=========================================="

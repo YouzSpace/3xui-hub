@@ -398,8 +398,10 @@ func collectBBRStatus() bbrStatus {
 		st.BBRModule = &loaded
 	}
 	if v, ok := readProcSys("net.netfilter.nf_conntrack_max"); ok {
-		if n, err := strconv.ParseInt(strings.Fields(v)[0], 10, 64); err == nil {
-			st.ConntrackMax = &n
+		if fields := strings.Fields(v); len(fields) > 0 {
+			if n, err := strconv.ParseInt(fields[0], 10, 64); err == nil {
+				st.ConntrackMax = &n
+			}
 		}
 	}
 

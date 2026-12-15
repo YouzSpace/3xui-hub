@@ -49,8 +49,8 @@ func pullAndApply(p Paths, hub *HubClient, trigger string) error {
 	// Version 文件缺失同样按「未应用过」处理（appliedVersion 会返回 0，可能与真实版本 0 混淆）。
 	needRestart := !fileExists(p.Config) || !fileExists(p.Version) || resp.Version != int64(appliedVersion(p))
 
-	// 落临时文件（.json 结尾：xray 按扩展名判断格式）
-	if err := atomicWriteFile(p.ConfigNew, resp.Config, 0o644); err != nil {
+	// 落临时文件（.json 结尾：xray 按扩展名判断格式）；0600：配置含全部 UUID/密码/私钥
+	if err := atomicWriteFile(p.ConfigNew, resp.Config, 0o600); err != nil {
 		return fmt.Errorf("写临时配置失败: %w", err)
 	}
 
@@ -63,19 +63,19 @@ func pullAndApply(p Paths, hub *HubClient, trigger string) error {
 	if fileExists(p.Config) {
 		old, readErr := os.ReadFile(p.Config)
 		if readErr == nil {
-			_ = atomicWriteFile(p.ConfigBak, old, 0o644)
+			_ = atomicWriteFile(p.ConfigBak, old, 0o600)
 		}
 	}
 	if err := os.Rename(p.ConfigNew, p.Config); err != nil {
 		return fmt.Errorf("替换配置失败: %w", err)
 	}
 
-	_ = atomicWriteFile(p.Version, []byte(strconv.FormatInt(resp.Version, 10)), 0o644)
+	_ = atomicWriteFile(p.Version, []byte(strconv.FormatInt(resp.Version, 10)), 0o600)
 	if resp.ETag != "" {
-		_ = atomicWriteFile(p.ETag, []byte(resp.ETag), 0o644)
+		_ = atomicWriteFile(p.ETag, []byte(resp.ETag), 0o600)
 	}
 	if resp.PullInterval >= 5 {
-		_ = atomicWriteFile(p.Interval, []byte(strconv.Itoa(resp.PullInterval)), 0o644)
+		_ = atomicWriteFile(p.Interval, []byte(strconv.Itoa(resp.PullInterval)), 0o600)
 	}
 
 	if needRestart {
@@ -91,17 +91,24 @@ func pullAndApply(p Paths, hub *HubClient, trigger string) error {
 // configLoop 周期拉取循环（WS 的 config.changed 通知会提前唤醒并记录触发源）。
 func configLoop(p Paths, hub *HubClient, trigger <-chan struct{}) {
 	for {
-		pi := pullIntervalCached(p, 30)
-		reason := "周期"
-		select {
-		case <-trigger:
-			reason = "变更通知"
-			logf("收到配置变更通知，立即拉取")
-		case <-time.After(time.Duration(pi) * time.Second):
-		}
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					logf("配置循环发生 panic（已恢复）：%v", r)
+				}
+			}()
+			pi := pullIntervalCached(p, 30)
+			reason := "周期"
+			select {
+			case <-trigger:
+				reason = "变更通知"
+				logf("收到配置变更通知，立即拉取")
+			case <-time.After(time.Duration(pi) * time.Second):
+			}
 
-		if err := pullAndApply(p, hub, reason); err != nil {
-			logf("配置拉取失败：%v", err)
-		}
+			if err := pullAndApply(p, hub, reason); err != nil {
+				logf("配置拉取失败：%v", err)
+			}
+		}()
 	}
 }

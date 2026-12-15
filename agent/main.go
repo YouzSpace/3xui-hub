@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -36,6 +37,68 @@ type wsRuntime struct {
 	client *WSClient
 }
 
+// wsInfo 面板下发的 WS 通道配置（register 响应里的 ws 字段）。
+type wsInfo struct {
+	enabled bool
+	url     string
+}
+
+// wsEndpoint 保存当前生效的 WS 地址，可在运行期由重新注册刷新。
+// 面板更换 WS 地址后，agent 不重启也能感知并切回主通道，不再永久静默降级 HTTP。
+type wsEndpoint struct {
+	mu   sync.Mutex
+	info wsInfo
+}
+
+func newWSEndpoint(enabled bool, url string) *wsEndpoint {
+	return &wsEndpoint{info: wsInfo{enabled: enabled, url: url}}
+}
+
+func (e *wsEndpoint) get() wsInfo {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.info
+}
+
+// set 更新配置并返回是否发生了变化。
+func (e *wsEndpoint) set(info wsInfo) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	changed := e.info != info
+	e.info = info
+	return changed
+}
+
+// registerAgent 向面板注册（启动时和运行期刷新 WS 地址共用）。
+func registerAgent(p Paths, st *State, hub *HubClient) (*RegisterInfo, error) {
+	return hub.Register(context.Background(), RegisterBody{
+		XrayVersion:  st.XrayVersion,
+		AgentVersion: agentVersion,
+		AgentSHA:     binarySHA(p),
+		KernelArch:   st.KernelArch,
+		Hostname:     hostname(),
+	})
+}
+
+// refreshWSFromPanel 重新注册以拉取最新 WS 配置；地址变化时更新 endpoint 并记日志。
+func refreshWSFromPanel(p Paths, st *State, hub *HubClient, ep *wsEndpoint) bool {
+	reg, err := registerAgent(p, st, hub)
+	if err != nil {
+		logf("重新注册刷新 WS 地址失败：%v", err)
+		return false
+	}
+	changed := ep.set(wsInfo{enabled: reg.Ws.Enabled && reg.Ws.URL != "", url: reg.Ws.URL})
+	if changed {
+		next := ep.get()
+		if next.enabled {
+			logf("面板 WS 地址已更新：%s", next.url)
+		} else {
+			logf("面板已关闭 WS 通道，继续 HTTP 降级模式")
+		}
+	}
+	return changed
+}
+
 func main() {
 	// -version / --version：只打印版本就退出，绝不落进常驻逻辑。
 	// 运维手工查版本时若把 binary 当常驻进程跑起来，会和 systemd 里的实例共用同一个
@@ -47,8 +110,12 @@ func main() {
 	}
 
 	p := resolvePaths()
-	_ = os.MkdirAll(p.Dir, 0o755)
-	_ = os.MkdirAll(p.Tmp, 0o755)
+	// 0700：NODE_DIR 下有 config.json（UUID/密码/私钥）、state.json、xray.log，
+	// 多用户节点机上不能让任意本地用户遍历；已存在的旧目录也显式收紧。
+	_ = os.MkdirAll(p.Dir, 0o700)
+	_ = os.MkdirAll(p.Tmp, 0o700)
+	_ = os.Chmod(p.Dir, 0o700)
+	_ = os.Chmod(p.Tmp, 0o700)
 
 	st, err := loadState(p.State)
 	if err != nil {
@@ -76,13 +143,7 @@ func main() {
 	// 1) 注册：只负责"连上"（业务材料由面板侧管理）
 	var reg *RegisterInfo
 	for {
-		reg, err = hub.Register(context.Background(), RegisterBody{
-			XrayVersion:  st.XrayVersion,
-			AgentVersion: agentVersion,
-			AgentSHA:     binarySHA(p),
-			KernelArch:   st.KernelArch,
-			Hostname:     hostname(),
-		})
+		reg, err = registerAgent(p, st, hub)
 		if err == nil {
 			break
 		}
@@ -90,7 +151,7 @@ func main() {
 		time.Sleep(60 * time.Second)
 	}
 	logf("注册成功（%s，config_version=%d，pull_interval=%ds）", hub.Base(), reg.ConfigVersion, reg.PullInterval)
-	_ = atomicWriteFile(p.Interval, []byte(strconv.Itoa(reg.PullInterval)), 0o644)
+	_ = atomicWriteFile(p.Interval, []byte(strconv.Itoa(reg.PullInterval)), 0o600)
 
 	// 2) 首次拉取全量配置（失败 15s 重试）
 	for {
@@ -114,25 +175,69 @@ func main() {
 
 	configCh := make(chan struct{}, 1)
 	var wsState atomic.Pointer[wsRuntime]
+	wsEP := newWSEndpoint(reg.Ws.Enabled, reg.Ws.URL)
 
 	go superviseLoop(p)
 	go configLoop(p, hub, configCh)
 	go reportLoop(p, hub, &wsState, st)
 	go executeFallbackLoop(p, hub, &wsState)
 
-	wsMainLoop(p, st, reg, &wsState, configCh) // 阻塞
+	wsMainLoop(wsLoopOpts{
+		p:        p,
+		st:       st,
+		hub:      hub,
+		ep:       wsEP,
+		wsState:  &wsState,
+		configCh: configCh,
+	}) // 阻塞
+}
+
+// wsLoopOpts wsMainLoop 的依赖集合（参数多，用 options struct 收敛）。
+type wsLoopOpts struct {
+	p        Paths
+	st       *State
+	hub      *HubClient
+	ep       *wsEndpoint
+	wsState  *atomic.Pointer[wsRuntime]
+	configCh chan struct{}
 }
 
 // wsMainLoop WS 主通道：连接-鉴权-收消息；断开自动指数退避重连。
-func wsMainLoop(p Paths, st *State, reg *RegisterInfo, wsState *atomic.Pointer[wsRuntime], configCh chan struct{}) {
-	if !reg.Ws.Enabled || reg.Ws.URL == "" {
-		logf("面板未启用 WS（agent 以 HTTP 降级模式运行）")
-		select {}
-	}
+// WS 地址来自 wsEndpoint，在 HTTP 降级/连接持续失败时定期重新注册刷新，
+// 面板更换 WS 地址后无需重启 agent。
+func wsMainLoop(o wsLoopOpts) {
+	p, st, hub, ep := o.p, o.st, o.hub, o.ep
+	wsState, configCh := o.wsState, o.configCh
 
 	backoff := time.Second
+	const maxBackoff = 30 * time.Second
+	// 稳定连接超过该阈值才重置退避：双实例互踢时连接"成功"后立刻被断开，
+	// 若连上即重置退避会形成每秒重连风暴打面板。
+	stableDur := time.Duration(envInt("AGENT_WS_STABLE_SEC", 30)) * time.Second
+	// HTTP 降级期间定期重新注册，面板修改 WS 地址/重新开启后自动切回主通道。
+	refreshEvery := time.Duration(envInt("AGENT_WS_REFRESH_SEC", 60)) * time.Second
+	lastRefresh := time.Now()
+	disabledLogged := false
+
 	for {
-		client := newWSClient(reg.Ws.URL, st.NodeSecret)
+		info := ep.get()
+		if !info.enabled || info.url == "" {
+			if !disabledLogged {
+				logf("面板未启用 WS（agent 以 HTTP 降级模式运行）")
+				disabledLogged = true
+			}
+			if time.Since(lastRefresh) >= refreshEvery {
+				lastRefresh = time.Now()
+				if refreshWSFromPanel(p, st, hub, ep) {
+					backoff = time.Second
+				}
+			}
+			time.Sleep(time.Second)
+			continue
+		}
+		disabledLogged = false
+
+		client := newWSClient(info.url, st.NodeSecret)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		err := client.connect(ctx, map[string]any{
 			"agent_version":  agentVersion,
@@ -147,17 +252,25 @@ func wsMainLoop(p Paths, st *State, reg *RegisterInfo, wsState *atomic.Pointer[w
 
 		if err != nil {
 			logf("WS 连接失败：%v（%v 后重试）", err, backoff)
+			// 持续连不上可能是面板换了 WS 地址：定期重新注册刷新
+			if time.Since(lastRefresh) >= refreshEvery {
+				lastRefresh = time.Now()
+				if refreshWSFromPanel(p, st, hub, ep) {
+					backoff = time.Second
+					continue
+				}
+			}
 			time.Sleep(backoff)
 			backoff *= 2
-			if backoff > 30*time.Second {
-				backoff = 30 * time.Second
+			if backoff > maxBackoff {
+				backoff = maxBackoff
 			}
 			continue
 		}
 
-		backoff = time.Second
+		connectedAt := time.Now()
 		wsState.Store(&wsRuntime{client: client})
-		logf("WS 已连接：%s", reg.Ws.URL)
+		logf("WS 已连接：%s", info.url)
 		// 断线期间规则可能被动过（运维 flush / 服务被 disable）：重连后对账一次，
 		// 不满足就补（异步；防抖在 reconcileGate 内部，重复重连不会重复跑）。
 		runReconnectReconcile(p)
@@ -181,8 +294,20 @@ func wsMainLoop(p Paths, st *State, reg *RegisterInfo, wsState *atomic.Pointer[w
 		wsState.Store(nil)
 		client.Close()
 		markReconDown()
-		logf("WS 断开：%v，1s 后重连", err)
-		time.Sleep(time.Second)
+
+		if time.Since(connectedAt) >= stableDur {
+			backoff = time.Second
+			logf("WS 断开：%v，%v 后重连", err, backoff)
+		} else {
+			logf("WS 断开（连接未稳定，%v）：%v，%v 后重连", time.Since(connectedAt).Round(time.Second), err, backoff)
+		}
+		time.Sleep(backoff)
+		if time.Since(connectedAt) < stableDur {
+			backoff *= 2
+			if backoff > maxBackoff {
+				backoff = maxBackoff
+			}
+		}
 	}
 }
 
@@ -215,27 +340,50 @@ func handleCommandsPush(p Paths, client *WSClient, data json.RawMessage) {
 }
 
 // executeFallbackLoop HTTP 降级：WS 未连接时用长轮询取指令。
+// 失败后退避重试（指数退避，1s 起、30s 封顶），与 WS 重连口径一致；
+// 恢复成功后清零，避免面板 5xx 期间每节点 5s 一次长轮询。
 func executeFallbackLoop(p Paths, hub *HubClient, wsState *atomic.Pointer[wsRuntime]) {
+	backoff := time.Second
 	for {
 		if wsState.Load() != nil {
 			time.Sleep(3 * time.Second)
 			continue
 		}
-		runOneCycleHTTP(p, hub)
+		err := runOneCycleHTTPSafe(p, hub)
+		if err != nil {
+			logf("execute 失败：%v（%v 后重试）", err, backoff)
+			time.Sleep(backoff)
+			backoff *= 2
+			if backoff > 30*time.Second {
+				backoff = 30 * time.Second
+			}
+			continue
+		}
+		backoff = time.Second
 	}
 }
 
-func runOneCycleHTTP(p Paths, hub *HubClient) {
+// runOneCycleHTTPSafe 包一层 recover：单轮指令处理 panic 不让常驻循环退出。
+func runOneCycleHTTPSafe(p Paths, hub *HubClient) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			logf("execute 循环发生 panic（已恢复）：%v", r)
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	return runOneCycleHTTP(p, hub)
+}
+
+// runOneCycleHTTP 执行一轮长轮询指令；Execute 失败返回错误由调用方退避。
+func runOneCycleHTTP(p Paths, hub *HubClient) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	cmds, err := hub.Execute(ctx)
 	cancel()
 	if err != nil {
-		logf("execute 失败：%v", err)
-		time.Sleep(5 * time.Second)
-		return
+		return err
 	}
 	if len(cmds) == 0 {
-		return
+		return nil
 	}
 
 	results := make([]AckResult, 0, len(cmds))
@@ -258,6 +406,7 @@ func runOneCycleHTTP(p Paths, hub *HubClient) {
 	// 升级指令：回执已尽力发出，退出让 systemd 拉起新版
 	exitIfUpgradeRequested()
 	cleanTmpAduFiles(p)
+	return nil
 }
 
 // buildReportPayloads 把一轮采集内容装成待发的一条或多条 report 消息。
@@ -352,82 +501,89 @@ func reportLoop(p Paths, hub *HubClient, wsState *atomic.Pointer[wsRuntime], st 
 	var lastWsRuntime *wsRuntime
 
 	for {
-		ports := listenPortsFromConfig(p)
-		conns := listenPortConns(ports)
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					logf("report 循环发生 panic（已恢复）：%v", r)
+				}
+			}()
+			ports := listenPortsFromConfig(p)
+			conns := listenPortConns(ports)
 
-		// 名单指纹（issue #115 3.5）：与 client_list 一样每轮读一次 config.json，
-		// 面板据它短路掉「名单没变」时的全量读回。读不到就 nil（心跳不带该键）。
-		clientsFP := readClientsFingerprint(p)
+			// 名单指纹（issue #115 3.5）：与 client_list 一样每轮读一次 config.json，
+			// 面板据它短路掉「名单没变」时的全量读回。读不到就 nil（心跳不带该键）。
+			clientsFP := readClientsFingerprint(p)
 
-		stats, statsErr := queryStats(p, "user")
-		var outbounds map[string]StatsPair
-		if statsErr == nil {
-			outbounds, _ = queryStats(p, "outbound")
-		}
-
-		var statsForMetrics map[string]StatsPair
-		if statsErr == nil {
-			statsForMetrics = stats
-		}
-		metrics := collector.collect(conns, statsForMetrics)
-
-		if time.Since(bbrAt) >= 30*time.Second {
-			bbr = collectBBRStatus()
-			bbrAt = time.Now()
-		}
-
-		if wr := wsState.Load(); wr != nil {
-			if wr != lastWsRuntime {
-				lastWsRuntime = wr
-				lastWsStats = nil
+			stats, statsErr := queryStats(p, "user")
+			var outbounds map[string]StatsPair
+			if statsErr == nil {
+				outbounds, _ = queryStats(p, "outbound")
 			}
 
-			// 全量推（首连/重连）会一次带上所有用户，超过面板单条上限就整批丢账；
-			// buildReportPayloads 按 maxStatsPerPush 切片成多条 report 逐条发。
-			payloads := buildReportPayloads(metrics, appliedVersion(p), bbr, changedStats(lastWsStats, stats), outbounds, statsErr == nil, clientsFP)
-			if err := sendReportPayloads(wr.client, payloads); err != nil {
-				logf("report 发送失败：%v", err)
-			} else if statsErr == nil {
-				lastWsStats = stats // 只在全部片发送成功后推进基线，失败下轮重推
+			var statsForMetrics map[string]StatsPair
+			if statsErr == nil {
+				statsForMetrics = stats
 			}
-		} else {
-			if statsErr == nil && len(stats) > 0 {
-				h := hashStats(stats)
-				if h != lastPushHash {
-					// 同 WS：全量推可能超过面板 /push 的单条上限（超了 422 整批不落账），
-					// 按 email 字典序切片逐批推；绝对值重复推幂等。
-					if _, err := pushStatsChunked(hub, stats); err == nil {
-						lastPushHash = h
+			metrics := collector.collect(conns, statsForMetrics)
+
+			if time.Since(bbrAt) >= 30*time.Second {
+				bbr = collectBBRStatus()
+				bbrAt = time.Now()
+			}
+
+			if wr := wsState.Load(); wr != nil {
+				if wr != lastWsRuntime {
+					lastWsRuntime = wr
+					lastWsStats = nil
+				}
+
+				// 全量推（首连/重连）会一次带上所有用户，超过面板单条上限就整批丢账；
+				// buildReportPayloads 按 maxStatsPerPush 切片成多条 report 逐条发。
+				payloads := buildReportPayloads(metrics, appliedVersion(p), bbr, changedStats(lastWsStats, stats), outbounds, statsErr == nil, clientsFP)
+				if err := sendReportPayloads(wr.client, payloads); err != nil {
+					logf("report 发送失败：%v", err)
+				} else if statsErr == nil {
+					lastWsStats = stats // 只在全部片发送成功后推进基线，失败下轮重推
+				}
+			} else {
+				if statsErr == nil && len(stats) > 0 {
+					h := hashStats(stats)
+					if h != lastPushHash {
+						// 同 WS：全量推可能超过面板 /push 的单条上限（超了 422 整批不落账），
+						// 按 email 字典序切片逐批推；绝对值重复推幂等。
+						if _, err := pushStatsChunked(hub, stats); err == nil {
+							lastPushHash = h
+						} else {
+							logf("流量推送失败：%v，下轮重试", err)
+						}
+					}
+				}
+				if time.Since(lastAlive) >= 30*time.Second {
+					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+					_, err := hub.Alive(ctx, AliveBody{
+						XrayVersion:   st.XrayVersion,
+						ConfigVersion: appliedVersion(p),
+						CPU:           metrics.CPU,
+						Mem:           metrics.Mem,
+						Uptime:        metrics.Uptime,
+						Conns:         metrics.Conns,
+						ActiveUsers:   metrics.ActiveUsers,
+						UpSpeed:       metrics.UpSpeed,
+						DownSpeed:     metrics.DownSpeed,
+						NetTotalUp:    metrics.NetTotalUp,
+						NetTotalDown:  metrics.NetTotalDown,
+						BBR:           &bbr,
+						ClientsFP:     clientsFP,
+					})
+					cancel()
+					if err == nil {
+						lastAlive = time.Now()
 					} else {
-						logf("流量推送失败：%v，下轮重试", err)
+						logf("心跳失败：%v", err)
 					}
 				}
 			}
-			if time.Since(lastAlive) >= 30*time.Second {
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				_, err := hub.Alive(ctx, AliveBody{
-					XrayVersion:   st.XrayVersion,
-					ConfigVersion: appliedVersion(p),
-					CPU:           metrics.CPU,
-					Mem:           metrics.Mem,
-					Uptime:        metrics.Uptime,
-					Conns:         metrics.Conns,
-					ActiveUsers:   metrics.ActiveUsers,
-					UpSpeed:       metrics.UpSpeed,
-					DownSpeed:     metrics.DownSpeed,
-					NetTotalUp:    metrics.NetTotalUp,
-					NetTotalDown:  metrics.NetTotalDown,
-					BBR:           &bbr,
-					ClientsFP:     clientsFP,
-				})
-				cancel()
-				if err == nil {
-					lastAlive = time.Now()
-				} else {
-					logf("心跳失败：%v", err)
-				}
-			}
-		}
+		}()
 
 		time.Sleep(5 * time.Second)
 	}

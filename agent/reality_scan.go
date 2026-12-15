@@ -159,6 +159,11 @@ func scanRealityTargets(targets []string) []realityScanResult {
 		go func(idx int, tgt, dialHost, serverName string, p int) {
 			defer wg.Done()
 			defer func() { <-sem }()
+			defer func() {
+				if r := recover(); r != nil {
+					logf("reality 探测 %s 发生 panic（已恢复）：%v", tgt, r)
+				}
+			}()
 			r := probeRealityAddr(dialHost, p, serverName, realityScanTimeout, false)
 			r.Target = tgt
 			results[idx] = r

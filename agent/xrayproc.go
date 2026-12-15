@@ -96,7 +96,7 @@ func xrayPid(p Paths) int {
 		return pid
 	}
 	if pid := findLiveXray(p); pid > 0 {
-		if err := atomicWriteFile(p.Pid, []byte(strconv.Itoa(pid)), 0o644); err != nil {
+		if err := atomicWriteFile(p.Pid, []byte(strconv.Itoa(pid)), 0o600); err != nil {
 			logf("接管内核记账失败（写 pidfile）: %v", err)
 		}
 		return pid
@@ -124,7 +124,7 @@ func startXrayLocked(p Paths) error {
 	if err != nil {
 		return err
 	}
-	if err := atomicWriteFile(p.Pid, []byte(strconv.Itoa(pid)), 0o644); err != nil {
+	if err := atomicWriteFile(p.Pid, []byte(strconv.Itoa(pid)), 0o600); err != nil {
 		logf("pidfile 写入失败: %v", err)
 	}
 	return nil
@@ -132,10 +132,13 @@ func startXrayLocked(p Paths) error {
 
 // defaultSpawnXray 真正拉起内核（nohup 语义：脱离会话，agent 退出不带走），返回子进程 pid。
 func defaultSpawnXray(p Paths) (int, error) {
-	logFile, err := os.OpenFile(p.Log, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	// 0600：xray 日志含 client email 与连接记录，不能对同机其他用户可读
+	logFile, err := os.OpenFile(p.Log, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return 0, fmt.Errorf("打开 xray 日志失败: %w", err)
 	}
+	// 老版本创建的文件权限是 0644，已存在时 OpenFile 不会改 mode，显式收紧
+	_ = os.Chmod(p.Log, 0o600)
 	defer logFile.Close()
 
 	cmd := exec.Command(p.XrayBin, "run", "-c", p.Config)
@@ -201,16 +204,23 @@ func restartXray(p Paths) {
 // superviseLoop 看护循环：xray 挂了拉起；日志超 5MB 裁剪保留末尾 1MB。
 func superviseLoop(p Paths) {
 	for {
-		if xrayPid(p) == 0 {
-			logf("检测到 xray 未在运行，重新拉起")
-			if err := startXray(p); err != nil {
-				logf("拉起失败: %v", err)
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					logf("看护循环发生 panic（已恢复）：%v", r)
+				}
+			}()
+			if xrayPid(p) == 0 {
+				logf("检测到 xray 未在运行，重新拉起")
+				if err := startXray(p); err != nil {
+					logf("拉起失败: %v", err)
+				}
 			}
-		}
 
-		if st, err := os.Stat(p.Log); err == nil && st.Size() > 5*1024*1024 {
-			trimLogTail(p.Log, 1024*1024)
-		}
+			if st, err := os.Stat(p.Log); err == nil && st.Size() > 5*1024*1024 {
+				trimLogTail(p.Log, 1024*1024)
+			}
+		}()
 
 		time.Sleep(10 * time.Second)
 	}
@@ -225,7 +235,7 @@ func trimLogTail(path string, keep int64) {
 	if int64(len(b)) <= keep {
 		return
 	}
-	_ = atomicWriteFile(path, b[int64(len(b))-keep:], 0o644)
+	_ = atomicWriteFile(path, b[int64(len(b))-keep:], 0o600)
 }
 
 // xrayTest 语法校验新配置（成功返回 nil）。
