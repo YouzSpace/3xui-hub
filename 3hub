@@ -383,7 +383,9 @@ render_nginx_conf() {
         proxy_set_header X-Forwarded-Proto $scheme;
     }
 
-    location ~* \.(env|git) {
+    # 按路径拦扫描探测（2026-12-16）：请求到不了 Go，operation_logs 不再被 404 灌满
+    # 只收通用扫描特征（不绑定具体业务路径）；敏感后缀的备份文件一并挡掉。
+    location ~* (\.env|\.git|wp-|config\.json|phpmyadmin|\.bak$|\.sql$|\.old$) {
         return 404;
     }'
 
