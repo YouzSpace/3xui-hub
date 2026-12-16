@@ -531,6 +531,7 @@ CREATE TABLE `tutorials` (
   `title` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
   `category` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '默认',
   `content` longtext COLLATE utf8mb4_unicode_ci NOT NULL,
+  `icon` varchar(512) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '文档图标：内置名称或图片链接，空=自动匹配',
   `sort` int NOT NULL DEFAULT '0',
   `enabled` tinyint(1) NOT NULL DEFAULT '1',
   `created_at` timestamp NULL DEFAULT NULL,

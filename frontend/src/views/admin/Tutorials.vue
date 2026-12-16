@@ -7,23 +7,43 @@
  *   - 字母排序：组标题旁的按钮，按标题 localeCompare 写回 sort（用户端同步变）
  *   - 两种方式改的都是同一个 sort 字段，用户端顺序立即生效
  */
-import { ref, computed, onMounted } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { ref, computed, onMounted, watch } from 'vue'
 import { adminApi } from '@/api/admin'
 import { useToast } from '@/components/ui/Toast.vue'
-import Icon from '@/components/ui/Icon.vue'
-import { marked } from 'marked'
-import DOMPurify from 'dompurify'
+import DocIcon from '@/components/user/docs/DocIcon.vue'
+import DocItemIcon from '@/components/user/docs/DocItemIcon.vue'
+import {
+  categoryIconName,
+  excerptFromMarkdown,
+  groupTutorials,
+  normalizeCategory,
+  renderTutorialMarkdown,
+} from '@/utils/tutorialDocs'
 
-const route = useRoute()
-const router = useRouter()
 const toast = useToast()
+
+const ICON_PRESETS = [
+  { name: 'bookOpen', label: '文档' },
+  { name: 'home', label: '首页' },
+  { name: 'compass', label: '入门' },
+  { name: 'helpCircle', label: '问题' },
+  { name: 'shieldCheck', label: '安全' },
+  { name: 'globe', label: '网络' },
+  { name: 'layers', label: '客户端' },
+  { name: 'monitor', label: '电脑' },
+  { name: 'smartphone', label: '手机' },
+  { name: 'terminal', label: '命令行' },
+  { name: 'server', label: '服务' },
+  { name: 'wifi', label: '连接' },
+]
 
 const tutorials = ref([])
 const editing = ref(null) // null = 列表，{} = 新建/编辑
-const form = ref({ title: '', content: '', sort: 0, enabled: true })
+const form = ref({ title: '', category: '', content: '', sort: 0, enabled: true, icon: '' })
 const saving = ref(false)
 const saved = ref(false)
+/** 新建文档时：分类变化会自动续排到该分类末尾；用户手动改过 sort 后不再覆盖。 */
+const newSortTouched = ref(false)
 /** 编辑页预览：按钮切换整页「编辑 ⇄ 预览」（预览时隐藏编辑器，只看渲染结果） */
 const previewMode = ref(false)
 /** 拖拽状态：draggingId = 正被拖的教程 id；overId = 当前悬停目标 id */
@@ -45,19 +65,15 @@ const load = async () => {
  * 无分类的归到「默认」组，不丢数据。
  */
 const grouped = computed(() => {
-  const map = new Map()
-  for (const t of tutorials.value) {
-    const cat = (t.category || '').trim() || '默认'
-    if (!map.has(cat)) map.set(cat, [])
-    map.get(cat).push(t)
-  }
-  return Array.from(map.entries())
-    .map(([category, items]) => {
-      const sorted = items.slice().sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0) || a.id - b.id)
-      return { category, items: sorted, minSort: sorted.length ? (sorted[0].sort ?? 0) : 0 }
-    })
-    .sort((a, b) => a.minSort - b.minSort)
+  return groupTutorials(tutorials.value).map((group) => ({
+    category: group.label,
+    items: group.items,
+    minSort: group.minSort,
+  }))
 })
+
+const totalDocs = computed(() => tutorials.value.length)
+const enabledDocs = computed(() => tutorials.value.filter((item) => item.enabled).length)
 
 /** 现有分类清单（分类输入框的 datalist 建议；去重 + 排除空）。 */
 const categoryOptions = computed(() => {
@@ -72,23 +88,52 @@ const categoryOptions = computed(() => {
 /** Markdown 实时预览（与用户端 TutorialDetail 同一渲染链：marked + DOMPurify）。 */
 const previewHtml = computed(() => {
   if (!form.value.content?.trim()) return '<p class="tut-preview-empty">（暂无内容，先输入再点预览）</p>'
-  return DOMPurify.sanitize(marked.parse(form.value.content))
+  return renderTutorialMarkdown(form.value.content).html
 })
 
+const nextSortForCategory = (rawCategory) => {
+  const category = String(rawCategory || '').trim()
+  if (!category) return 0
+  const existing = grouped.value.find((group) => group.category === normalizeCategory(category))
+  if (existing?.items.length) {
+    return Math.max(...existing.items.map((item) => Number(item.sort) || 0)) + 10
+  }
+  return (grouped.value.length + 1) * 100 + 10
+}
+
+watch(
+  () => form.value.category,
+  (category) => {
+    if (!editing.value || editing.value.id || newSortTouched.value) return
+    form.value.sort = nextSortForCategory(category)
+  }
+)
 
 const openNew = () => {
   editing.value = {}
+  previewMode.value = false
+  newSortTouched.value = false
   // 分类留空：不预填「默认」，避免下拉列表里出现一个根本不存在的分类（用户 2026-11-06 定）
-  form.value = { title: '', category: '', content: '', sort: 0, enabled: true }
+  form.value = { title: '', category: '', content: '', sort: 0, enabled: true, icon: '' }
 }
 
 const openEdit = (t) => {
   editing.value = t
-  form.value = { title: t.title, category: t.category || '默认', content: t.content, sort: t.sort, enabled: t.enabled }
+  previewMode.value = false
+  newSortTouched.value = false
+  form.value = {
+    title: t.title,
+    category: t.category || '默认',
+    content: t.content,
+    sort: t.sort,
+    enabled: t.enabled,
+    icon: t.icon || '',
+  }
 }
 
 const cancel = () => {
   editing.value = null
+  previewMode.value = false
 }
 
 const save = async () => {
@@ -174,6 +219,7 @@ const remove = async (t) => {
           content: t.content,
           sort: t.sort ?? 0,
           enabled: t.enabled !== false,
+          icon: t.icon || '',
         })
         await load()
         toast.success('已恢复')
@@ -294,19 +340,30 @@ onMounted(load)
 
 <template>
   <div class="tut">
-    <!-- 列表 -->
     <template v-if="!editing">
-      <div class="tut-header">
-        <div class="tut-header-left">
-          <button class="tut-add-btn" @click="openGroupSort"><Icon name="edit" :size="14" /> 分类排序</button>
-          <button class="tut-add-btn" @click="openNew"><Icon name="edit" :size="14" /> 新建教程</button>
+      <header class="tut-header">
+        <div class="tut-header-copy">
+          <h2 class="tut-title">文档管理</h2>
+          <p class="tut-summary">
+            <span>{{ totalDocs }} 篇教程</span>
+            <span aria-hidden="true">·</span>
+            <span>{{ grouped.length }} 个分类</span>
+            <span aria-hidden="true">·</span>
+            <span>{{ enabledDocs }} 篇已启用</span>
+          </p>
         </div>
-      </div>
+        <div class="tut-header-actions">
+          <button class="tut-btn tut-btn--ghost" @click="openGroupSort">
+            <DocIcon name="list" :size="15" />
+            分类排序
+          </button>
+          <button class="tut-btn tut-btn--primary" @click="openNew">
+            <DocIcon name="plus" :size="15" />
+            新建教程
+          </button>
+        </div>
+      </header>
 
-      <!-- 按分类分组：组间按分类名拼音升序，组内按 sort 升序（见 computed grouped）。
-           组内条目可拖拽排序（HTML5 原生，落定即写 sort）；
-           分类大标题（组）本身也可拖拽排序——拖组标题行整组移动，写回每组第一篇的 sort 维度（组间序）。
-           组间序的实现：分类无独立字段，以组内最小 sort 归一化重写全组（组间拖动后整组 sort 平移）。 -->
       <div v-if="grouped.length" class="tut-groups" :class="{ 'is-reordering': reordering }">
         <section
           v-for="g in grouped"
@@ -321,22 +378,37 @@ onMounted(load)
           @dragend="onGroupDragEnd"
         >
           <header class="tut-group-head">
-            <span class="tut-drag-handle" aria-hidden="true">⠿</span>
-            <span class="tut-group-name">{{ g.category }}</span>
-            <span class="tut-group-count">{{ g.items.length }} 篇</span>
+            <span class="tut-drag-handle" title="拖拽调整分类顺序" aria-hidden="true">
+              <DocIcon name="grip" :size="16" />
+            </span>
+            <span class="tut-group-icon">
+              <DocIcon :name="categoryIconName(g.category)" :size="17" />
+            </span>
+            <div class="tut-group-copy">
+              <span class="tut-group-name">{{ g.category }}</span>
+              <span class="tut-group-count">{{ g.items.length }} 篇</span>
+            </div>
             <button
               class="tut-sort-btn"
               title="按标题字母/拼音排序（用户端顺序同步变）"
               :disabled="reordering"
               @click.stop="sortByTitle(g)"
-            >A→Z</button>
+            >
+              <DocIcon name="list" :size="12" />
+              A→Z
+            </button>
           </header>
+
           <div class="tut-list">
             <div
               v-for="t in g.items"
               :key="t.id"
               class="tut-item"
-              :class="{ 'is-dragging': draggingId === t.id, 'is-over': overId === t.id && draggingId !== t.id }"
+              :class="{
+                'is-dragging': draggingId === t.id,
+                'is-over': overId === t.id && draggingId !== t.id,
+                'is-disabled': !t.enabled,
+              }"
               draggable="true"
               @dragstart="onDragStart(t)"
               @dragenter.prevent="onDragEnter(t)"
@@ -344,98 +416,217 @@ onMounted(load)
               @drop.prevent="onDrop(g)"
               @dragend="onDragEnd"
             >
+              <span class="tut-drag-handle" title="拖拽调整文档顺序" aria-hidden="true">
+                <DocIcon name="grip" :size="16" />
+              </span>
+              <span class="tut-item-icon">
+                <DocItemIcon :doc="t" :size="19" />
+              </span>
               <div class="tut-item-info">
-                <span class="tut-drag-handle" aria-hidden="true">⠿</span>
-                <span class="tut-item-title">{{ t.title }}</span>
-                <span class="tut-item-sort">排序: {{ t.sort }}</span>
+                <div class="tut-item-title-row">
+                  <span class="tut-item-title">{{ t.title }}</span>
+                  <span class="tut-item-sort">排序: {{ t.sort }}</span>
+                </div>
+                <p v-if="excerptFromMarkdown(t.content, 78)" class="tut-item-excerpt">
+                  {{ excerptFromMarkdown(t.content, 78) }}
+                </p>
               </div>
               <div class="tut-item-actions">
-                <button class="tut-toggle" :class="{ 'tut-toggle--on': t.enabled }" @click="toggleEnabled(t)">
+                <button
+                  class="tut-toggle"
+                  :class="{ 'tut-toggle--on': t.enabled }"
+                  :aria-pressed="t.enabled"
+                  @click="toggleEnabled(t)"
+                >
                   {{ t.enabled ? '已启用' : '已禁用' }}
                 </button>
-                <button class="tut-icon-btn" @click="openEdit(t)"><Icon name="edit" :size="16" /></button>
-                <button class="tut-icon-btn tut-icon-btn--danger" @click="remove(t)"><Icon name="trash" :size="16" /></button>
+                <button class="tut-icon-btn" title="编辑" aria-label="编辑" @click="openEdit(t)">
+                  <DocIcon name="edit" :size="16" />
+                </button>
+                <button
+                  class="tut-icon-btn tut-icon-btn--danger"
+                  title="删除"
+                  aria-label="删除"
+                  @click="remove(t)"
+                >
+                  <DocIcon name="trash" :size="16" />
+                </button>
               </div>
             </div>
           </div>
         </section>
       </div>
-      <p v-else class="tut-empty">暂无教程</p>
+
+      <div v-else class="tut-empty">
+        <span class="tut-empty-icon">
+          <DocIcon name="fileText" :size="24" />
+        </span>
+        <p>暂无教程</p>
+        <button class="tut-btn tut-btn--primary" @click="openNew">
+          <DocIcon name="plus" :size="15" />
+          新建教程
+        </button>
+      </div>
     </template>
 
-    <!-- 编辑：返回在左、标题在右（与用户端二级页头部方向一致） -->
     <template v-else>
-      <div class="tut-header">
-        <button class="tut-back-btn" @click="cancel"><Icon name="chevron-left" :size="14" /> 返回</button>
+      <div class="tut-editor-head">
+        <button class="tut-back-btn" @click="cancel">
+          <DocIcon name="chevronLeft" :size="15" />
+          返回
+        </button>
         <h2 class="tut-title">{{ editing.id ? '编辑教程' : '新建教程' }}</h2>
       </div>
 
-      <div class="tut-form">
-        <div class="tut-field-row2">
-          <div class="tut-field tut-field--grow">
-            <label class="tut-label">标题</label>
-            <input v-model="form.title" class="tut-input" placeholder="如：Clash 使用教程" />
-          </div>
-          <div class="tut-field tut-field--cat">
-            <label class="tut-label">分类（可选已有或输入新的，必填）</label>
-            <input v-model="form.category" class="tut-input" list="tut-category-options" placeholder="如：安卓系列" />
-            <datalist id="tut-category-options">
-              <option v-for="c in categoryOptions" :key="c" :value="c" />
-            </datalist>
-          </div>
+      <div class="tut-form-grid" :class="{ 'is-preview': previewMode }">
+        <div class="tut-editor-main">
+          <section class="tut-card">
+            <div class="tut-field-row2">
+              <div class="tut-field tut-field--grow">
+                <label class="tut-label">标题</label>
+                <input v-model="form.title" class="tut-input" placeholder="如：Clash 使用教程" />
+              </div>
+              <div class="tut-field tut-field--cat">
+                <label class="tut-label">分类（可选已有或输入新的，必填）</label>
+                <input
+                  v-model="form.category"
+                  class="tut-input"
+                  list="tut-category-options"
+                  placeholder="如：安卓系列"
+                />
+                <datalist id="tut-category-options">
+                  <option v-for="c in categoryOptions" :key="c" :value="c" />
+                </datalist>
+              </div>
+            </div>
+          </section>
+
+          <section class="tut-card tut-card--content">
+            <div class="tut-content-head">
+              <label class="tut-label">内容（Markdown）</label>
+              <button
+                type="button"
+                class="tut-preview-btn"
+                :class="{ 'is-active': previewMode }"
+                @click="previewMode = !previewMode"
+              >
+                <DocIcon v-if="!previewMode" name="eye" :size="14" />
+                {{ previewMode ? '← 返回编辑' : '预览' }}
+              </button>
+            </div>
+            <textarea
+              v-if="!previewMode"
+              v-model="form.content"
+              class="tut-textarea"
+              rows="20"
+              placeholder="# 教程标题&#10;&#10;正文内容..."
+            />
+            <div v-else class="tut-preview tut-preview--full" v-html="previewHtml"></div>
+          </section>
         </div>
-        <div class="tut-field">
-          <label class="tut-label">组内排序（数字越小越靠前；手机上改这个数字即可调组内顺序）</label>
-          <input v-model.number="form.sort" type="number" class="tut-input tut-input--sm" />
-        </div>
-        <div class="tut-field">
-          <div class="tut-content-head">
-            <label class="tut-label">内容（Markdown）</label>
-            <button
-              type="button"
-              class="tut-preview-btn"
-              :class="{ 'is-active': previewMode }"
-              @click="previewMode = !previewMode"
-            >{{ previewMode ? '← 返回编辑' : '预览' }}</button>
-          </div>
-          <textarea v-if="!previewMode" v-model="form.content" class="tut-textarea" rows="20" placeholder="# 教程标题&#10;&#10;正文内容..." />
-          <div v-else class="tut-preview tut-preview--full" v-html="previewHtml"></div>
-        </div>
-        <div class="tut-field tut-field--row">
-          <label class="tut-label">启用</label>
-          <label class="tut-switch">
-            <input type="checkbox" v-model="form.enabled" />
-            <span class="tut-switch-slider"></span>
-          </label>
-        </div>
-        <div class="tut-actions">
-          <button class="tut-save-btn" :class="{ 'is-success': saved }" :disabled="saving || saved" @click="save">
-            <span v-if="saved" class="tut-save-check" aria-hidden="true">✓</span>
-            {{ saving ? '保存中...' : saved ? '已保存' : '保存' }}
-          </button>
-          <button class="tut-cancel-btn" @click="cancel">取消</button>
-        </div>
+
+        <aside class="tut-editor-side">
+          <section class="tut-card tut-settings-card">
+            <div class="tut-field">
+              <label class="tut-label">文档图标（可选）</label>
+              <div class="tut-icon-field">
+                <span class="tut-icon-preview">
+                  <DocItemIcon v-if="form.icon" :doc="form" :size="22" />
+                  <DocIcon v-else name="folder" :size="22" />
+                </span>
+                <input
+                  v-model.trim="form.icon"
+                  class="tut-input"
+                  placeholder="留空自动匹配，或填 bookOpen / 图片链接"
+                />
+              </div>
+              <div class="tut-icon-presets" role="list" aria-label="内置图标">
+                <button
+                  v-for="preset in ICON_PRESETS"
+                  :key="preset.name"
+                  type="button"
+                  class="tut-icon-preset"
+                  :class="{ 'is-active': form.icon === preset.name }"
+                  :title="preset.name"
+                  @click="form.icon = form.icon === preset.name ? '' : preset.name"
+                >
+                  <DocIcon :name="preset.name" :size="18" colorful />
+                  <span>{{ preset.label }}</span>
+                </button>
+              </div>
+              <p class="tut-field-hint">支持内置图标名（如 bookOpen、shieldCheck）或图片 URL，留空按标题自动匹配。</p>
+            </div>
+            <div class="tut-field">
+              <label class="tut-label">组内排序（数字越小越靠前；手机上改这个数字即可调组内顺序）</label>
+              <input
+                v-model.number="form.sort"
+                type="number"
+                class="tut-input tut-input--sm"
+                @input="newSortTouched = true"
+              />
+            </div>
+            <div class="tut-field tut-field--row">
+              <label class="tut-label">启用</label>
+              <label class="tut-switch">
+                <input v-model="form.enabled" type="checkbox" />
+                <span class="tut-switch-slider"></span>
+              </label>
+            </div>
+            <div class="tut-actions">
+              <button
+                class="tut-save-btn"
+                :class="{ 'is-success': saved }"
+                :disabled="saving || saved"
+                @click="save"
+              >
+                <span v-if="saved" class="tut-save-check" aria-hidden="true">✓</span>
+                {{ saving ? '保存中...' : saved ? '已保存' : '保存' }}
+              </button>
+              <button class="tut-cancel-btn" @click="cancel">取消</button>
+            </div>
+          </section>
+        </aside>
       </div>
     </template>
 
-    <!-- 分类排序弹层（居中卡片 + 遮罩，手机左右贴 12px 边；Teleport 到 body 不受页面滚动影响） -->
     <Teleport to="body">
-      <div v-if="groupSortOpen" class="tut-gsort-mask" @click.self="groupSortOpen = false">
+      <div
+        v-if="groupSortOpen"
+        class="tut-gsort-mask"
+        role="dialog"
+        aria-modal="true"
+        aria-label="分类排序"
+        @click.self="groupSortOpen = false"
+      >
         <div class="tut-gsort">
           <div class="tut-gsort-head">
-            <span class="tut-gsort-title">分类排序（数字越小越靠前）</span>
+            <div>
+              <span class="tut-gsort-title">分类排序（数字越小越靠前）</span>
+              <p class="tut-gsort-sub">{{ groupSortItems.length }} 个分类</p>
+            </div>
             <button class="tut-sort-btn" @click="sortGroupByTitle">A→Z</button>
           </div>
-          <div v-for="(it, i) in groupSortItems" :key="it.category" class="tut-gsort-row">
-            <input
-              v-model.number="it.order"
-              type="number"
-              class="tut-input tut-input--sm tut-gsort-order"
-              @change="onGroupOrderInput"
-            />
-            <span class="tut-gsort-name">{{ it.category }}</span>
-            <button class="tut-gsort-move" :disabled="i === 0" @click="moveGroupSort(i, -1)">↑</button>
-            <button class="tut-gsort-move" :disabled="i === groupSortItems.length - 1" @click="moveGroupSort(i, 1)">↓</button>
+          <div class="tut-gsort-list">
+            <div v-for="(it, i) in groupSortItems" :key="it.category" class="tut-gsort-row">
+              <input
+                v-model.number="it.order"
+                type="number"
+                class="tut-input tut-input--sm tut-gsort-order"
+                aria-label="分类排序序号"
+                @change="onGroupOrderInput"
+              />
+              <span class="tut-gsort-icon">
+                <DocIcon :name="categoryIconName(it.category)" :size="16" />
+              </span>
+              <span class="tut-gsort-name">{{ it.category }}</span>
+              <button class="tut-gsort-move" :disabled="i === 0" aria-label="上移" @click="moveGroupSort(i, -1)">↑</button>
+              <button
+                class="tut-gsort-move"
+                :disabled="i === groupSortItems.length - 1"
+                aria-label="下移"
+                @click="moveGroupSort(i, 1)"
+              >↓</button>
+            </div>
           </div>
           <div class="tut-gsort-actions">
             <button class="tut-cancel-btn" @click="groupSortOpen = false">取消</button>

@@ -7,7 +7,8 @@ import Toast from '@/components/ui/Toast.vue'
 import { useToast } from '@/components/ui/Toast.vue'
 // 全局确认弹窗：和 Toast 一样只挂一次，任何页面 useConfirm() 都能 await 到结果
 import { ConfirmHost } from '@/composables/useConfirm'
-import { provide, ref, onMounted } from 'vue'
+import { computed, provide, ref, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
 import { useSiteConfigStore } from '@/stores/siteConfig'
 import { version } from '../package.json'
 
@@ -15,7 +16,9 @@ import { version } from '../package.json'
 provide('toast', useToast())
 
 const siteConfig = useSiteConfigStore()
+const route = useRoute()
 const appReady = ref(false)
+const hideVersion = computed(() => route.name === 'user-tutorials' || route.name === 'user-tutorial')
 onMounted(async () => {
   siteConfig.fetch() // 不 await，后台加载
   // 短暂显示 loading 后立即渲染页面
@@ -30,7 +33,7 @@ onMounted(async () => {
   <RouterView v-else />
   <Toast />
   <ConfirmHost />
-  <div class="app-version">v{{ version }}</div>
+  <div v-if="!hideVersion" class="app-version">v{{ version }}</div>
 </template>
 
 <style src="@/assets/styles/base/app.css"></style>
