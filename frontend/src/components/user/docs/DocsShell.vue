@@ -86,6 +86,26 @@ const toggleSidebar = () => {
   }
 }
 
+const closeMobileMenu = () => {
+  mobileMenuOpen.value = false
+}
+
+let drawerTouchStart = null
+const onDrawerTouchStart = (event) => {
+  const touch = event.touches?.[0]
+  drawerTouchStart = touch ? { x: touch.clientX, y: touch.clientY } : null
+}
+const onDrawerTouchEnd = (event) => {
+  if (!drawerTouchStart) return
+  const touch = event.changedTouches?.[0]
+  const start = drawerTouchStart
+  drawerTouchStart = null
+  if (!touch) return
+  const dx = touch.clientX - start.x
+  const dy = touch.clientY - start.y
+  if (dx < -60 && Math.abs(dy) < 48) closeMobileMenu()
+}
+
 let narrowMedia = null
 const syncNarrow = (event) => {
   narrow.value = event?.matches ?? narrowMedia?.matches ?? false
@@ -100,13 +120,11 @@ const openAnnouncement = () => {
   router.push({ name: 'user-announcement' })
 }
 
-const tocOpen = ref(false)
 const activeTocId = ref('')
 const scrollToHeading = (id) => {
   const target = document.getElementById(id)
   if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' })
   activeTocId.value = id
-  tocOpen.value = false
 }
 
 let ticking = false
@@ -195,6 +213,10 @@ const onGlobalKeydown = (event) => {
     closeSearch()
     return
   }
+  if (event.key === 'Escape' && mobileMenuOpen.value) {
+    closeMobileMenu()
+    return
+  }
   const target = event.target
   const isTyping = target instanceof HTMLElement && (
     target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable
@@ -218,8 +240,8 @@ watch(
   () => nextTick(updateActiveToc),
   { deep: true }
 )
-watch(searchOpen, (open) => {
-  document.body.style.overflow = open ? 'hidden' : ''
+watch([searchOpen, mobileMenuOpen], ([search, menu]) => {
+  document.body.style.overflow = search || (narrow.value && menu) ? 'hidden' : ''
 })
 
 onMounted(() => {
@@ -275,74 +297,105 @@ onBeforeUnmount(() => {
           class="doc-mobile-menu-btn"
           :aria-label="mobileMenuOpen ? '关闭文档导航' : '打开文档导航'"
           :aria-expanded="mobileMenuOpen"
-          @click="mobileMenuOpen = !mobileMenuOpen"
+          @click="toggleSidebar"
         >
           <DocIcon :name="mobileMenuOpen ? 'x' : 'menu'" :size="20" />
         </button>
       </div>
 
-      <div class="doc-sidebar-options">
-        <button type="button" class="doc-search-trigger" aria-label="搜索文档" @click="openSearch">
-          <DocIcon name="search" :size="15" />
-          <span class="doc-search-label">搜索</span>
-          <span class="doc-search-keys"><kbd>Ctrl</kbd><kbd>K</kbd></span>
-        </button>
-      </div>
-
-      <nav class="doc-sidebar-nav" aria-label="文档分类">
-        <ul>
-          <li>
-            <RouterLink
-              to="/dashboard/tutorials"
-              class="doc-nav-item doc-nav-home"
-              :class="{ active: activeId == null }"
-            >
-              <DocIcon name="home" :size="18" colorful />
-              <span class="doc-nav-title">文档首页</span>
-            </RouterLink>
-          </li>
-          <li
-            v-for="group in groups"
-            :key="group.label"
-            class="doc-nav-group"
-            :class="{ expanded: isGroupExpanded(group.label), 'has-active': activeCategory === group.label }"
+      <div
+        class="doc-sidebar-body"
+        @touchstart.passive="onDrawerTouchStart"
+        @touchend.passive="onDrawerTouchEnd"
+      >
+        <div class="doc-drawer-head">
+          <RouterLink to="/dashboard/tutorials" class="doc-brand" @click="closeMobileMenu">
+            <span class="doc-brand-mark">
+              <img v-if="siteConfig.logo" :src="siteConfig.logo" alt="" class="doc-brand-img" />
+              <DocIcon v-else name="bookOpen" :size="18" />
+            </span>
+            <span>{{ brandTitle }}</span>
+          </RouterLink>
+          <button
+            type="button"
+            class="doc-drawer-close"
+            aria-label="关闭文档导航"
+            @click="closeMobileMenu"
           >
-            <button
-              type="button"
-              class="doc-nav-label"
-              :aria-expanded="isGroupExpanded(group.label)"
-              @click="toggleGroup(group.label)"
-            >
-              <DocIcon :name="categoryIconName(group.label)" :size="18" colorful />
-              <span class="doc-nav-title">{{ group.label }}</span>
-              <span class="doc-nav-chevron">
-                <DocIcon name="chevronRight" :size="14" />
-              </span>
-            </button>
-            <ul v-show="isGroupExpanded(group.label)" class="doc-submenu">
-              <li v-for="doc in group.items" :key="doc.id">
-                <RouterLink
-                  :to="`/dashboard/tutorial/${doc.id}`"
-                  class="doc-nav-item doc-nav-child"
-                  :class="{ active: Number(activeId) === Number(doc.id) }"
-                >
-                  <DocItemIcon :doc="doc" :size="16" colorful />
-                  <span class="doc-nav-title">{{ doc.title }}</span>
-                </RouterLink>
-              </li>
-            </ul>
-          </li>
-        </ul>
-      </nav>
+            <DocIcon name="x" :size="20" />
+          </button>
+        </div>
 
-      <div class="doc-sidebar-bottom">
-        <RouterLink to="/dashboard" class="doc-nav-item doc-nav-back">
-          <DocIcon name="logOut" :size="17" />
-          <span class="doc-nav-title">返回 {{ siteTitle }} 控制台</span>
-          <DocIcon name="externalLink" :size="14" />
-        </RouterLink>
+        <div class="doc-sidebar-options">
+          <button type="button" class="doc-search-trigger" aria-label="搜索文档" @click="openSearch">
+            <DocIcon name="search" :size="15" />
+            <span class="doc-search-label">搜索</span>
+            <span class="doc-search-keys"><kbd>Ctrl</kbd><kbd>K</kbd></span>
+          </button>
+        </div>
+
+        <nav class="doc-sidebar-nav" aria-label="文档分类">
+          <ul>
+            <li>
+              <RouterLink
+                to="/dashboard/tutorials"
+                class="doc-nav-item doc-nav-home"
+                :class="{ active: activeId == null }"
+              >
+                <DocIcon name="home" :size="18" colorful />
+                <span class="doc-nav-title">文档首页</span>
+              </RouterLink>
+            </li>
+            <li
+              v-for="group in groups"
+              :key="group.label"
+              class="doc-nav-group"
+              :class="{ expanded: isGroupExpanded(group.label), 'has-active': activeCategory === group.label }"
+            >
+              <button
+                type="button"
+                class="doc-nav-label"
+                :aria-expanded="isGroupExpanded(group.label)"
+                @click="toggleGroup(group.label)"
+              >
+                <DocIcon :name="categoryIconName(group.label)" :size="18" colorful />
+                <span class="doc-nav-title">{{ group.label }}</span>
+                <span class="doc-nav-chevron">
+                  <DocIcon name="chevronRight" :size="14" />
+                </span>
+              </button>
+              <ul v-show="isGroupExpanded(group.label)" class="doc-submenu">
+                <li v-for="doc in group.items" :key="doc.id">
+                  <RouterLink
+                    :to="`/dashboard/tutorial/${doc.id}`"
+                    class="doc-nav-item doc-nav-child"
+                    :class="{ active: Number(activeId) === Number(doc.id) }"
+                  >
+                    <DocItemIcon :doc="doc" :size="16" colorful />
+                    <span class="doc-nav-title">{{ doc.title }}</span>
+                  </RouterLink>
+                </li>
+              </ul>
+            </li>
+          </ul>
+        </nav>
+
+        <div class="doc-sidebar-bottom">
+          <RouterLink to="/dashboard" class="doc-nav-item doc-nav-back">
+            <DocIcon name="logOut" :size="17" />
+            <span class="doc-nav-title">返回 {{ siteTitle }} 控制台</span>
+            <DocIcon name="externalLink" :size="14" />
+          </RouterLink>
+        </div>
       </div>
     </aside>
+
+    <div
+      v-if="narrow && mobileMenuOpen"
+      class="doc-drawer-backdrop"
+      aria-hidden="true"
+      @click="closeMobileMenu"
+    ></div>
 
     <div class="doc-main-wrapper">
       <header class="doc-page-header">
@@ -438,16 +491,7 @@ onBeforeUnmount(() => {
             </nav>
           </main>
 
-          <aside v-if="toc.length" class="doc-toc" :class="{ 'is-open': tocOpen }">
-            <button
-              type="button"
-              class="doc-toc-mobile-trigger"
-              :aria-expanded="tocOpen"
-              @click="tocOpen = !tocOpen"
-            >
-              <span>本页目录</span>
-              <DocIcon name="chevronDown" :size="16" />
-            </button>
+          <aside v-if="toc.length" class="doc-toc">
             <div class="doc-toc-title">本页目录</div>
             <nav class="doc-toc-list" aria-label="本页目录">
               <a
