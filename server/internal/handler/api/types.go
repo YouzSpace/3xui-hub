@@ -70,6 +70,7 @@ type Tutorial struct {
 	Content   string
 	Sort      int64
 	Enabled   bool
+	Icon      string
 	CreatedAt sql.NullTime
 }
 

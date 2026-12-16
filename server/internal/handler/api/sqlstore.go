@@ -236,18 +236,20 @@ const tutorialCategory = `COALESCE(NULLIF(TRIM(category), ''), '默认')`
 func scanTutorial(row interface{ Scan(...any) error }) (*Tutorial, error) {
 	var t Tutorial
 	var enabled int
-	err := row.Scan(&t.ID, &t.Title, &t.Category, &t.Content, &t.Sort, &enabled, &t.CreatedAt)
+	var icon sql.NullString
+	err := row.Scan(&t.ID, &t.Title, &t.Category, &t.Content, &t.Sort, &enabled, &icon, &t.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
 	t.Enabled = enabled != 0
+	t.Icon = icon.String
 	return &t, nil
 }
 
 // EnabledTutorials 对齐 GET /api/tutorials：只取 enabled，按 sort 升序、id 降序。
 func (s *sqlStore) EnabledTutorials(ctx context.Context) ([]Tutorial, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, title, `+tutorialCategory+` AS category, content, sort, enabled, created_at
+		`SELECT id, title, `+tutorialCategory+` AS category, content, sort, enabled, icon, created_at
 		 FROM tutorials WHERE enabled = 1 ORDER BY sort ASC, id DESC`)
 	if err != nil {
 		return nil, err
@@ -267,7 +269,7 @@ func (s *sqlStore) EnabledTutorials(ctx context.Context) ([]Tutorial, error) {
 
 func (s *sqlStore) TutorialByID(ctx context.Context, id uint64) (*Tutorial, error) {
 	return scanTutorial(s.db.QueryRowContext(ctx,
-		`SELECT id, title, `+tutorialCategory+` AS category, content, sort, enabled, created_at
+		`SELECT id, title, `+tutorialCategory+` AS category, content, sort, enabled, icon, created_at
 		 FROM tutorials WHERE id = ?`, id))
 }
 

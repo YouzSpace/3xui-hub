@@ -412,6 +412,8 @@ func ensureSchema(db *sql.DB) error {
 		{"user_traffic_daily_archive", "user_name", "varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '归档时的用户名（用户行可能随后删除）'"},
 		// 重置流量订单已加流量标记：下单/回调重复或并发时只加一次流量（AddResetTraffic 幂等闸门）。
 		{"orders", "reset_traffic_applied", "int NOT NULL DEFAULT 0 COMMENT '重置流量已加次数（仅0时允许加，幂等）'"},
+		// 单篇文档自定义图标：内置图标名或图片链接，空值继续按标题/分类自动匹配。
+		{"tutorials", "icon", "varchar(512) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '文档图标：内置名称或图片链接，空=自动匹配'"},
 	}
 	for _, c := range columns {
 		if err := ensureColumn(db, c.table, c.column, c.definition); err != nil {
@@ -553,7 +555,7 @@ func ensureSchema(db *sql.DB) error {
 //
 // 只在「结构又变了」时改：由负责该次变更的人把它调成当天的 yyyymmdd，
 // 老版本的行保留在 schema_version 里作为升级历史。
-const schemaVersion = "20261213"
+const schemaVersion = "20261216"
 
 // ensureIndex 幂等加索引。
 //

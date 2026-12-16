@@ -34,6 +34,7 @@ func (h *Handler) handleTutorials(c *gin.Context) {
 			"title", t.Title,
 			"category", t.Category,
 			"content", t.Content,
+			"icon", t.Icon,
 			"created_at", nullableEloquentTime(t.CreatedAt),
 		))
 	}
@@ -79,6 +80,7 @@ func (h *Handler) handleTutorialDetail(c *gin.Context) {
 		"id", t.ID,
 		"title", t.Title,
 		"content", t.Content,
+		"icon", t.Icon,
 		"created_at", nullableEloquentTime(t.CreatedAt),
 	))
 }
