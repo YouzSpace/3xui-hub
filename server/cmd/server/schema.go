@@ -523,7 +523,7 @@ func ensureSchema(db *sql.DB) error {
 		}
 	}
 
-	// 版本记录：只记「这一版结构已经跑过」，不做迁移框架（没有 up/down、不回滚）。
+	// 版本记录：只记「这一版结构已经跑过」。
 	// 用 INSERT IGNORE + version 主键做幂等闸门：重复启动不会改 applied_at，
 	// 也不会多出行；将来结构再变时把 schemaVersion 调成新值，旧行自然留在表里
 	// 当升级历史。老用户升级后第一次启动就会补上这张表和一行记录。
@@ -531,19 +531,13 @@ func ensureSchema(db *sql.DB) error {
 		version varchar(32) NOT NULL COMMENT '结构版本',
 		applied_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '该版本首次落库时间',
 		PRIMARY KEY (version)
-	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='结构版本记录（只记版本，不做迁移）'`); err != nil {
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='结构版本记录'`); err != nil {
 		return fmt.Errorf("建结构版本表失败: %w", err)
 	}
-	// 存量名单口径升级：把历史上按「可见性」回填、但其实不能正常使用的用户清掉。
-	// 只在 schemaVersion 首次落库时跑一次，避免每次启动都扫表；失败不写版本，下次启动重试。
-	var versionApplied int
-	if err := db.QueryRow("SELECT COUNT(*) FROM schema_version WHERE version = ?", schemaVersion).Scan(&versionApplied); err != nil {
-		return fmt.Errorf("检查结构版本失败: %w", err)
-	}
-	if versionApplied == 0 {
-		if err := cleanupNodeGroupLegacy(db); err != nil {
-			return err
-		}
+	// 一次性数据迁移与结构版本解耦：纯加列升级不会重复触发旧数据修正；
+	// 每条迁移成功后记入 data_migrations，失败下次启动自动重试。
+	if err := runDataMigrations(db, builtinDataMigrations()); err != nil {
+		return err
 	}
 	if _, err := db.Exec("INSERT IGNORE INTO schema_version (version) VALUES (?)", schemaVersion); err != nil {
 		return fmt.Errorf("写结构版本失败: %w", err)
