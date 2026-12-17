@@ -7,7 +7,9 @@ import (
 	"database/sql"
 	"fmt"
 
+	"controlhub-server/internal/driver/xray"
 	"controlhub-server/internal/groupdispatch"
+	"controlhub-server/internal/uservisibility"
 )
 
 // VisibleNodeIDs 返回「按该用户当前套餐的组级下发范围，该用户可见的节点 id 集合」。
@@ -54,6 +56,10 @@ func (c *Collector) VisibleNodeIDs(ctx context.Context, userID uint64) (map[int6
 // （例如 US11 只给勾了家宽的人 3 条家宽入站，其他 2 条普通入站是均衡组的）。
 // 只按节点放行会把同机全部入站都下发给这个人（越权）。
 func (c *Collector) VisibleInboundIDs(ctx context.Context, userID uint64) (map[int64]map[int64]bool, error) {
+	return c.visibleInboundIDs(ctx, userID, false)
+}
+
+func (c *Collector) visibleInboundIDs(ctx context.Context, userID uint64, enabledNodesOnly bool) (map[int64]map[int64]bool, error) {
 	scope, err := groupdispatch.LoadScope(ctx, c.db, userID)
 	if err != nil {
 		return nil, fmt.Errorf("读取套餐组级范围失败: %w", err)
@@ -66,11 +72,15 @@ func (c *Collector) VisibleInboundIDs(ctx context.Context, userID uint64) (map[i
 	if err != nil {
 		return nil, err
 	}
-	rows, err := c.db.QueryContext(ctx, `
+	query := `
 		SELECT xi.id, xi.node_id, xi.region_id, n.region_id, n.dispatch_mode
 		FROM xray_inbounds xi
 		JOIN nodes n ON n.id = xi.node_id
-		WHERE xi.enabled = 1`)
+		WHERE xi.enabled = 1`
+	if enabledNodesOnly {
+		query += ` AND n.enabled = 1`
+	}
+	rows, err := c.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("查询可见入站失败: %w", err)
 	}
@@ -105,6 +115,84 @@ func (c *Collector) VisibleInboundIDs(ctx context.Context, userID uint64) (map[i
 		out[nodeID][inboundID] = true
 	}
 	return out, rows.Err()
+}
+
+// PlanInboundIDs 返回用户当前套餐/绑定对应的入站范围，不因账号停用、到期或超量清空。
+//
+// 用于改套餐/迁移前抓旧范围：旧套餐可能曾下发过 client，即使此刻配额已用尽，
+// 降级/换绑时也需要把旧入站回收干净。
+func (c *Collector) PlanInboundIDs(ctx context.Context, userID uint64) (uservisibility.Scope, error) {
+	user, err := c.loadUser(ctx, int64(userID))
+	if err != nil {
+		return nil, err
+	}
+	if user == nil || !user.PlanID.Valid {
+		return uservisibility.Scope{}, nil
+	}
+	return c.planInboundIDsForUser(ctx, userID, *user, false)
+}
+
+// TargetInboundIDs 返回用户此刻真正应保留的入站目标集合。
+//
+// 无套餐、账号停用、到期、超量或用户不存在时返回空集合，绝不复用 LoadScope 的
+// “无套餐=不受限”口径，否则会把无套餐用户重新推到全部节点。
+func (c *Collector) TargetInboundIDs(ctx context.Context, userID uint64) (uservisibility.Scope, error) {
+	user, err := c.loadUser(ctx, int64(userID))
+	if err != nil {
+		return nil, err
+	}
+	if user == nil || !user.Enabled || !user.PlanID.Valid || banReasonAt(*user, c.now()) != "" {
+		return uservisibility.Scope{}, nil
+	}
+	return c.planInboundIDsForUser(ctx, userID, *user, true)
+}
+
+func (c *Collector) planInboundIDsForUser(ctx context.Context, userID uint64, user userRow, enabledNodesOnly bool) (uservisibility.Scope, error) {
+	var planID int64
+	err := c.db.QueryRowContext(ctx, "SELECT id FROM plans WHERE id = ?", user.PlanID.Int64).Scan(&planID)
+	if err == sql.ErrNoRows {
+		return uservisibility.Scope{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("确认用户套餐是否存在失败: %w", err)
+	}
+	raw, err := c.visibleInboundIDs(ctx, userID, enabledNodesOnly)
+	if err != nil {
+		return nil, err
+	}
+	out := make(uservisibility.Scope, len(raw))
+	for nodeID, set := range raw {
+		out[nodeID] = set
+	}
+	return out, nil
+}
+
+// UserInboundScopeForNodes 返回指定节点上全部“支持按用户热增删”的启用入站。
+//
+// 用于改绑/迁移无法在改库前逐用户抓快照的场景：只构造来源节点的旧范围，
+// 不会把“全部节点”当成旧范围。
+func (c *Collector) UserInboundScopeForNodes(ctx context.Context, nodeIDs []int64) (uservisibility.Scope, error) {
+	out := uservisibility.Scope{}
+	source := &xraySource{c: c}
+	for _, nodeID := range nodeIDs {
+		if nodeID <= 0 {
+			continue
+		}
+		inbounds, err := source.EnabledInbounds(ctx, nodeID)
+		if err != nil {
+			return nil, err
+		}
+		set := map[int64]bool{}
+		for _, ib := range inbounds {
+			if xray.InboundSupportsUsers(ib) {
+				set[ib.ID] = true
+			}
+		}
+		if len(set) > 0 {
+			out[nodeID] = set
+		}
+	}
+	return out, nil
 }
 
 // userDefaultAccessSet 返回该用户「默认组可见性」的节点集合：user_nodes 绑定 ∪ node_group_legacy 存量名单。

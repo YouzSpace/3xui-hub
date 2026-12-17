@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+
+	"controlhub-server/internal/uservisibility"
 )
 
 // ---- present ----
@@ -426,6 +428,17 @@ func (d *UserDomain) userUpdate(c *gin.Context) {
 		dispatchAllChanged = b != u.DispatchAll
 	}
 
+	planChanged := !samePlanID(oldPlanID, newPlanID)
+	var oldVisibility uservisibility.Scope
+	if d.captureVisibility != nil && (planChanged || dispatchAllChanged) {
+		var capErr error
+		oldVisibility, capErr = d.captureVisibility(ctxOf(c), u.ID)
+		if capErr != nil {
+			d.failServer(c, "读取用户旧可见范围", capErr)
+			return
+		}
+	}
+
 	if err := d.users.UpdateUser(ctxOf(c), u.ID, patch); err != nil {
 		if d.noRowsToNotFound(c, err) {
 			return
@@ -440,7 +453,6 @@ func (d *UserDomain) userUpdate(c *gin.Context) {
 		return
 	}
 
-	planChanged := !samePlanID(oldPlanID, newPlanID)
 	if planChanged {
 		// 切换套餐：重算流量/到期（同步），节点侧 client 交给后台异步任务。
 		//
@@ -467,25 +479,38 @@ func (d *UserDomain) userUpdate(c *gin.Context) {
 			full = after
 		}
 		if d.delivery != nil {
-			if err := d.delivery.Dispatch(ctxOf(c), u.ID); err != nil {
+			if err := d.dispatchVisibilityChange(c, u.ID, uservisibility.Change{
+				OldScope:      oldVisibility,
+				SyncRetained:  true,
+				EnsureEnabled: true,
+			}); err != nil {
 				// 入队失败（队列未就绪 / DB 异常）：退回同步下发，宁可慢也不能不生效。
 				d.logger.Printf("admin 切换套餐：后台下发入队失败，回退同步 user=%d: %v", u.ID, err)
-				d.deliverPlanChangeSync(c, full)
+				d.deliverPlanChangeSync(c, full, uservisibility.Change{
+					OldScope:      oldVisibility,
+					SyncRetained:  true,
+					EnsureEnabled: true,
+				})
 			}
 		} else {
-			d.deliverPlanChangeSync(c, full)
+			d.deliverPlanChangeSync(c, full, uservisibility.Change{
+				OldScope:      oldVisibility,
+				SyncRetained:  true,
+				EnsureEnabled: true,
+			})
 		}
 	}
 	// 仅「全节点下发」调试开关变化（没换套餐）：重下发一遍——打开时推到所有节点，
 	// 关闭时按正常可见范围收敛。
 	if dispatchAllChanged && !planChanged {
+		change := uservisibility.Change{OldScope: oldVisibility}
 		if d.delivery != nil {
-			if err := d.delivery.Dispatch(ctxOf(c), u.ID); err != nil {
+			if err := d.dispatchVisibilityChange(c, u.ID, change); err != nil {
 				d.logger.Printf("admin 切换全节点下发：后台下发入队失败，回退同步 user=%d: %v", u.ID, err)
-				d.deliverPlanChangeSync(c, full)
+				d.deliverPlanChangeSync(c, full, change)
 			}
 		} else {
-			d.deliverPlanChangeSync(c, full)
+			d.deliverPlanChangeSync(c, full, change)
 		}
 	}
 	if enabledTouched && u.Enabled != *patch.Enabled {
@@ -498,14 +523,30 @@ func (d *UserDomain) userUpdate(c *gin.Context) {
 	d.success(c, presentUser(full, true), "更新成功")
 }
 
-// deliverPlanChangeSync 是「后台队列不可用」时的同步兜底：下发 client → 开 client
+func (d *UserDomain) dispatchVisibilityChange(c *gin.Context, userID uint64, change uservisibility.Change) error {
+	if enhanced, ok := d.delivery.(UserChangeDelivery); ok {
+		return enhanced.DispatchChange(ctxOf(c), userID, change)
+	}
+	if d.delivery == nil {
+		return nil
+	}
+	return d.delivery.Dispatch(ctxOf(c), userID)
+}
+
+// deliverPlanChangeSync 是「后台队列不可用」时的同步兜底：差集回收 → 下发 → 开 client
 // （含清 traffic_disabled_at 的记账）。
-func (d *UserDomain) deliverPlanChangeSync(c *gin.Context, full *UserRow) {
+func (d *UserDomain) deliverPlanChangeSync(c *gin.Context, full *UserRow, change uservisibility.Change) {
 	// ⚠️ 必须下发「重读出来的完整行」。这里以前手搓 UserRow{ID,Email,UUID,Protocol}，
 	// PlanID=nil、Enabled=false、TrafficLimit=0 全是零值，provision 于是把节点上的
 	// client 写成 enable=false + totalGB=0 —— 后台给人换套餐，反而把已经连不上的人
 	// 写得更死（线上 ch_user_84 在 JP1/US1/US3/MYKL1 四台全中）。
-	if err := d.ops.ProvisionUser(ctxOf(c), full); err != nil {
+	var err error
+	if reconciler, ok := d.ops.(UserVisibilityOps); ok {
+		err = reconciler.ReconcileUserVisibility(ctxOf(c), full, change)
+	} else {
+		err = d.ops.ProvisionUser(ctxOf(c), full)
+	}
+	if err != nil {
 		d.logger.Printf("admin 切换套餐后 provision 失败: %v", err)
 	}
 	// 兜底：换套餐本身就是「让这个人重新可用」的明确动作，顺手按面板意图开一次。

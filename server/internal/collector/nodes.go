@@ -3,8 +3,8 @@ package collector
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -335,4 +335,32 @@ func (c *Collector) NodeDrivers(ctx context.Context) ([]NodeDriver, error) {
 		out = append(out, NodeDriver{NodeID: n.ID, Xray: c.xrayDriver(n)})
 	}
 	return out, nil
+}
+
+// NodeDriversForIDs 按节点 ID 构造驱动（含已停用节点），供定向回收旧 client 使用。
+func (c *Collector) NodeDriversForIDs(ctx context.Context, ids []int64) ([]NodeDriver, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	args := make([]any, 0, len(ids))
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	placeholders := "(" + strings.TrimPrefix(strings.Repeat(",?", len(ids)), ",") + ")"
+	rows, err := c.db.QueryContext(ctx,
+		"SELECT "+nodeColumns+" FROM nodes WHERE id IN "+placeholders+" ORDER BY id", args...)
+	if err != nil {
+		return nil, fmt.Errorf("查询指定节点失败: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]NodeDriver, 0, len(ids))
+	for rows.Next() {
+		n, err := scanNode(rows)
+		if err != nil {
+			return nil, fmt.Errorf("读取指定节点失败: %w", err)
+		}
+		out = append(out, NodeDriver{NodeID: n.ID, Xray: c.xrayDriver(n)})
+	}
+	return out, rows.Err()
 }

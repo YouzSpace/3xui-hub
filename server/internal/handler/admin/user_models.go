@@ -10,6 +10,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"controlhub-server/internal/uservisibility"
 )
 
 // UserRow 是用户域读取的一行（plan 信息来自 LEFT JOIN plans）。
@@ -236,6 +238,16 @@ type UserDelivery interface {
 	Dispatch(ctx context.Context, userID uint64) error
 }
 
+// UserChangeDelivery 是携带旧可见快照的增强下发入口。
+type UserChangeDelivery interface {
+	DispatchChange(ctx context.Context, userID uint64, change uservisibility.Change) error
+}
+
+// UserVisibilityOps 是支持“旧范围回收 + 新范围同步”的节点操作扩展。
+type UserVisibilityOps interface {
+	ReconcileUserVisibility(ctx context.Context, user *UserRow, change uservisibility.Change) error
+}
+
 // UserDeps 是 NewUserDomain 的依赖清单。
 type UserDeps struct {
 	// Store / Users 是同一个 AdminUserStore（Store 为兼容旧命名）。
@@ -245,6 +257,8 @@ type UserDeps struct {
 	// Delivery 把「换套餐后的节点下发」交给后台异步任务（可空：为空则退回同步下发）。
 	// 接口在这里声明、由 cmd/server 注入，admin 包不 import internal/task。
 	Delivery UserDelivery
+	// CaptureVisibility 在改库前抓取用户旧可见入站快照（可空：单测跳过）。
+	CaptureVisibility func(ctx context.Context, userID uint64) (uservisibility.Scope, error)
 	// AssignNodes 建号 / 换套餐后按地区给用户绑 1 台节点（默认组每人 1 台）。
 	// 与支付链路的自动分配是同一个 scheduler 实现，由 cmd/server 注入（可空：跳过分配）。
 	//

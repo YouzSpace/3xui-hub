@@ -42,6 +42,10 @@ func moveUser(ctx context.Context, ex execer, userID uint64, fromNodeID, toNodeI
 		return false, nil
 	}
 	if _, err := ex.ExecContext(ctx,
+		"DELETE FROM node_group_legacy WHERE user_id = ? AND node_id = ?", userID, fromNodeID); err != nil {
+		return false, fmt.Errorf("清理用户 %d 在源节点 %d 的存量名单失败: %w", userID, fromNodeID, err)
+	}
+	if _, err := ex.ExecContext(ctx,
 		"UPDATE users SET updated_at = NOW() WHERE id = ?", userID); err != nil {
 		return false, fmt.Errorf("更新用户 %d 的 updated_at 失败: %w", userID, err)
 	}

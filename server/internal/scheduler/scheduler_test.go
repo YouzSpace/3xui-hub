@@ -312,3 +312,19 @@ func (f *fakeLocker) lastCall() (string, time.Duration) {
 	}
 	return f.keys[len(f.keys)-1], f.ttls[len(f.ttls)-1]
 }
+
+type moveHookCall struct {
+	UserID uint64
+	From   int64
+	To     int64
+}
+
+type recordingMoveHook struct {
+	calls []moveHookCall
+	err   error
+}
+
+func (h *recordingMoveHook) UserMoved(_ context.Context, userID uint64, from, to int64) error {
+	h.calls = append(h.calls, moveHookCall{UserID: userID, From: from, To: to})
+	return h.err
+}

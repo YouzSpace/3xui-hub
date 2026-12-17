@@ -714,6 +714,17 @@ func (s *Service) Dispatch(ctx context.Context, task *Task, onlyKeys []string) e
 				Action:  action,
 				Domain:  task.MetaStr("domain"),
 			})
+		case TypeUserDelivery:
+			if task.SubjectID == nil {
+				return fmt.Errorf("用户下发任务缺少 subject_id")
+			}
+			s.enqueue(JobPayload{
+				Kind:    JobUserDelivery,
+				TaskID:  task.ID,
+				ItemKey: key,
+				UserID:  task.SubjectID,
+				Meta:    task.Meta,
+			})
 		default:
 			return fmt.Errorf("不支持任务类型：%s", task.Type)
 		}

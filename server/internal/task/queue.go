@@ -2,6 +2,7 @@ package task
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"strconv"
@@ -49,6 +50,8 @@ type JobPayload struct {
 	// Action / Domain 是 domain_action 的 meta.action / meta.domain。
 	Action string
 	Domain *string
+	// Meta 是任务行持久化的 meta（用户下发用它携带旧可见快照，手工重试不丢）。
+	Meta json.RawMessage
 	// ReleaseCount 是节点锁竞争时已重新入队的次数（PHP 的 $releaseCount）。
 	ReleaseCount int
 

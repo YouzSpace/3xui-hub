@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"testing"
 )
 
@@ -173,6 +174,68 @@ func TestBalanceSkipsUnlimitedAndUnavailableNodes(t *testing.T) {
 	for _, mv := range plan {
 		if mv.FromNodeID != 602 || mv.ToNodeID != 605 {
 			t.Fatalf("计划应该是 602 → 605，实际 %+v", mv)
+		}
+	}
+}
+
+func TestBalanceHookDispatchesInsteadOfBumping(t *testing.T) {
+	s, db := newTestScheduler(t, nil)
+
+	addRegion(t, db, 71, "定向均衡", 1)
+	addNode(t, db, 711, 71, 1, true, "online")
+	addNode(t, db, 712, 71, 10, true, "online")
+	addUsers(t, db, 1, 2, "2020-01-01 00:00:00")
+	bindUsers(t, db, 711, 1, 2)
+	mustExec(t, db, "INSERT INTO node_group_legacy (node_id, user_id) VALUES (711, 1), (711, 2)")
+	seedDriverConfig(t, db, 711, `{"config_version":5}`)
+	seedDriverConfig(t, db, 712, `{"config_version":5}`)
+
+	hook := &recordingMoveHook{}
+	s.SetMoveHook(hook)
+	moved, _, err := s.Balance(context.Background(), 71, false, 1)
+	if err != nil {
+		t.Fatalf("均衡失败: %v", err)
+	}
+	if moved != 1 {
+		t.Fatalf("应搬 1 人，实际 %d", moved)
+	}
+	want := []moveHookCall{{UserID: 1, From: 711, To: 712}}
+	if len(hook.calls) != 1 || hook.calls[0] != want[0] {
+		t.Fatalf("hook 调用错误: got=%+v want=%+v", hook.calls, want)
+	}
+	for _, nodeID := range []int64{711, 712} {
+		if got := driverConfigVersion(t, db, nodeID); got != 5 {
+			t.Fatalf("定向下发成功不应 bump 节点 %d，实际 version=%d", nodeID, got)
+		}
+	}
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM node_group_legacy WHERE node_id = 711 AND user_id = 1"); n != 0 {
+		t.Fatalf("已迁用户必须清掉源节点存量名单，实际 %d 行", n)
+	}
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM node_group_legacy WHERE node_id = 711 AND user_id = 2"); n != 1 {
+		t.Fatalf("未迁用户源节点存量名单必须保留，实际 %d 行", n)
+	}
+}
+
+func TestBalanceHookFailureFallsBackToBump(t *testing.T) {
+	s, db := newTestScheduler(t, nil)
+
+	addRegion(t, db, 72, "失败兜底", 1)
+	addNode(t, db, 721, 72, 1, true, "online")
+	addNode(t, db, 722, 72, 10, true, "online")
+	addUsers(t, db, 1, 2, "2020-01-01 00:00:00")
+	bindUsers(t, db, 721, 1, 2)
+	seedDriverConfig(t, db, 721, `{"config_version":5}`)
+	seedDriverConfig(t, db, 722, `{"config_version":5}`)
+
+	hookErr := errors.New("queue unavailable")
+	s.SetMoveHook(&recordingMoveHook{err: hookErr})
+	moved, _, err := s.Balance(context.Background(), 72, false, 1)
+	if moved != 1 || !errors.Is(err, hookErr) {
+		t.Fatalf("hook 失败应保留迁移并返回错误，实际 moved=%d err=%v", moved, err)
+	}
+	for _, nodeID := range []int64{721, 722} {
+		if got := driverConfigVersion(t, db, nodeID); got != 6 {
+			t.Fatalf("hook 失败后节点 %d 应 bump 到 6，实际 %d", nodeID, got)
 		}
 	}
 }

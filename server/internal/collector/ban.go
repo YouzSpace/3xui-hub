@@ -273,8 +273,7 @@ func (c *Collector) toggleClientWith(ctx context.Context, userID int64, enable, 
 	//（US11 只有勾了家宽的 3 条入站归该用户；同机另 2 条普通入站属于别人的均衡组）。
 	visInbounds, visErr := c.VisibleInboundIDs(ctx, uint64(userID))
 	if visErr != nil {
-		c.logf_("查询可见入站失败，退回全节点开关 user=%d: %v", userID, visErr)
-		visInbounds = nil
+		return out, fmt.Errorf("查询可见入站失败，拒绝全节点开关 user=%d: %w", userID, visErr)
 	}
 	sem := make(chan struct{}, toggleConcurrency)
 	for _, node := range reachable {

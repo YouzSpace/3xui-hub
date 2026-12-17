@@ -38,6 +38,17 @@ func (c *toggleFakeConn) QueryContext(_ context.Context, query string, args []dr
 	switch {
 	case strings.Contains(query, "SELECT protocol FROM users WHERE id"):
 		return &toggleFakeRows{cols: []string{"protocol"}, vals: [][]driver.Value{{st.protocol}}}, nil
+	case strings.Contains(query, "SELECT p.plan_grants, p.include_local"):
+		return &toggleFakeRows{
+			cols: []string{"plan_grants", "include_local"},
+			vals: [][]driver.Value{{"null", int64(1)}},
+		}, nil
+	case strings.Contains(query, "SELECT dispatch_all FROM users WHERE id"):
+		return &toggleFakeRows{cols: []string{"dispatch_all"}, vals: [][]driver.Value{{int64(0)}}}, nil
+	case strings.Contains(query, "SELECT id, strict FROM regions"):
+		return &toggleFakeRows{cols: []string{"id", "strict"}}, nil
+	case strings.Contains(query, "SELECT node_id FROM user_nodes WHERE user_id = ?"):
+		return &toggleFakeRows{cols: []string{"node_id"}}, nil
 	case strings.Contains(query, "uuid, protocol, plan_id"):
 		// xraySource.UserByID：xray 驱动下发前读用户行。
 		cols := []string{"id", "uuid", "protocol", "plan_id", "enabled", "traffic_limit", "expired_at"}

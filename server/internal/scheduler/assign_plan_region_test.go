@@ -1,16 +1,12 @@
 package scheduler
 
-// 套餐绑定地区（#地区功能-15）集成测试：真连 MySQL，独立库 ch_region15_*，自建自删。
+// 套餐分组与默认组绑定集成测试：真连 MySQL，独立库 ch_region15_*，自建自删。
 //
 // 覆盖的语义：
-//   - 套餐 region_ids=NULL（老套餐）→ 每个地区都分（与升级前完全一致）；
-//   - region_ids=[1] / [1,2] → 只在这些地区里分；
-//   - 换套餐 [1,2] → [1]：PrunePlanRegions 只解除 2 号地区的绑定，1 号保留；
-//   - 老节点（region_id IS NULL）不受套餐地区限制，清理时也不碰；
-//   - 不限地区的套餐调 PrunePlanRegions 一条都不删。
-//
-// 变异测试靶子（去掉即必须变红）：assign.go 里 unboundRegions 的 `if restricted { ... }`
-// 分支去掉 → TestRegion15PlanRegionSingleRegion 会分到全部 3 个地区。
+//   - 普通/合并套餐照常给每个默认组分配 1 台；
+//   - 纯严格套餐不分配；换到纯严格套餐会清空默认组绑定；
+//   - 含本地节点的套餐换套餐保留仍有效的原节点绑定，不因废弃 region_ids 误删；
+//   - 严格组、缺节点上的无效绑定会被清理。
 
 import (
 	"context"
@@ -272,9 +268,9 @@ func TestPruneClearsBindingsForIsolatedPlan(t *testing.T) {
 	}
 }
 
-// ─────────── 换套餐到合并套餐：旧绑定清空 → 重新分配（2026-12-14 口径） ───────────
+// ─────────── 换套餐到合并套餐：仍有效的默认组绑定保留，不换机 ───────────
 
-func TestPruneClearsBindingsForMergedPlanOnPlanChange(t *testing.T) {
+func TestPrunePreservesBindingsForMergedPlanOnPlanChange(t *testing.T) {
 	s, db := newPlanRegionScheduler(t, "tomerged")
 
 	addRegion(t, db, 1, "香港", 1)
@@ -291,29 +287,31 @@ func TestPruneClearsBindingsForMergedPlanOnPlanChange(t *testing.T) {
 	}
 	equalInt64s(t, boundRegions(t, db, 905), []int64{1, 2}, "换套餐前的绑定")
 
-	// 换到合并套餐（勾严格组 + 含本地）→ 旧绑定全部清空，再由 Assign 重新分配。
+	// 换到合并套餐（勾严格组 + 含本地）→ 默认组范围不变，绑定原样保留。
 	addMergedPlan(t, db, 32, 9)
 	mustExec(t, db, "UPDATE users SET plan_id = ? WHERE id = ?", 32, 905)
 	pruned, err := s.PrunePlanRegions(context.Background(), 905)
 	if err != nil {
 		t.Fatalf("清理失败: %v", err)
 	}
-	if pruned != 2 {
-		t.Fatalf("换套餐应清掉旧绑定 2 条，实际 %d 条", pruned)
+	if pruned != 0 {
+		t.Fatalf("同默认组换套餐不应清绑定，实际清理 %d 条", pruned)
 	}
-	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes WHERE user_id = 905"); n != 0 {
-		t.Fatalf("绑定应清空，实际 %d 行", n)
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes WHERE user_id = 905 AND node_id IN (101, 201)"); n != 2 {
+		t.Fatalf("原节点绑定应保留，实际 %d 行", n)
 	}
-	// 紧接着 assign 会按新套餐重新分回每个默认组 1 台。
+	// 紧接着 assign 不会为已绑定地区重复分配，也不会换到同组其它机器。
 	if _, err := s.Assign(context.Background(), 905); err != nil {
-		t.Fatalf("重新分配失败: %v", err)
+		t.Fatalf("再次分配失败: %v", err)
 	}
-	equalInt64s(t, boundRegions(t, db, 905), []int64{1, 2}, "重新分配后应仍覆盖两个默认组")
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes WHERE user_id = 905 AND node_id IN (101, 201)"); n != 2 {
+		t.Fatalf("再次分配后仍应保留原节点，实际 %d 行", n)
+	}
 }
 
-// ─────────── 普通套餐：换套餐同样清旧绑定 → 重新分配（2026-12-14 口径） ───────────
+// ─────────── 普通套餐：不限地区且含本地，旧绑定全部保留 ───────────
 
-func TestPruneClearsBindingsForPlainPlanOnPlanChange(t *testing.T) {
+func TestPrunePreservesBindingsForPlainPlanOnPlanChange(t *testing.T) {
 	s, db := newPlanRegionScheduler(t, "plainprune")
 
 	addRegion(t, db, 1, "香港", 1)
@@ -328,10 +326,159 @@ func TestPruneClearsBindingsForPlainPlanOnPlanChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("清理失败: %v", err)
 	}
-	if pruned != 2 {
-		t.Fatalf("换套餐应清两条旧绑定，实际 %d 条", pruned)
+	if pruned != 0 {
+		t.Fatalf("普通套餐仍允许原地区，不应清绑定，实际 %d 条", pruned)
 	}
-	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes WHERE user_id = 906"); n != 0 {
-		t.Fatalf("绑定应清空，实际 %d 行", n)
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes WHERE user_id = 906"); n != 2 {
+		t.Fatalf("绑定应原样保留，实际 %d 行", n)
+	}
+}
+
+func TestPruneIgnoresLegacyRegionIDsAndKeepsOriginalNodes(t *testing.T) {
+	s, db := newPlanRegionScheduler(t, "keepallowednode")
+
+	addRegion(t, db, 1, "香港", 1)
+	addRegion(t, db, 2, "日本", 2)
+	addNode(t, db, 101, 1, 100, true, "online")
+	addNode(t, db, 102, 1, 100, true, "online")
+	addNode(t, db, 201, 2, 100, true, "online")
+	addPlan(t, db, 51)
+	mustExec(t, db, "UPDATE plans SET region_ids = '[1]' WHERE id = 51")
+	addUserWithPlan(t, db, 907, 51)
+	mustExec(t, db, "INSERT INTO user_nodes (user_id, node_id) VALUES (907, 102), (907, 201)")
+	mustExec(t, db, "INSERT INTO node_group_legacy (node_id, user_id) VALUES (102, 907), (201, 907)")
+
+	pruned, err := s.PrunePlanRegions(context.Background(), 907)
+	if err != nil {
+		t.Fatalf("清理失败: %v", err)
+	}
+	if pruned != 0 {
+		t.Fatalf("废弃 region_ids 不应误删有效绑定，实际删除 %d 条", pruned)
+	}
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes WHERE user_id = 907 AND node_id = 102"); n != 1 {
+		t.Fatalf("原地区 1 的节点 102 必须保留，实际 %d", n)
+	}
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM node_group_legacy WHERE user_id = 907 AND node_id = 102"); n != 1 {
+		t.Fatalf("允许地区的存量名单应保留，实际 %d", n)
+	}
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes WHERE user_id = 907 AND node_id = 201"); n != 1 {
+		t.Fatalf("原地区 2 的节点 201 必须保留，实际 %d", n)
+	}
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM node_group_legacy WHERE user_id = 907 AND node_id = 201"); n != 1 {
+		t.Fatalf("原地区 2 的存量名单必须保留，实际 %d", n)
+	}
+
+	if _, err := s.Assign(context.Background(), 907); err != nil {
+		t.Fatalf("再次分配失败: %v", err)
+	}
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes WHERE user_id = 907 AND node_id = 102"); n != 1 {
+		t.Fatalf("再次分配后不能把原节点 102 换成 101，实际 %d", n)
+	}
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes WHERE user_id = 907"); n != 2 {
+		t.Fatalf("最终应保留原来的两条绑定，实际 %d", n)
+	}
+}
+
+func TestPruneDropsStrictAndMissingNodeBindings(t *testing.T) {
+	s, db := newPlanRegionScheduler(t, "dropstrict")
+
+	addRegion(t, db, 1, "香港", 1)
+	addRegion(t, db, 9, "美国静态", 9)
+	mustExec(t, db, "UPDATE regions SET strict = 1 WHERE id = 9")
+	addNode(t, db, 101, 1, 100, true, "online")
+	addNode(t, db, 901, 9, 100, true, "online")
+	addPlan(t, db, 61)
+	addUserWithPlan(t, db, 909, 61)
+	mustExec(t, db, "INSERT INTO user_nodes (user_id, node_id) VALUES (909, 101), (909, 901), (909, 999)")
+	mustExec(t, db, "INSERT INTO node_group_legacy (node_id, user_id) VALUES (101, 909), (901, 909), (999, 909)")
+
+	pruned, err := s.PrunePlanRegions(context.Background(), 909)
+	if err != nil {
+		t.Fatalf("清理失败: %v", err)
+	}
+	if pruned != 2 {
+		t.Fatalf("应只删除严格组与缺节点绑定，实际删除 %d 条", pruned)
+	}
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes WHERE user_id = 909 AND node_id = 101"); n != 1 {
+		t.Fatalf("默认组节点绑定应保留，实际 %d", n)
+	}
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes WHERE user_id = 909 AND node_id <> 101"); n != 0 {
+		t.Fatalf("严格组与缺节点绑定应清掉，实际剩 %d", n)
+	}
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM node_group_legacy WHERE user_id = 909 AND node_id = 101"); n != 1 {
+		t.Fatalf("默认组存量名单应保留，实际 %d", n)
+	}
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM node_group_legacy WHERE user_id = 909 AND node_id <> 101"); n != 0 {
+		t.Fatalf("严格组与缺节点的存量名单应清掉，实际剩 %d", n)
+	}
+}
+
+func TestPruneClearsBindingsWhenUserHasNoPlan(t *testing.T) {
+	s, db := newPlanRegionScheduler(t, "noplanprune")
+
+	addRegion(t, db, 1, "香港", 1)
+	addNode(t, db, 101, 1, 100, true, "online")
+	addUserWithPlan(t, db, 908, 0)
+	mustExec(t, db, "INSERT INTO user_nodes (user_id, node_id) VALUES (908, 101)")
+	mustExec(t, db, "INSERT INTO node_group_legacy (node_id, user_id) VALUES (101, 908)")
+
+	pruned, err := s.PrunePlanRegions(context.Background(), 908)
+	if err != nil {
+		t.Fatalf("清理失败: %v", err)
+	}
+	if pruned != 1 {
+		t.Fatalf("无套餐应清掉 1 条绑定，实际 %d 条", pruned)
+	}
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM node_group_legacy WHERE user_id = 908"); n != 0 {
+		t.Fatalf("无套餐应清空存量名单，实际 %d", n)
+	}
+}
+
+func TestPruneClearsBindingsWhenPlanExcludesLocal(t *testing.T) {
+	s, db := newPlanRegionScheduler(t, "nolocalprune")
+
+	addRegion(t, db, 1, "香港", 1)
+	addNode(t, db, 101, 1, 100, true, "online")
+	addPlan(t, db, 62)
+	mustExec(t, db, "UPDATE plans SET include_local = 0 WHERE id = 62")
+	addUserWithPlan(t, db, 910, 62)
+	mustExec(t, db, "INSERT INTO user_nodes (user_id, node_id) VALUES (910, 101)")
+	mustExec(t, db, "INSERT INTO node_group_legacy (node_id, user_id) VALUES (101, 910)")
+
+	pruned, err := s.PrunePlanRegions(context.Background(), 910)
+	if err != nil {
+		t.Fatalf("清理失败: %v", err)
+	}
+	if pruned != 1 {
+		t.Fatalf("不含本地节点应清掉 1 条绑定，实际 %d 条", pruned)
+	}
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM user_nodes WHERE user_id = 910"); n != 0 {
+		t.Fatalf("默认组绑定应清空，实际剩 %d", n)
+	}
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM node_group_legacy WHERE user_id = 910"); n != 0 {
+		t.Fatalf("存量名单应清空，实际剩 %d", n)
+	}
+}
+
+func TestBindingPrunePolicyKeepsOnlyEffectiveDefaultBindings(t *testing.T) {
+	missingNode := sql.NullInt64{}
+	node := sql.NullInt64{Int64: 101, Valid: true}
+
+	cases := []struct {
+		name         string
+		node         sql.NullInt64
+		regionStrict bool
+		want         bool
+	}{
+		{"缺节点", missingNode, false, false},
+		{"严格组不靠绑定", node, true, false},
+		{"默认组保留", node, false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := defaultBindingAllowed(tc.node, tc.regionStrict); got != tc.want {
+				t.Fatalf("defaultBindingAllowed=%v，期望 %v", got, tc.want)
+			}
+		})
 	}
 }

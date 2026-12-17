@@ -54,6 +54,8 @@ func (s *Scheduler) Migrate(ctx context.Context, fromNodeID, toNodeID int64, cou
 	count = limit
 
 	moved := 0
+	needsBump := false
+	var hookErrs []error
 	var lastUserID uint64
 	for {
 		want := migrateBatchSize
@@ -65,19 +67,45 @@ func (s *Scheduler) Migrate(ctx context.Context, fromNodeID, toNodeID int64, cou
 		}
 		userIDs, err := s.nodeUserIDsAfter(ctx, fromNodeID, lastUserID, want)
 		if err != nil {
+			if needsBump {
+				err = errors.Join(err, s.bumpMigratedNodes(ctx, fromNodeID, toNodeID))
+			}
+			if len(hookErrs) > 0 {
+				err = errors.Join(append(hookErrs, err)...)
+			}
 			return moved, err
 		}
 		if len(userIDs) == 0 {
 			break // 源节点已经搬空
 		}
-		n, err := s.migrateBatch(ctx, userIDs, fromNodeID, toNodeID)
+		movedIDs, err := s.migrateBatch(ctx, userIDs, fromNodeID, toNodeID)
 		if err != nil {
+			if needsBump {
+				err = errors.Join(err, s.bumpMigratedNodes(ctx, fromNodeID, toNodeID))
+			}
+			if len(hookErrs) > 0 {
+				err = errors.Join(append(hookErrs, err)...)
+			}
 			return moved, err
 		}
+		n := len(movedIDs)
 		moved += n
 		lastUserID = userIDs[len(userIDs)-1]
 		if s.onMigrateBatch != nil {
 			s.onMigrateBatch(n)
+		}
+		if s.moveHook == nil {
+			if n > 0 {
+				needsBump = true
+			}
+		} else {
+			for _, userID := range movedIDs {
+				if herr := s.moveHook.UserMoved(ctx, userID, fromNodeID, toNodeID); herr != nil {
+					hookErrs = append(hookErrs, fmt.Errorf("迁移定向下发 user=%d node=%d->%d 失败: %w",
+						userID, fromNodeID, toNodeID, herr))
+					needsBump = true
+				}
+			}
 		}
 		if len(userIDs) < want {
 			break // 这一批没取满，说明后面没有用户了
@@ -87,23 +115,34 @@ func (s *Scheduler) Migrate(ctx context.Context, fromNodeID, toNodeID int64, cou
 		}
 		select {
 		case <-ctx.Done():
-			return moved, ctx.Err()
+			cerr := ctx.Err()
+			if needsBump {
+				cerr = errors.Join(cerr, s.bumpMigratedNodes(context.Background(), fromNodeID, toNodeID))
+			}
+			if len(hookErrs) > 0 {
+				cerr = errors.Join(append(hookErrs, cerr)...)
+			}
+			return moved, cerr
 		case <-time.After(migrateBatchInterval):
 		}
 	}
 	// 老用户存量名单随迁（2026-12-14）：默认组节点整机退役（源节点绑定已全部搬空）时，
 	// 把该机上的存量名单搬到目标机 —— 存量是老用户保护，不搬的话老用户换机后就看不到新机了。
 	legacyMoved, legacyErr := s.moveLegacyWhenRetired(ctx, fromNodeID, toNodeID)
-	// 迁移后 bump（返工说明 3.4）：迁移只改 user_nodes，节点不会感知到配置变化。
-	// 两个节点各递增一次 config_version，让它们立刻重拉配置 —— 否则要等 5 分钟对账，
-	// 期间「旧机该删没删、新机该加没加」，用户可能连不上。
-	if moved > 0 || legacyMoved > 0 {
+	if legacyMoved > 0 {
+		needsBump = true
+	}
+	var bumpErr error
+	if needsBump {
 		if err := s.bumpMigratedNodes(ctx, fromNodeID, toNodeID); err != nil {
-			return moved, err
+			bumpErr = err
 		}
 	}
-	if legacyErr != nil {
-		return moved, legacyErr
+	var errs []error
+	errs = append(errs, hookErrs...)
+	errs = append(errs, legacyErr, bumpErr)
+	if err := errors.Join(errs...); err != nil {
+		return moved, err
 	}
 	return moved, nil
 }
@@ -245,31 +284,33 @@ func (s *Scheduler) bumpMigratedNodes(ctx context.Context, fromNodeID, toNodeID 
 }
 
 // migrateBatch 用一个事务搬一批用户（并写入这一批的迁移历史），整批成功或整批回滚。
-func (s *Scheduler) migrateBatch(ctx context.Context, userIDs []uint64, fromNodeID, toNodeID int64) (int, error) {
+func (s *Scheduler) migrateBatch(ctx context.Context, userIDs []uint64, fromNodeID, toNodeID int64) ([]uint64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, fmt.Errorf("开启迁移事务失败: %w", err)
+		return nil, fmt.Errorf("开启迁移事务失败: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	rows := make([]migrationRow, 0, len(userIDs))
+	movedIDs := make([]uint64, 0, len(userIDs))
 	for _, uid := range userIDs {
 		ok, err := moveUser(ctx, tx, uid, fromNodeID, toNodeID)
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
 		if !ok {
 			continue
 		}
 		rows = append(rows, migrationRow{userID: uid, fromNodeID: fromNodeID, toNodeID: toNodeID})
+		movedIDs = append(movedIDs, uid)
 	}
 	if err := insertMigrations(ctx, tx, reasonFailover, rows); err != nil {
-		return 0, err
+		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("提交迁移事务失败: %w", err)
+		return nil, fmt.Errorf("提交迁移事务失败: %w", err)
 	}
-	return len(rows), nil
+	return movedIDs, nil
 }
 
 // nodeUserIDsAfter 按 user_id 游标往后取某节点上的用户（keyset 分页）：

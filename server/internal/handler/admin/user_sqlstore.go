@@ -532,6 +532,10 @@ func (s *adminUserSQLStore) MoveUserNode(ctx context.Context, userID uint64, fro
 			`DELETE FROM user_nodes WHERE user_id = ? AND node_id = ?`, userID, fromNodeID); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM node_group_legacy WHERE user_id = ? AND node_id = ?`, userID, fromNodeID); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT IGNORE INTO user_nodes (user_id, node_id) VALUES (?, ?)`, userID, toNodeID); err != nil {

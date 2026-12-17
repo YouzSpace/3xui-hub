@@ -17,8 +17,11 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
+
+	"controlhub-server/internal/nodestore"
 )
 
 // migrationUndoWindow 是撤销的时间窗：只允许撤销最近 24 小时内的批次。
@@ -260,6 +263,35 @@ func (d *MigrationDomain) undoBatch(ctx context.Context, batchID string) (migrat
 	}
 	if err := tx.Commit(); err != nil {
 		return res, fmt.Errorf("提交撤销事务失败: %w", err)
+	}
+	if d.moveHook != nil {
+		safeBatchID := strings.ReplaceAll(strings.ReplaceAll(batchID, "\r", ""), "\n", "")
+		bumpNodes := map[int64]bool{}
+		for _, rec := range records {
+			nextNode := int64(0)
+			if rec.FromNodeID != nil {
+				nextNode = *rec.FromNodeID
+			}
+			if err := d.moveHook.UserMoved(ctx, uint64(rec.UserID), rec.ToNodeID, nextNode); err != nil {
+				d.logger.Printf("撤销批次 %s 后下发用户 %d 失败: %v", safeBatchID, rec.UserID, err)
+				bumpNodes[rec.ToNodeID] = true
+				if nextNode > 0 {
+					bumpNodes[nextNode] = true
+				}
+			}
+		}
+		if len(bumpNodes) > 0 {
+			ids := make([]int64, 0, len(bumpNodes))
+			for id := range bumpNodes {
+				ids = append(ids, id)
+			}
+			sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+			for _, nodeID := range ids {
+				if _, err := nodestore.BumpConfigVersion(ctx, d.db, nodeID, time.Now().UTC()); err != nil {
+					d.logger.Printf("撤销批次 %s 后节点 %d 兜底重拉失败: %v", safeBatchID, nodeID, err)
+				}
+			}
+		}
 	}
 	return res, nil
 }

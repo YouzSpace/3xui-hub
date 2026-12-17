@@ -7,6 +7,7 @@ import (
 
 	"controlhub-server/internal/driver/payment"
 	"controlhub-server/internal/tgbot"
+	"controlhub-server/internal/uservisibility"
 )
 
 // ---------------------------------------------------------------------------
@@ -278,6 +279,11 @@ type PanelSyncer interface {
 	DeliverUser(ctx context.Context, user *User) error
 }
 
+// PanelAccessSyncer 是携带旧可见快照的增强下发接缝。
+type PanelAccessSyncer interface {
+	DeliverUserAccess(ctx context.Context, user *User, change uservisibility.Change) error
+}
+
 // UserNodeAssigner 是「套餐生效后把用户分配到地区节点」的接缝（#地区功能-14）。
 //
 // 用函数字段而不是接口：真实实现是 *scheduler.Scheduler.Assign，签名里的返回类型
@@ -315,6 +321,8 @@ type PaymentServiceOptions struct {
 	HTTP payment.HTTPDoer
 	// Panel 为空时常驻副作用全部跳过（只记日志）。真实实现依赖 P5。
 	Panel PanelSyncer
+	// CaptureUserVisibility 在写新套餐前抓取旧可见快照。
+	CaptureUserVisibility func(ctx context.Context, userID uint64) (uservisibility.Scope, error)
 	// ProxyOrders 为空时代理订单只置 paid 不开通。
 	ProxyOrders ProxyOrderCompleter
 	// AssignUserNodes 在套餐生效后给用户分配地区节点（#地区功能-14）；为空时跳过。

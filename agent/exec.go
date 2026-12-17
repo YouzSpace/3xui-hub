@@ -215,11 +215,108 @@ func runRmu(p Paths, cmd Command) AckResult {
 	}
 
 	args := append([]string{"rmu", apiServerFlag(), "-tag=" + payload.Tag}, payload.Emails...)
-	out, err := execXrayAPI(p, 30*time.Second, args...)
+	out, err := xrayAPI(p, 30*time.Second, args...)
 	if err != nil {
 		return AckResult{ID: cmd.ID, Success: false, Output: truncate(out, 1500)}
 	}
+	low := strings.ToLower(out)
+	if strings.Contains(low, "failed") {
+		return AckResult{ID: cmd.ID, Success: false, Output: truncate(out, 1500)}
+	}
+	// hysteria 的 rmu 返回 unsupported 但退出码仍为 0，且实际是 Removed 0 user(s)。
+	// 不能把它当成功，否则磁盘配置已删而运行内核仍保留旧 client。
+	if strings.Contains(low, "unsupported inbound type") {
+		return hotRemoveInbound(p, cmd, payload.Tag, payload.Emails)
+	}
 	return AckResult{ID: cmd.ID, Success: true, Output: truncate(out, 1500)}
+}
+
+// hotRemoveInbound 是 rmu 对 hysteria 不可用时的兜底：从 config.json 中同 tag
+// 入站的全量 client 里删除目标 email，再 `rmi` + `adi` 热替换该入站。
+//
+// 即使 config.json 已经不含目标 email，也必须执行热替换：全量配置可能已经落盘，
+// 但运行内核仍是旧状态，跳过会让残留 client 永远无法回收。
+func hotRemoveInbound(p Paths, cmd Command, tag string, emails []string) AckResult {
+	hotReloadMu.Lock()
+	defer hotReloadMu.Unlock()
+
+	raw, err := os.ReadFile(p.Config)
+	if err != nil {
+		return AckResult{ID: cmd.ID, Success: false, Output: "读取 config.json 失败: " + err.Error()}
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return AckResult{ID: cmd.ID, Success: false, Output: "config.json 解析失败: " + err.Error()}
+	}
+	full := findInbound(cfg, tag)
+	if full == nil {
+		return AckResult{ID: cmd.ID, Success: false, Output: "config.json 里没有入站 " + tag + "，无法热移除"}
+	}
+	removed, err := removeInboundClients(full, emails)
+	if err != nil {
+		return AckResult{ID: cmd.ID, Success: false, Output: "解析入站 client 失败: " + err.Error()}
+	}
+
+	payload, err := json.Marshal(map[string]any{"inbounds": []any{full}})
+	if err != nil {
+		return AckResult{ID: cmd.ID, Success: false, Output: "构造热替换载荷失败: " + err.Error()}
+	}
+	tmp := filepath.Join(p.Tmp, fmt.Sprintf("hot_%d.json", cmd.ID))
+	if err := os.WriteFile(tmp, payload, 0o600); err != nil {
+		return AckResult{ID: cmd.ID, Success: false, Output: "写入热替换载荷失败: " + err.Error()}
+	}
+	defer os.Remove(tmp)
+
+	if out, err := xrayAPI(p, 15*time.Second, "rmi", apiServerFlag(), tag); err != nil {
+		restartKernel(p)
+		return AckResult{ID: cmd.ID, Success: false, Output: "热移除 rmi 失败，已重启内核兜底: " + truncate(out, 1400)}
+	}
+	out, err := xrayAPI(p, 30*time.Second, "adi", apiServerFlag(), tmp)
+	low := strings.ToLower(out)
+	if err != nil || strings.Contains(low, "failed") || strings.Contains(low, "no valid inbound") {
+		restartKernel(p)
+		return AckResult{ID: cmd.ID, Success: false, Output: "热移除 adi 失败，已重启内核兜底: " + truncate(out, 1400)}
+	}
+	return AckResult{
+		ID:      cmd.ID,
+		Success: true,
+		Output:  fmt.Sprintf("rmu unsupported → 入站 %s 热移除成功（配置删除 %d 个 client）", tag, removed),
+	}
+}
+
+// removeInboundClients 从入站 settings.clients 中按 email 删除目标 client。
+// 未命中的用户与没有 email 的中转凭据原样保留。
+func removeInboundClients(inbound map[string]any, emails []string) (int, error) {
+	settings, ok := inbound["settings"].(map[string]any)
+	if !ok {
+		return 0, fmt.Errorf("settings 不是对象")
+	}
+	rawClients, exists := settings["clients"]
+	if !exists || rawClients == nil {
+		return 0, nil
+	}
+	existing, ok := rawClients.([]any)
+	if !ok {
+		return 0, fmt.Errorf("settings.clients 不是数组")
+	}
+	remove := make(map[string]bool, len(emails))
+	for _, email := range emails {
+		remove[email] = true
+	}
+	kept := make([]any, 0, len(existing))
+	removed := 0
+	for _, item := range existing {
+		client, _ := item.(map[string]any)
+		if client != nil {
+			if email, ok := client["email"].(string); ok && remove[email] {
+				removed++
+				continue
+			}
+		}
+		kept = append(kept, item)
+	}
+	settings["clients"] = kept
+	return removed, nil
 }
 
 // runTestOutbound 出站连通性延时测试。

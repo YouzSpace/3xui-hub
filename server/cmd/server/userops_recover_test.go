@@ -47,6 +47,8 @@ func (c *useropsFakeConn) QueryContext(_ context.Context, query string, args []d
 		return &useropsFakeRows{cols: []string{"dispatch_all"}, vals: [][]driver.Value{{true}}}, nil
 	case strings.Contains(query, "SELECT id, strict FROM regions"):
 		return &useropsFakeRows{cols: []string{"id", "strict"}}, nil
+	case strings.Contains(query, "SELECT node_id FROM user_nodes WHERE user_id = ?"):
+		return &useropsFakeRows{cols: []string{"node_id"}}, nil
 	case strings.Contains(query, "SELECT n.id FROM nodes n"):
 		var vals [][]driver.Value
 		for _, id := range st.nodeIDs {

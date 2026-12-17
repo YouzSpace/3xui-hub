@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"controlhub-server/internal/handler/api"
+	"controlhub-server/internal/uservisibility"
 )
 
 var (
@@ -43,6 +44,10 @@ type Deps struct {
 	AssignNodes func(ctx context.Context, userID uint64) error
 	// PruneNodes 换套餐后清掉新套餐不允许地区的绑定。
 	PruneNodes func(ctx context.Context, userID uint64) (int64, error)
+	// CaptureVisibility 在套餐写库前抓取旧可见快照。
+	CaptureVisibility func(ctx context.Context, userID uint64) (uservisibility.Scope, error)
+	// DeliverUserAccess 把差集回收/新增下发到节点。
+	DeliverUserAccess func(ctx context.Context, userID uint64, change uservisibility.Change) error
 }
 
 // Service 对外 API 的业务入口。
@@ -52,8 +57,10 @@ type Service struct {
 	appKey []byte
 	logger *log.Logger
 
-	assignNodes func(ctx context.Context, userID uint64) error
-	pruneNodes  func(ctx context.Context, userID uint64) (int64, error)
+	assignNodes       func(ctx context.Context, userID uint64) error
+	pruneNodes        func(ctx context.Context, userID uint64) (int64, error)
+	captureVisibility func(ctx context.Context, userID uint64) (uservisibility.Scope, error)
+	deliverUserAccess func(ctx context.Context, userID uint64, change uservisibility.Change) error
 
 	// payStore 复用支付链路的 ApplyPlanFields，保证开通口径完全一致。
 	payStore *api.PaymentSQLStore
@@ -71,14 +78,16 @@ func NewService(d Deps) *Service {
 		logger = log.Default()
 	}
 	return &Service{
-		db:          d.DB,
-		store:       NewStore(d.DB),
-		appKey:      d.AppKey,
-		logger:      logger,
-		assignNodes: d.AssignNodes,
-		pruneNodes:  d.PruneNodes,
-		payStore:    api.NewPaymentSQLStore(d.DB),
-		now:         time.Now,
+		db:                d.DB,
+		store:             NewStore(d.DB),
+		appKey:            d.AppKey,
+		logger:            logger,
+		assignNodes:       d.AssignNodes,
+		pruneNodes:        d.PruneNodes,
+		captureVisibility: d.CaptureVisibility,
+		deliverUserAccess: d.DeliverUserAccess,
+		payStore:          api.NewPaymentSQLStore(d.DB),
+		now:               time.Now,
 	}
 }
 
