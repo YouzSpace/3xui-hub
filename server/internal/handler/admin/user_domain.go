@@ -28,6 +28,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"controlhub-server/internal/httpx"
+	"controlhub-server/internal/uservisibility"
 )
 
 // randRead 是 crypto/rand.Read 的薄包装（便于测试替换）。
@@ -47,6 +48,8 @@ type UserDomain struct {
 
 	// delivery 把换套餐后的节点下发丢给后台任务（可空：为空则同步下发，旧行为）。
 	delivery UserDelivery
+	// captureVisibility 在改库前抓取旧可见快照。
+	captureVisibility func(ctx context.Context, userID uint64) (uservisibility.Scope, error)
 
 	// assignNodes / pruneNodes 是地区分配接缝（可空：为空则跳过，老行为）。
 	// 建号/换套餐时先绑 1 台再下发，默认组才不会「整组全下发」。
@@ -99,20 +102,21 @@ func NewUserDomain(d UserDeps) *UserDomain {
 		ops = NoopUserPanelOps{}
 	}
 	return &UserDomain{
-		users:       users,
-		ops:         ops,
-		notifier:    d.Notifier,
-		delivery:    d.Delivery,
-		assignNodes: d.AssignNodes,
-		pruneNodes:  d.PruneNodes,
-		alerts:      d.Alerts,
-		plans:       d.Plans,
-		orders:      d.Orders,
-		stats:       d.Stats,
-		traffic:     d.Traffic,
-		cfg:         cfg,
-		now:         now,
-		logger:      logger,
+		users:             users,
+		ops:               ops,
+		notifier:          d.Notifier,
+		delivery:          d.Delivery,
+		captureVisibility: d.CaptureVisibility,
+		assignNodes:       d.AssignNodes,
+		pruneNodes:        d.PruneNodes,
+		alerts:            d.Alerts,
+		plans:             d.Plans,
+		orders:            d.Orders,
+		stats:             d.Stats,
+		traffic:           d.Traffic,
+		cfg:               cfg,
+		now:               now,
+		logger:            logger,
 	}
 }
 
@@ -492,6 +496,15 @@ func (d *UserDomain) userNodesUpdate(c *gin.Context) {
 		d.fail(c, "目标节点与当前节点相同", 422)
 		return
 	}
+	var oldVisibility uservisibility.Scope
+	if d.captureVisibility != nil {
+		var err error
+		oldVisibility, err = d.captureVisibility(ctxOf(c), u.ID)
+		if err != nil {
+			d.failServer(c, "读取用户旧可见范围", err)
+			return
+		}
+	}
 
 	if err := d.users.MoveUserNode(ctxOf(c), u.ID, fromNodeID, toNodeID, adminNameOf(c)); err != nil {
 		if errors.Is(err, ErrNodeNotFound) {
@@ -501,7 +514,33 @@ func (d *UserDomain) userNodesUpdate(c *gin.Context) {
 		d.failServer(c, "改绑节点", err)
 		return
 	}
+	change := uservisibility.Change{
+		OldScope:    oldVisibility,
+		UpdateNodes: []int64{toNodeID},
+	}
+	if d.delivery != nil {
+		if enhanced, ok := d.delivery.(UserChangeDelivery); ok {
+			if err := enhanced.DispatchChange(ctxOf(c), u.ID, change); err != nil {
+				d.logger.Printf("admin 改绑节点下发失败 user=%d: %v", u.ID, err)
+				d.reconcileNodeMoveSync(ctxOf(c), u, change)
+			}
+		} else {
+			d.reconcileNodeMoveSync(ctxOf(c), u, change)
+		}
+	} else {
+		d.reconcileNodeMoveSync(ctxOf(c), u, change)
+	}
 	d.success(c, jo("ok", true), "已改绑")
+}
+
+func (d *UserDomain) reconcileNodeMoveSync(ctx context.Context, user *UserRow, change uservisibility.Change) {
+	reconciler, ok := d.ops.(UserVisibilityOps)
+	if !ok {
+		return
+	}
+	if err := reconciler.ReconcileUserVisibility(ctx, user, change); err != nil {
+		d.logger.Printf("admin 改绑节点同步失败 user=%d: %v", user.ID, err)
+	}
 }
 
 // fillUserNodes 给列表/详情补「绑定节点」两列（一次 IN 查询，不做 N+1）。

@@ -764,3 +764,84 @@ func TestMigrationRoutesCoexistWithRegionDomain(t *testing.T) {
 		t.Fatalf("同 router 下迁移历史应可用，实际 code=%d msg=%s", resp.Code, resp.Msg)
 	}
 }
+
+type failingMigrationMoveHook struct {
+	calls []uint64
+}
+
+func (h *failingMigrationMoveHook) UserMoved(_ context.Context, userID uint64, _, _ int64) error {
+	h.calls = append(h.calls, userID)
+	return fmt.Errorf("delivery failed")
+}
+
+// ---- 用例 9：撤销批次后定向下发失败 → 源/目标节点 bump 兜底 ----
+func TestMigrationUndoHookFailureBumpsNodes(t *testing.T) {
+	db := newRegion10DB(t, "ch_region10_undo_hook_fail")
+	seedNodesUsers(t, db)
+	mustExec10(t, db, `UPDATE nodes SET driver_config = '{"config_version":5}' WHERE id IN (1,2)`)
+	mustExec10(t, db, "UPDATE user_nodes SET node_id = 2 WHERE user_id = 1")
+	mustExec10(t, db, "INSERT INTO user_node_migrations (user_id, from_node_id, to_node_id, reason, batch_id, created_at) "+
+		"VALUES (1, 1, 2, 'failover', 'batch-hook-fail', NOW() - INTERVAL 1 HOUR)")
+
+	hook := &failingMigrationMoveHook{}
+	d := NewMigrationDomain(MigrationDeps{
+		DB:           db,
+		Engine:       &fakeMigrationEngine{},
+		NodeMoveHook: hook,
+		Logger:       log.New(io.Discard, "", 0),
+	})
+	res, err := d.undoBatch(context.Background(), "batch-hook-fail")
+	if err != nil {
+		t.Fatalf("撤销批次失败: %v", err)
+	}
+	if res.Undone != 1 || res.Rebound != 1 {
+		t.Fatalf("撤销计数错误: %+v", res)
+	}
+	if len(hook.calls) != 1 || hook.calls[0] != 1 {
+		t.Fatalf("定向 hook 调用错误: %v", hook.calls)
+	}
+	for _, nodeID := range []int64{1, 2} {
+		var raw sql.NullString
+		if err := db.QueryRow("SELECT driver_config FROM nodes WHERE id = ?", nodeID).Scan(&raw); err != nil {
+			t.Fatalf("读取节点 %d 配置失败: %v", nodeID, err)
+		}
+		var cfg map[string]any
+		if err := json.Unmarshal([]byte(raw.String), &cfg); err != nil {
+			t.Fatalf("解析节点 %d 配置失败: %v", nodeID, err)
+		}
+		if version, _ := cfg["config_version"].(float64); version != 6 {
+			t.Fatalf("hook 失败后节点 %d 应 bump 到 6，实际 %v", nodeID, cfg["config_version"])
+		}
+	}
+}
+
+// ---- 用例 10：撤销失败日志会清洗 batchID 中的换行符 ----
+func TestMigrationUndoHookFailureSanitizesBatchIDLog(t *testing.T) {
+	db := newRegion10DB(t, "ch_region10_undo_log_sanitize")
+	seedNodesUsers(t, db)
+	mustExec10(t, db, "UPDATE user_nodes SET node_id = 2 WHERE user_id = 1")
+	dirtyBatchID := "batch-hook\r\nforged"
+	mustExec10(t, db, "INSERT INTO user_node_migrations (user_id, from_node_id, to_node_id, reason, batch_id, created_at) "+
+		"VALUES (1, 1, 2, 'failover', ?, NOW() - INTERVAL 1 HOUR)", dirtyBatchID)
+
+	var logBuf strings.Builder
+	d := NewMigrationDomain(MigrationDeps{
+		DB:           db,
+		Engine:       &fakeMigrationEngine{},
+		NodeMoveHook: &failingMigrationMoveHook{},
+		Logger:       log.New(&logBuf, "", 0),
+	})
+	if _, err := d.undoBatch(context.Background(), dirtyBatchID); err != nil {
+		t.Fatalf("撤销批次失败: %v", err)
+	}
+	logged := strings.TrimSpace(logBuf.String())
+	if logged == "" {
+		t.Fatal("预期记录下发失败日志，实际为空")
+	}
+	if strings.ContainsAny(logged, "\r\n") {
+		t.Fatalf("日志不应包含未转义的换行符: %q", logged)
+	}
+	if !strings.Contains(logged, "batch-hookforged") {
+		t.Fatalf("日志应保留清洗后的批次号: %q", logged)
+	}
+}

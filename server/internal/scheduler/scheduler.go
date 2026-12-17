@@ -36,6 +36,14 @@ type Move struct {
 	ToNodeID   int64
 }
 
+// MoveHook 是迁移/均衡落库后的定向节点下发接缝。
+//
+// 生产注入后，调度器不再无条件 bump config_version 重启整节点；只有 hook
+// 失败或 legacy 名单整体迁移时才 bump 兜底。
+type MoveHook interface {
+	UserMoved(ctx context.Context, userID uint64, fromNodeID, toNodeID int64) error
+}
+
 // Locker 是分配时需要的分布式锁能力，签名与 internal/cache.Client.Lock 一致：
 // 拿到锁 -> (unlock, true, nil)，unlock 必须调用；拿不到锁 -> (nil, false, nil)，
 // 这不算错误，由调用方决定是否重试。
@@ -61,12 +69,18 @@ type Scheduler struct {
 	// onMigrateBatch 仅测试用：每批迁移结束回调一次，参数为本批实际迁移数。
 	// 生产路径为 nil，不做任何事。
 	onMigrateBatch func(moved int)
+	moveHook       MoveHook
 }
 
 // New 构造 Scheduler。locker 只有 Assign/AssignRegion 用得到，
 // Balance / Migrate 不抢分配锁，传 nil 也能跑。
 func New(db *sql.DB, locker Locker) *Scheduler {
 	return &Scheduler{db: db, locker: locker}
+}
+
+// SetMoveHook 注入迁移/均衡后的逐用户定向下发实现。
+func (s *Scheduler) SetMoveHook(hook MoveHook) {
+	s.moveHook = hook
 }
 
 // execer 抹掉 *sql.DB 与 *sql.Tx 的差异，让「搬一条绑定」在批量事务内外都能复用。
