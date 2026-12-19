@@ -160,6 +160,8 @@ const emptyForm = () => ({
   username: '',
   flow: '',
   encryption: 'auto',
+  // VLESS Encryption 客户端密钥；与 VMess security 分开存，切协议不互相污染。
+  vless_encryption: 'none',
   network: 'tcp',
   security: 'none',
   dns_network: 'udp', // dns 出站的查询传输（xray settings.network）；与传输层 network 不是一回事
@@ -375,6 +377,7 @@ const openEdit = (ob) => {
     username: user.user || '',
     flow: user.flow || '',
     encryption: user.security || 'auto',
+    vless_encryption: ob.protocol === 'vless' ? (user.encryption || 'none') : 'none',
     network: st.network || 'tcp',
     security: st.security || 'none',
     ws_path: st.wsSettings?.path || '/',
@@ -497,6 +500,7 @@ const applyLink = async () => {
       username: user.user || '',
       flow: user.flow || '',
       encryption: user.security || 'auto',
+      vless_encryption: p.protocol === 'vless' ? (user.encryption || 'none') : 'none',
       network: st.network || 'tcp',
       security: st.security || 'none',
       ws_path: st.wsSettings?.path || '/',
@@ -704,7 +708,10 @@ const save = async () => {
     if (isDnsOut.value) payload.dns_network = form.value.dns_network
     if (isUuidProto.value) {
       payload.user_id = form.value.user_id
-      payload.encryption = form.value.encryption
+      payload.encryption =
+        form.value.protocol === 'vless'
+          ? (String(form.value.vless_encryption || '').trim() || 'none')
+          : form.value.encryption
       payload.flow = form.value.flow
     }
     if (['trojan', 'shadowsocks', 'socks', 'http', 'hysteria'].includes(form.value.protocol)) {
@@ -1200,11 +1207,25 @@ const removeSub = async (s) => {
               <span>用户 ID（UUID）</span>
               <Input v-model="form.user_id" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" />
             </label>
-            <label class="an-field">
+            <label v-if="form.protocol !== 'vless'" class="an-field">
               <span>加密（VMess security）</span>
               <Input v-model="form.encryption" placeholder="auto" />
             </label>
           </div>
+          <label v-if="form.protocol === 'vless'" class="an-field">
+            <span>VLESS Encryption（用户 encryption，留空 = none）</span>
+            <textarea
+              v-model="form.vless_encryption"
+              class="an-textarea"
+              rows="2"
+              spellcheck="false"
+              autocomplete="off"
+              placeholder="none；可粘贴服务端生成的客户端加密值"
+            />
+          </label>
+          <p v-if="form.protocol === 'vless'" class="an-hint">
+            填目标 VLESS 入站生成的 encryption（0rtt）值；留空等同 none。
+          </p>
           <div v-if="form.protocol === 'vless'" class="an-grid">
             <label class="an-field">
               <span>flow（可选）</span>

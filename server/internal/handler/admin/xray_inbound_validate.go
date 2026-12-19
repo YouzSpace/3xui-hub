@@ -32,6 +32,10 @@ func (d *NodeDomain) validateInboundPayload(c *gin.Context, input map[string]any
 	// 这里拦成 422「The selected network is invalid.」，整个 HY2 入站根本建不出来。
 	v.field("network", "nullable", inRule(inboundProtocolNetworks()))
 	v.field("security", "nullable", inRule(inboundProtocolSecurities()))
+	// VLESS Encryption：服务端 decryption / 客户端 encryption 都可以保存完整的
+	// ML-KEM-768 密钥串（>1500 字符），不能按普通短字符串限制。
+	v.field("decryption", "nullable", "string", "max:8192")
+	v.field("encryption", "nullable", "string", "max:8192")
 	v.field("sniffing", "nullable", "array")
 	v.field("sniffing.enabled", "nullable", "boolean")
 	v.field("sniffing.destOverride", "nullable", "array", "max:4")

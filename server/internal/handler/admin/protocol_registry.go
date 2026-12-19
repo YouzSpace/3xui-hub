@@ -95,8 +95,11 @@ var inboundProtocolTable = []inboundProtocolSpec{
 		Securities:        []string{"none", "tls", "reality"},
 		RealityTransports: []string{"tcp", "xhttp", "grpc"},
 		Stream:            true,
-		Defaults:          []protocolDefault{{Key: "decryption", Value: "none"}},
-		Build:             buildInboundSettings,
+		Defaults: []protocolDefault{
+			{Key: "decryption", Value: "none"},
+			{Key: "encryption", Value: "none"},
+		},
+		Build: buildInboundSettings,
 	},
 	{
 		Name:       "vmess",

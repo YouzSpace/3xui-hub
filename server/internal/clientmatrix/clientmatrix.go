@@ -49,6 +49,8 @@ const (
 	// 与传输类原因分开计数：这条是内核能力边界（改订阅救不了），
 	// 处置方式是「别把 REALITY 节点发给 sing-box 用户」或「服务端内核留在 <26.9.8」。
 	ReasonSingboxRealityMLKEM = "singbox-reality-mlkem"
+	// ReasonSingboxVlessEncryption 表示「sing-box 暂不支持 Xray 的 VLESS Encryption」。
+	ReasonSingboxVlessEncryption = "singbox-vless-encryption"
 	// ReasonClientTarget 表示「入站的下发客户端里没有当前格式」，不是能力缺口。
 	// 两者分开计数：前者是管理员的选择，后者是内核限制，运维要做的处置完全不同。
 	ReasonClientTarget = "client-target"
@@ -61,6 +63,7 @@ type Node struct {
 	Protocol   string // vless / vmess / trojan / ss / hysteria2 / tuic ...
 	Transport  string // 链接里的 type 参数：tcp / ws / grpc / httpupgrade / xhttp / kcp ...
 	HeaderType string // TCP 伪装头：http / none
+	Encryption string // VLESS Encryption 的 encryption 参数（空 / none = 未启用）
 }
 
 // Verdict 判定结果。Supported 为 false 时 Reason 非空，可直接作为跳过计数键。
@@ -173,9 +176,9 @@ var capabilities = []Capability{
 		Securities: []string{"none", "tls", "reality"},
 	},
 	{
-		Client:     SingBox,
-		Label:      "sing-box",
-		Protocols:  []string{"vless", "vmess", "trojan", "shadowsocks", "hysteria"},
+		Client:    SingBox,
+		Label:     "sing-box",
+		Protocols: []string{"vless", "vmess", "trojan", "shadowsocks", "hysteria"},
 		// 没有 xhttp：sing-box 官方 V2Ray Transport 只有 HTTP / WebSocket / QUIC /
 		// gRPC / HTTPUpgrade，升级内核也不会支持。
 		Transports: []string{"tcp", "ws", "grpc", "httpupgrade"},
@@ -510,7 +513,7 @@ func parseVersion(s string) ([]int, bool) {
 	}
 	return out, true
 }
-//
+
 // hysteria 也在内：它不是「V2Ray 传输」，而是 sing-box 原生支持的 QUIC 协议族
 // （hysteria2 出站）。HY2 是三家内核全支持的协议，任何判定都不得把它拦掉。
 var singboxTransports = map[string]bool{
@@ -540,6 +543,14 @@ func Supports(c Client, n Node) Verdict {
 		}
 
 	case SingBox:
+		// 官方 sing-box 出站目前没有 Xray VLESS Encryption 的 encryption 字段；
+		// 原样下发会被当成未知字段或直接握手失败，因此跳过并记录能力缺口。
+		if proto == "vless" {
+			enc := norm(n.Encryption)
+			if enc != "" && enc != "none" {
+				return Verdict{Reason: ReasonSingboxVlessEncryption}
+			}
+		}
 		// Xray 的「TCP + HTTP 伪装」在 sing-box 里没有忠实对应：它的 http transport
 		// 在 TLS 下是 HTTP/2，请求方法/头语义都不同，映射过去只会得到连不上的节点。
 		if transport == "tcp" && header == "http" {
