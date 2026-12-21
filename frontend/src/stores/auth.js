@@ -30,17 +30,25 @@ export const useAuthStore = defineStore('auth', () => {
     return data
   }
 
+  const applyRegistrationResult = (email, data) => {
+    const accessToken = data && typeof data === 'object' ? data.access_token : ''
+    if (accessToken) {
+      setToken(accessToken)
+      user.value = { email, token: data.token || '' }
+      ready.value = true
+    }
+    return data
+  }
+
   // 图形码模式注册。turnstileToken 有值时后端会用它替代图形码。
   const register = async (email, password, captcha, turnstileToken) => {
     const data = await userApi.register(email, password, captcha || '', '', turnstileToken || '')
-    setToken(data.access_token)
-    return data
+    return applyRegistrationResult(email, data)
   }
 
   const registerWithEmailVerify = async (email, password, code) => {
     const data = await userApi.register(email, password, '', code)
-    setToken(data.access_token)
-    return data
+    return applyRegistrationResult(email, data)
   }
 
   const fetchMe = async () => {
