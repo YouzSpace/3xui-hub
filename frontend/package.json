@@ -27,7 +27,7 @@
     "jsdom": "^29.1.1",
     "postcss": "^8.5.15",
     "tailwindcss": "^3.4.19",
-    "typescript": "^5.9.3",
+    "typescript": "^7.1.2",
     "vite": "^8.4.2",
     "vitest": "^4.1.12",
     "vue-tsc": "^3.4.1"
