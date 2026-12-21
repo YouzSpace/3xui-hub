@@ -37,6 +37,7 @@ const saving = ref(false)
 const form = ref({
   sub_clash_enabled: '0',
   sub_singbox_enabled: '0',
+  sub_surge_enabled: '0',
   sub_show_traffic: '0',
   sub_show_expire: '0',
   sub_show_flag: '0',
@@ -178,6 +179,26 @@ onMounted(load)
               </div>
               <div class="sub-settings-format-toggle">
                 <div class="sub-settings-toggle" :class="{ 'sub-settings-toggle--on': form.sub_singbox_enabled === '1' }">
+                  <div class="sub-settings-toggle-knob"></div>
+                </div>
+              </div>
+            </div>
+
+            <div
+              class="sub-settings-format-card"
+              :class="{ 'sub-settings-format-card--active': form.sub_surge_enabled === '1' }"
+              data-test="format-surge"
+              @click="toggleFormat('sub_surge_enabled')"
+            >
+              <div class="sub-settings-format-icon">
+                <Icon name="settings" class="sub-settings-format-img" />
+              </div>
+              <div class="sub-settings-format-info">
+                <span class="sub-settings-format-name">Surge</span>
+                <span class="sub-settings-format-desc">Surge INI 配置</span>
+              </div>
+              <div class="sub-settings-format-toggle">
+                <div class="sub-settings-toggle" :class="{ 'sub-settings-toggle--on': form.sub_surge_enabled === '1' }">
                   <div class="sub-settings-toggle-knob"></div>
                 </div>
               </div>

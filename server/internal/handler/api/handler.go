@@ -166,7 +166,7 @@ func currentUser(c *gin.Context) *User {
 var siteConfigKeys = []string{
 	"site_title", "site_subtitle", "site_description", "site_keywords",
 	"site_logo", "site_favicon", "register_email_verify", "announcement",
-	"feedback_link", "sub_clash_enabled", "sub_singbox_enabled",
+	"feedback_link", "sub_clash_enabled", "sub_singbox_enabled", "sub_surge_enabled",
 	"cap_endpoint", "cap_site_key",
 	// 反馈与联系二级页数据（JSON 数组 [{title,type,url}]，admin 站点设置维护）
 	"feedback_links",

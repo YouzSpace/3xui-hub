@@ -33,7 +33,7 @@ func serveShowUA(t *testing.T, h *Handler, token, query, ua string) *httptest.Re
 
 func TestShowFormatFromUserAgent(t *testing.T) {
 	repo := &fakeRepo{
-		configs: map[string]string{"sub_clash_enabled": "1", "sub_singbox_enabled": "1"},
+		configs: map[string]string{"sub_clash_enabled": "1", "sub_singbox_enabled": "1", "sub_surge_enabled": "1"},
 		users:   map[string]*User{"tok": testUser(t, "tok")},
 	}
 	h := &Handler{Service: NewService(repo), Repo: repo, now: time.Now}
@@ -54,6 +54,7 @@ func TestShowFormatFromUserAgent(t *testing.T) {
 		{"clash-verge-ua", "Clash-Verge-Rev/2.5.2", "", FormatClash, "text/yaml; charset=UTF-8"},
 		{"flclash-ua", "FlClash/0.8.85", "", FormatClash, "text/yaml; charset=UTF-8"},
 		{"singbox-ua", "SFA/1.10.1 (Linux; Android 14)", "", FormatSingbox, "application/json; charset=UTF-8"},
+		{"surge-ua", "Surge Mac/3000", "", FormatSurge, "text/plain; charset=UTF-8"},
 		{"browser-ua", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "", FormatBase64, "text/plain; charset=UTF-8"},
 		{"explicit-clash-beats-singbox-ua", "SFA/1.10.1", "clash", FormatClash, "text/yaml; charset=UTF-8"},
 	}
@@ -78,7 +79,7 @@ func TestShowFormatFromUserAgent(t *testing.T) {
 // Clash UA 必须回落 base64，而不是 400。
 func TestShowFormatUAFallbackWhenDisabled(t *testing.T) {
 	repo := &fakeRepo{
-		configs: map[string]string{"sub_clash_enabled": "0", "sub_singbox_enabled": "0"},
+		configs: map[string]string{"sub_clash_enabled": "0", "sub_singbox_enabled": "0", "sub_surge_enabled": "0"},
 		users:   map[string]*User{"tok": testUser(t, "tok")},
 	}
 	h := &Handler{Service: NewService(repo), Repo: repo, now: time.Now}

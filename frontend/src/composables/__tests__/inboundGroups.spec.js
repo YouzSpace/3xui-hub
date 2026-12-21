@@ -34,7 +34,7 @@ describe('targetsOf / bucketKeyOf', () => {
     expect(bucketKeyOf(ib())).toBe('public')
     expect(bucketKeyOf(ib({ client_targets: ['clash', 'xray'] }))).toBe('xray+clash')
     // 全选等价于公共组
-    expect(bucketKeyOf(ib({ client_targets: ['xray', 'clash', 'singbox'] }))).toBe('public')
+    expect(bucketKeyOf(ib({ client_targets: ['xray', 'clash', 'singbox', 'surge'] }))).toBe('public')
   })
 })
 
@@ -49,7 +49,7 @@ describe('groupByTargets', () => {
     const groups = groupByTargets(list)
 
     expect(groups.map((g) => g.key)).toEqual(['public', 'xray+clash', 'clash+singbox', 'non-sub'])
-    expect(groups[0].label).toBe('公共组（三个客户端都发）')
+    expect(groups[0].label).toBe('公共组（四个客户端都发）')
     expect(groups[0].short).toBe('公共组')
     expect(groups[1].short).toBe('Xray / Clash')
     expect(groups[2].short).toBe('Clash / sing-box')
@@ -74,13 +74,14 @@ describe('clientTotals', () => {
     const totals = clientTotals([
       ib({ id: 1 }), // 公共组
       ib({ id: 2, client_targets: ['xray', 'clash'] }),
-      ib({ id: 3, client_targets: ['singbox'] }),
+      ib({ id: 3, client_targets: ['singbox', 'surge'] }),
       ib({ id: 4, protocol: 'socks' }),
     ])
     expect(totals.map((t) => [t.short, t.count])).toEqual([
       ['Xray', 2],
       ['Clash', 2],
       ['sing-box', 2],
+      ['Surge', 2],
     ])
   })
 })
@@ -123,6 +124,6 @@ describe('sortInbounds / displayName', () => {
 
   it('clientShort 未知值原样返回', () => {
     expect(clientShort('xray')).toBe('Xray')
-    expect(clientShort('surge')).toBe('surge')
+    expect(clientShort('surge')).toBe('Surge')
   })
 })

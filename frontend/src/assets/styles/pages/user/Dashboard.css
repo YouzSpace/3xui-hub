@@ -331,6 +331,15 @@
 .db-client-icon--clash {
   background: rgba(255, 107, 53, 0.15);
 }
+.db-client-icon--surge {
+  background: rgba(0, 122, 255, 0.15);
+}
+.db-client-letter {
+  font-size: 14px;
+  font-weight: 700;
+  color: #007aff;
+  line-height: 1;
+}
 .db-client-img {
   display: block;
   width: 20px;

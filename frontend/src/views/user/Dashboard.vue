@@ -223,11 +223,16 @@ const subUrlSingbox = computed(() => {
   if (!user.value.token) return "";
   return `${location.origin}/api/sub/${user.value.token}?singbox=1`;
 });
+const subUrlSurge = computed(() => {
+  if (!user.value.token) return "";
+  return `${location.origin}/api/sub/${user.value.token}?surge=1`;
+});
 
 // 订阅格式开关
 const subscriptionConfig = ref({
   sub_clash_enabled: "0",
   sub_singbox_enabled: "0",
+  sub_surge_enabled: "0",
 });
 const loadSubscriptionConfig = async () => {
   try {
@@ -236,6 +241,7 @@ const loadSubscriptionConfig = async () => {
       subscriptionConfig.value = {
         sub_clash_enabled: data.sub_clash_enabled || "0",
         sub_singbox_enabled: data.sub_singbox_enabled || "0",
+        sub_surge_enabled: data.sub_surge_enabled || "0",
       };
     }
   } catch (e) {
@@ -281,6 +287,7 @@ const copyText = async (text) => {
 const copied = ref(false);
 const copiedClash = ref(false);
 const copiedSingbox = ref(false);
+const copiedSurge = ref(false);
 
 const copySub = async () => {
   if (!subUrl.value) return;
@@ -316,6 +323,19 @@ const copySubSingbox = async () => {
   toast.success("Sing-box 订阅地址已复制");
   setTimeout(() => {
     copiedSingbox.value = false;
+  }, 1500);
+};
+
+const copySubSurge = async () => {
+  if (!subUrlSurge.value) return;
+  if (!(await copyText(subUrlSurge.value))) {
+    toast.error("复制失败，请手动选择复制");
+    return;
+  }
+  copiedSurge.value = true;
+  toast.success("Surge 订阅地址已复制");
+  setTimeout(() => {
+    copiedSurge.value = false;
   }, 1500);
 };
 
@@ -536,7 +556,8 @@ onUnmounted(() => {
       <div
         v-if="
           subscriptionConfig.sub_clash_enabled === '1' ||
-          subscriptionConfig.sub_singbox_enabled === '1'
+          subscriptionConfig.sub_singbox_enabled === '1' ||
+          subscriptionConfig.sub_surge_enabled === '1'
         "
         class="db-clients"
       >
@@ -581,6 +602,25 @@ onUnmounted(() => {
           </span>
           <span class="db-client-text">
             <span class="db-client-name">Sing-box 导入</span>
+            <span class="db-client-sub">点击复制链接</span>
+          </span>
+        </button>
+
+        <button
+          v-if="subscriptionConfig.sub_surge_enabled === '1'"
+          type="button"
+          class="db-client uu-press"
+          :class="{ 'db-client--ok': copiedSurge }"
+          @click="copySubSurge"
+        >
+          <span
+            class="db-client-icon"
+            :class="{ 'db-client-icon--surge': copiedSurge }"
+          >
+            <span class="db-client-letter">S</span>
+          </span>
+          <span class="db-client-text">
+            <span class="db-client-name">Surge 导入</span>
             <span class="db-client-sub">点击复制链接</span>
           </span>
         </button>

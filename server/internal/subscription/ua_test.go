@@ -19,6 +19,8 @@ func TestFormatFromUA(t *testing.T) {
 		{"SFA/1.10.1 (Linux; Android 14)", FormatSingbox, true},
 		{"sing-box 1.10.0", FormatSingbox, true},
 		{"SFM/1.10.0 (macOS 15)", FormatSingbox, true},
+		{"Surge Mac/3000", FormatSurge, true},
+		{"Surge iOS/3119", FormatSurge, true},
 		{"v2rayNG/1.9.0", "", false},
 		{"Shadowrocket/2.2.40", "", false},
 		{"Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "", false},
@@ -49,6 +51,12 @@ func TestResolveFormat(t *testing.T) {
 	}
 	if got := resolveFormat(url.Values{}, "SFA/1.10.1", always); got != FormatSingbox {
 		t.Errorf("SFA UA 应出 singbox，got=%q", got)
+	}
+	if got := resolveFormat(url.Values{}, "Surge Mac/3000", always); got != FormatSurge {
+		t.Errorf("Surge UA 应出 surge，got=%q", got)
+	}
+	if got := resolveFormat(url.Values{"surge": {"1"}}, "Clash-Verge-Rev/2.5.2", always); got != FormatSurge {
+		t.Errorf("?surge 应优先于 Clash UA，got=%q", got)
 	}
 	// UA 识别但格式未启用 → 回落 base64（不给 400）。
 	if got := resolveFormat(url.Values{}, "Clash-Verge-Rev/2.5.2", never); got != FormatBase64 {

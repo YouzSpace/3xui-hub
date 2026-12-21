@@ -40,7 +40,7 @@ describe('normalizeTargets', () => {
   })
 
   it('全选等价于公共组（库里只存一种写法）', () => {
-    expect(normalizeTargets(['xray', 'clash', 'singbox'])).toEqual([])
+    expect(normalizeTargets(['xray', 'clash', 'singbox', 'surge'])).toEqual([])
   })
 
   it('去空白、转小写、去重并按固定顺序', () => {
@@ -48,8 +48,8 @@ describe('normalizeTargets', () => {
   })
 
   it('丢弃非法值；全是非法值 → 公共组', () => {
-    expect(normalizeTargets(['surge', 'clash'])).toEqual(['clash'])
-    expect(normalizeTargets(['surge'])).toEqual([])
+    expect(normalizeTargets(['quantumult', 'clash'])).toEqual(['clash'])
+    expect(normalizeTargets(['quantumult'])).toEqual([])
   })
 })
 
@@ -84,12 +84,18 @@ describe('transportAllowed', () => {
   })
 
   it('未知客户端不拦（宁可放行也不静默藏掉选项）', () => {
+    expect(transportAllowed('quantumult', 'vless', 'xhttp')).toBe(true)
+  })
+
+  it('Surge 与 Clash 的传输例外分开维护', () => {
     expect(transportAllowed('surge', 'vless', 'xhttp')).toBe(true)
+    expect(transportAllowed('surge', 'vmess', 'xhttp')).toBe(true)
+    expect(transportAllowed('surge', 'vmess', 'tcp')).toBe(true)
   })
 })
 
 describe('transportsFor', () => {
-  it('公共组 = 三家交集，没有 xhttp', () => {
+  it('公共组 = 四端交集，没有 xhttp', () => {
     expect(transportsFor([], 'vless')).toEqual(['tcp', 'ws', 'grpc', 'httpupgrade'])
   })
 
@@ -119,13 +125,13 @@ describe('transportsFor', () => {
 })
 
 describe('protocolsFor', () => {
-  it('三家协议一致 → 任何子集都是全量可下发协议', () => {
+  it('四端协议一致 → 任何子集都是全量可下发协议', () => {
     expect(protocolsFor([])).toEqual(DISPATCHABLE_PROTOCOLS)
     expect(protocolsFor(['singbox'])).toEqual(DISPATCHABLE_PROTOCOLS)
     expect(protocolsFor(['xray', 'clash'])).toEqual(DISPATCHABLE_PROTOCOLS)
   })
 
-  it('HY2 必须在每一行的协议列表里（三家全支持，不得排除）', () => {
+  it('HY2 必须在每一行的协议列表里（四端全支持，不得排除）', () => {
     for (const opt of CLIENT_OPTIONS) {
       expect(CLIENT_CAPABILITIES[opt.value].protocols).toContain('hysteria')
     }
@@ -136,7 +142,7 @@ describe('targetsLabel / isPublicGroup', () => {
   it('空 = 公共组', () => {
     expect(targetsLabel([])).toBe('公共组')
     expect(isPublicGroup([])).toBe(true)
-    expect(isPublicGroup(['xray', 'clash', 'singbox'])).toBe(true)
+    expect(isPublicGroup(['xray', 'clash', 'singbox', 'surge'])).toBe(true)
   })
 
   it('指定客户端用短名拼接', () => {
@@ -201,14 +207,14 @@ describe('realityVerdict', () => {
 })
 
 describe('securitiesFor', () => {
-  it('三家都支持 none/tls/reality → 任何子集都是全量', () => {
+  it('四端都支持 none/tls/reality → 任何子集都是全量', () => {
     const want = ['none', 'tls', 'reality']
     expect(securitiesFor([])).toEqual(want)
     expect(securitiesFor(['singbox'])).toEqual(want)
     expect(securitiesFor(['xray', 'clash'])).toEqual(want)
   })
 
-  it('能力表三家都带 securities 且含 reality', () => {
+  it('能力表四端都带 securities 且含 reality', () => {
     for (const opt of CLIENT_OPTIONS) {
       const cap = CLIENT_CAPABILITIES[opt.value]
       expect(cap.securities).toBeTruthy()
@@ -334,6 +340,6 @@ describe('与后端 fixture 一致（防分叉）', () => {
       }
     }
     // 网格必须真的展开到位（防止 fixture 坐标轴被写成空数组而「全过」）
-    expect(checked).toBe(protocols.length * transports.length * headers.length * 3)
+    expect(checked).toBe(protocols.length * transports.length * headers.length * 4)
   })
 })
