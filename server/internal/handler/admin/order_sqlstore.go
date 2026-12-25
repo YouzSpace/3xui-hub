@@ -45,8 +45,8 @@ func orderSearchWhere(f OrderFilter) (string, []any) {
 		group += ` OR EXISTS (SELECT 1 FROM users u WHERE u.id = o.user_id AND u.email LIKE ?)`
 		args = append(args, like)
 	}
-	group += ` OR EXISTS (SELECT 1 FROM plans p WHERE p.id = o.plan_id AND p.name LIKE ?)`
-	args = append(args, like)
+	group += ` OR o.plan_name_snapshot LIKE ? OR EXISTS (SELECT 1 FROM plans p WHERE p.id = o.plan_id AND p.name LIKE ?)`
+	args = append(args, like, like)
 	group += `)`
 	return where + group, args
 }
@@ -67,7 +67,7 @@ func (s *orderSQLStore) OrderPage(ctx context.Context, f OrderFilter, page, perP
 	}
 	offset := (page - 1) * perPage
 
-	q := `SELECT o.id, o.order_no, o.user_id, u.email, p.name, NULL,
+	q := `SELECT o.id, o.order_no, o.user_id, u.email, COALESCE(o.plan_name_snapshot, p.name), NULL,
 			o.order_type, o.amount, o.status, pc.name, o.trade_no, o.paid_at, o.created_at,
 			o.payment_driver_type, o.pay_expires_at, dc.code, dc.status
 		FROM orders o

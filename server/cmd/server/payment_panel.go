@@ -24,6 +24,7 @@ import (
 	"controlhub-server/internal/collector"
 	"controlhub-server/internal/handler/admin"
 	"controlhub-server/internal/handler/api"
+	"controlhub-server/internal/uservisibility"
 )
 
 // paymentPanelSyncer 把支付域的节点下发接到后台任务（不可用时退回同步下发）。
@@ -66,19 +67,38 @@ func (p *paymentPanelSyncer) fullRow(ctx context.Context, user *api.User) *admin
 //
 // 队列不可用（未注入 / 入队失败）时退回同步下发，宁可慢也不能不生效。
 func (p *paymentPanelSyncer) DeliverUser(ctx context.Context, user *api.User) error {
+	return p.DeliverUserAccess(ctx, user, uservisibility.Change{
+		SyncRetained:  true,
+		EnsureEnabled: true,
+	})
+}
+
+// DeliverUserAccess 是携带旧可见快照的支付下发入口。
+func (p *paymentPanelSyncer) DeliverUserAccess(ctx context.Context, user *api.User, change uservisibility.Change) error {
 	if p.delivery != nil {
-		if err := p.delivery.Dispatch(ctx, user.ID); err == nil {
-			return nil
+		var err error
+		if enhanced, ok := p.delivery.(admin.UserChangeDelivery); ok {
+			err = enhanced.DispatchChange(ctx, user.ID, change)
 		} else {
-			p.logger.Printf("支付完成：下发入队失败，回退同步 user=%d: %v", user.ID, err)
+			err = p.delivery.Dispatch(ctx, user.ID)
 		}
+		if err == nil {
+			return nil
+		}
+		p.logger.Printf("支付完成：下发入队失败，回退同步 user=%d: %v", user.ID, err)
 	}
 
 	row := p.fullRow(ctx, user)
-	if err := p.ops.ProvisionUser(ctx, row); err != nil {
-		p.logger.Printf("支付完成（同步兜底）：provision 失败 user=%d: %v", user.ID, err)
+	var provisionErr error
+	if reconciler, ok := p.ops.(admin.UserVisibilityOps); ok {
+		provisionErr = reconciler.ReconcileUserVisibility(ctx, row, change)
+	} else {
+		provisionErr = p.ops.ProvisionUser(ctx, row)
 	}
-	if row.Enabled && row.PlanID != nil {
+	if provisionErr != nil {
+		p.logger.Printf("支付完成（同步兜底）：provision 失败 user=%d: %v", user.ID, provisionErr)
+	}
+	if change.EnsureEnabled && row.Enabled && row.PlanID != nil {
 		if err := p.ops.SetClientEnabled(ctx, row, true); err != nil {
 			p.logger.Printf("支付完成（同步兜底）：开 client 失败 user=%d: %v", user.ID, err)
 		}
@@ -120,4 +140,7 @@ func paymentUserToRow(u *api.User) *admin.UserRow {
 	return row
 }
 
-var _ api.PanelSyncer = (*paymentPanelSyncer)(nil)
+var (
+	_ api.PanelSyncer       = (*paymentPanelSyncer)(nil)
+	_ api.PanelAccessSyncer = (*paymentPanelSyncer)(nil)
+)

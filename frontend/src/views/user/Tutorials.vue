@@ -1,80 +1,108 @@
 <script setup>
-/**
- * Tutorials — 使用文档全屏页（二级页面）。
- * 数据来自 userApi.tutorials()（GET /api/tutorials，后端已按 sort 升序）。
- */
-import { ref, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
-import { userApi } from '@/api/user'
-import ListGroup from '@/components/user/ListGroup.vue'
-import ListRow from '@/components/user/ListRow.vue'
-import UserIcon from '@/components/user/UserIcon.vue'
+import { computed, onMounted } from 'vue'
+import DocsShell from '@/components/user/docs/DocsShell.vue'
+import DocIcon from '@/components/user/docs/DocIcon.vue'
+import DocItemIcon from '@/components/user/docs/DocItemIcon.vue'
+import { useTutorialDocsStore } from '@/stores/tutorialDocs'
+import {
+  categoryIconName,
+  excerptFromMarkdown,
+  formatTutorialDate,
+  slugifyHeading,
+} from '@/utils/tutorialDocs'
 
-const router = useRouter()
-const docs = ref([])
+const store = useTutorialDocsStore()
 
-const fmtDate = (s) => {
-  const d = new Date(s)
-  if (Number.isNaN(d.getTime())) return ''
-  return d.toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' })
-}
+const docs = computed(() => store.docs)
+const loading = computed(() => !store.loaded && store.loading)
+const shellError = computed(() => (!store.loaded ? store.error : ''))
 
-// 分组与排序口径（与管理端「分类排序」的存储语义一致）：
-//   管理端保存分类顺序时写入 sort = (组序)*100 + (组内位置)*10，
-//   即**组间顺序编码在 sort 里**（第1组 110/120…、第2组 210/220…）。
-//   因此：组内按 sort 升序 + id 兜底；组间按「组内最小 sort」升序。
-const groups = ref([])
-const groupDocs = (list) => {
-  const map = new Map()
-  for (const t of list) {
-    const cat = (t.category || '').trim() || '默认'
-    if (!map.has(cat)) map.set(cat, [])
-    map.get(cat).push(t)
-  }
-  return [...map.entries()]
-    .map(([label, items]) => {
-      const sorted = items.slice().sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0) || (a.id ?? 0) - (b.id ?? 0))
-      return { label, items: sorted, minSort: sorted.length ? (sorted[0].sort ?? 0) : 0 }
-    })
-    .sort((a, b) => a.minSort - b.minSort)
-}
+const groupEntries = computed(() => store.groups.map((group, index) => ({
+  ...group,
+  anchor: `doc-category-${index + 1}-${slugifyHeading(group.label) || 'group'}`,
+})))
 
-/** 拉取并分组。 */
-const load = async () => {
-  try { docs.value = (await userApi.tutorials()) || [] } catch (e) { docs.value = [] }
-  groups.value = groupDocs(docs.value)
-}
+const totalDocs = computed(() => docs.value.length)
+const totalGroups = computed(() => groupEntries.value.length)
 
-const openDoc = (id) => router.push(`/dashboard/tutorial/${id}`)
+const toc = computed(() => {
+  if (!groupEntries.value.length) return []
+  return [
+    { id: 'tutorials-overview', text: '使用文档', level: 2 },
+    ...groupEntries.value.map((group) => ({
+      id: group.anchor,
+      text: group.label,
+      level: 2,
+    })),
+  ]
+})
 
+const load = () => store.load().catch(() => {})
 onMounted(load)
 </script>
 
 <template>
-  <div class="td uu-slide-up">
-    <template v-if="groups.length">
-      <ListGroup
-        v-for="g in groups"
-        :id="'tut-cat-' + encodeURIComponent(g.label)"
-        :key="g.label"
-        :label="g.label"
+  <DocsShell
+    :docs="docs"
+    :page-title="'使用文档'"
+    :toc="toc"
+    :loading="loading"
+    :error="shellError"
+  >
+    <div v-if="groupEntries.length" class="tdh">
+      <header class="tdh-head">
+        <h1 id="tutorials-overview" class="doc-article-title">使用文档</h1>
+        <div class="tdh-summary">
+          <span>{{ totalGroups }} 个分类</span>
+          <span aria-hidden="true">·</span>
+          <span>{{ totalDocs }} 篇文档</span>
+        </div>
+      </header>
+
+      <section
+        v-for="group in groupEntries"
+        :id="group.anchor"
+        :key="group.label"
+        class="tdh-section"
       >
-        <ListRow
-          v-for="(t, i) in g.items"
-          :key="t.id"
-          :label="t.title"
-          :sub="fmtDate(t.created_at)"
-          :last="i === g.items.length - 1"
-          @press="openDoc(t.id)"
-        >
-          <template #icon><UserIcon name="doc" :size="20" /></template>
-        </ListRow>
-      </ListGroup>
-    </template>
-    <ListGroup v-else label="使用文档">
-      <p class="td-empty">暂无文档，敬请期待。</p>
-    </ListGroup>
-  </div>
+        <div class="tdh-section-head">
+          <span class="tdh-section-icon">
+            <DocIcon :name="categoryIconName(group.label)" :size="22" colorful />
+          </span>
+          <h2 class="tdh-section-title">{{ group.label }}</h2>
+          <span class="tdh-section-count">{{ group.items.length }}</span>
+        </div>
+
+        <div class="tdh-grid">
+          <RouterLink
+            v-for="doc in group.items"
+            :key="doc.id"
+            :to="`/dashboard/tutorial/${doc.id}`"
+            class="tdh-card"
+          >
+            <span class="tdh-card-icon">
+              <DocItemIcon :doc="doc" :size="26" colorful />
+            </span>
+            <span class="tdh-card-main">
+              <span class="tdh-card-title-row">
+                <strong class="tdh-card-title">{{ doc.title }}</strong>
+                <DocIcon name="arrowRight" :size="16" class="tdh-card-arrow" />
+              </span>
+              <span v-if="excerptFromMarkdown(doc.content, 92)" class="tdh-card-excerpt">
+                {{ excerptFromMarkdown(doc.content, 92) }}
+              </span>
+              <span v-if="formatTutorialDate(doc.created_at)" class="tdh-card-meta">
+                <DocIcon name="clock" :size="13" />
+                {{ formatTutorialDate(doc.created_at) }}
+              </span>
+            </span>
+          </RouterLink>
+        </div>
+      </section>
+    </div>
+
+    <div v-else class="tdh-empty">暂无文档，敬请期待。</div>
+  </DocsShell>
 </template>
 
 <style scoped src="@/assets/styles/pages/user/Tutorials.css"></style>

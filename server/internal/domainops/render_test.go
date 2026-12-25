@@ -123,6 +123,33 @@ func TestRenderBTUsesBTpaths(t *testing.T) {
 	}
 }
 
+// TestRenderScanBlockBeforeAPIRegion 确认扫描拦截块位于 API 正则之前，且覆盖高频伪路径。
+func TestRenderScanBlockBeforeAPIRegion(t *testing.T) {
+	r := Renderer{Config: Config{
+		Env:         Environment{Kind: KindStandard, ConfDir: "/etc/nginx/conf.d", CertDir: "/etc/nginx/ssl"},
+		WebRoot:     DefaultWebRoot,
+		BackendPort: DefaultPanelPort,
+	}}
+	content, _ := r.RenderNginx([]string{"example.com"}, fixedTime)
+	s := string(content)
+	scanIdx := strings.Index(s, `location ~* (\.env|\.git|wp-|config\.(json|js)`)
+	apiIdx := strings.Index(s, `location ~ ^/(api|admin-api)`)
+	if scanIdx < 0 {
+		t.Fatalf("缺少扫描拦截 location:\n%s", s)
+	}
+	if apiIdx < 0 {
+		t.Fatalf("缺少 API location:\n%s", s)
+	}
+	if scanIdx > apiIdx {
+		t.Errorf("扫描拦截 location 必须在 API 正则之前（scan=%d api=%d）", scanIdx, apiIdx)
+	}
+	for _, want := range []string{`\.env`, `\.git`, `wp-`, `config\.(json|js)`, `phpmyadmin`, `\.bak$`, `\.sql$`, `\.old$`, `^/(env\.js|api|api/v1/guest/comm/config)$`} {
+		if !strings.Contains(s[scanIdx:apiIdx], want) {
+			t.Errorf("扫描拦截 location 缺少特征 %q", want)
+		}
+	}
+}
+
 // TestRenderSkipsConflictAndInvalid 被其它 conf 占用的域名、非法域名都跳过。
 func TestRenderSkipsConflictAndInvalid(t *testing.T) {
 	dir := t.TempDir()

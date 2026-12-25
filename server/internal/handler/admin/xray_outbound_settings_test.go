@@ -43,6 +43,25 @@ func TestOutboundSettingsChar(t *testing.T) {
 	}
 }
 
+// VLESS 出站自定义 encryption（VLESS Encryption 客户端密钥）必须写进 users[0]，
+// 不能回落到 none；同时保持 id → encryption → flow 的键顺序。
+func TestOutboundSettingsVlessEncryption(t *testing.T) {
+	d := &NodeDomain{}
+	c := zzCtx()
+	enc := "mlkem768x25519plus.native.0rtt.client-key"
+	got := string(d.buildOutboundSettings(c, "vless", map[string]any{
+		"address":    "1.2.3.4",
+		"port":       int64(443),
+		"user_id":    "UUID1",
+		"encryption": enc,
+		"flow":       "xtls-rprx-vision",
+	}))
+	want := `{"vnext":[{"address":"1.2.3.4","port":443,"users":[{"id":"UUID1","encryption":"` + enc + `","flow":"xtls-rprx-vision"}]}]}`
+	if got != want {
+		t.Fatalf("VLESS Encryption 出站 settings 不符\n got=%s\nwant=%s", got, want)
+	}
+}
+
 // 特征测试：锁定 buildOutboundStream 逐字节输出 + ok。
 func TestOutboundStreamChar(t *testing.T) {
 	d := &NodeDomain{}

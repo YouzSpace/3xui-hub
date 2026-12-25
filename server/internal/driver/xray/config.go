@@ -88,12 +88,12 @@ type User struct {
 //
 // ID 只用于把中转凭据（xray_relay_clients.inbound_id）挂回对应入站，不参与渲染输出。
 type Inbound struct {
-	ID                int64
-	Tag               string
-	Remark            *string
-	Protocol          string
-	Port              int64
-	Listen            string
+	ID       int64
+	Tag      string
+	Remark   *string
+	Protocol string
+	Port     int64
+	Listen   string
 	// ClientPort 是订阅链接里给客户端用的端口（入口网关 / CDN 前置端口）；
 	// 0 = 用 Port（老数据与升级前行为完全一致）。
 	ClientPort        int64
@@ -252,6 +252,7 @@ func renderInbound(d *Data, ib Inbound, key []byte, withStream bool) (phpjson.Ob
 	}
 	settings := phpval.ToObject(settingsVal)
 	settings = ensureShadowsocksUDP(ib, settings)
+	settings = stripVlessInboundEncryption(ib.Protocol, settings)
 
 	clients, hasClients, err := clientsFor(d, ib)
 	if err != nil {
@@ -313,6 +314,26 @@ func renderInbound(d *Data, ib Inbound, key []byte, withStream bool) (phpjson.Ob
 	}
 
 	return frag, nil
+}
+
+// stripVlessInboundEncryption 移除 VLESS 入站顶层 settings.encryption。
+// 与 nodeapi/render.go 的同名函数保持平行实现：这里只服务端配置渲染/预览，
+// 数据库中的 encryption 继续保留给订阅链接与出站解析使用。
+func stripVlessInboundEncryption(protocol string, settings phpjson.Object) phpjson.Object {
+	if protocol != "vless" {
+		return settings
+	}
+	if _, ok := settings.Get("encryption"); !ok {
+		return settings
+	}
+	out := make(phpjson.Object, 0, len(settings))
+	for _, m := range settings {
+		if m.Key == "encryption" {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
 }
 
 // ADUInboundFragment 复刻 aduInboundFragment()：adu 指令用的入站片段（单用户，不含 streamSettings）。

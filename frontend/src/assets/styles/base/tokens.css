@@ -55,6 +55,18 @@
   --proto-trojan: hsl(240 5.9% 46%);
   --proto-trojan-muted: hsl(240 4.8% 95.9%);
 
+  /* 1.8 VLESS Encryption 面板（Linear 设计语言：发丝线 + 单一靛紫强调） */
+  --ve-bg: hsl(240 6% 98%);
+  --ve-surface: hsl(0 0% 100%);
+  --ve-border: hsl(240 6% 90%);
+  --ve-text: hsl(240 10% 6%);
+  --ve-muted: hsl(240 4% 46%);
+  --ve-code-bg: hsl(240 6% 96%);
+  --ve-accent: hsl(243 54% 59%);
+  --ve-accent-hover: hsl(243 54% 53%);
+  --ve-accent-soft: hsl(243 54% 59% / 0.10);
+  --ve-on-accent: hsl(0 0% 100%);
+
   /* 1.7 滑动开关（Switch）：开启态轨道随 --accent 自动适配亮/暗 */
   --switch-off: hsl(240 5.9% 90%);
   --switch-on: var(--accent);
@@ -165,6 +177,18 @@ html.dark {
   --proto-vless-muted: hsl(240 3.7% 15.9%);
   --proto-trojan: hsl(240 5% 74%);
   --proto-trojan-muted: hsl(240 3.7% 15.9%);
+
+  /* Linear 式暖黑面板：深底 + 发丝线 + 靛紫单点强调 */
+  --ve-bg: hsl(240 6% 6%);
+  --ve-surface: hsl(240 5% 9%);
+  --ve-border: hsl(240 4% 17%);
+  --ve-text: hsl(240 6% 93%);
+  --ve-muted: hsl(240 4% 63%);
+  --ve-code-bg: hsl(240 6% 4.5%);
+  --ve-accent: hsl(243 54% 64%);
+  --ve-accent-hover: hsl(243 54% 70%);
+  --ve-accent-soft: hsl(243 54% 64% / 0.16);
+  --ve-on-accent: hsl(0 0% 100%);
 
   /* 滑动开关：关闭=暗灰轨道，开启=白轨道，圆点统一深色（原固定白点，暗色下白上加白看不清） */
   --switch-off: hsl(240 3.7% 25%);

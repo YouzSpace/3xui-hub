@@ -28,6 +28,7 @@ import {
   transportsFor,
 } from '@/composables/clientMatrix'
 import { buildInboundPayload, validateInboundForm } from '@/composables/inboundPayload'
+import { pickVlessEncAuth } from '@/composables/vlessEncryption'
 import { useInboundCerts } from '@/composables/useInboundCerts'
 
 /**
@@ -43,6 +44,7 @@ export function useInboundForm({ nodeId, onSaved, nodeVersion }) {
   const saving = ref(false)
   const saved = ref(false)
   const generating = ref(false)
+  const generatingVlessEnc = ref(false)
 
   const form = ref(emptyForm())
   // 高级参数折叠面板（新建/编辑时不打扰）
@@ -494,6 +496,34 @@ export function useInboundForm({ nodeId, onSaved, nodeVersion }) {
     }
   }
 
+  /**
+   * 生成并回填 VLESS Encryption 的一对密钥（服务端 decryption + 客户端 encryption）。
+   * @param {string} authKind x25519 / x25519_xorpub / mlkem768 / ...
+   */
+  const generateVlessEncryption = async (authKind) => {
+    generatingVlessEnc.value = true
+    try {
+      const res = await adminApi.generateVlessEncryption(nodeId.value)
+      const picked = pickVlessEncAuth(res?.auths, authKind)
+      if (!picked) {
+        toast.error('未返回可用的 VLESS Encryption 密钥')
+        return
+      }
+      form.value.vless_decryption = picked.decryption
+      form.value.vless_encryption = picked.encryption
+      toast.success('已生成新的 VLESS Encryption 密钥')
+    } catch (e) {
+      toast.error(e.message || '生成失败')
+    } finally {
+      generatingVlessEnc.value = false
+    }
+  }
+
+  const clearVlessEncryption = () => {
+    form.value.vless_decryption = 'none'
+    form.value.vless_encryption = 'none'
+  }
+
   const save = async (forceServerNames = false) => {
     if (!nodeId.value) return
     const invalid = validateInboundForm(form, {
@@ -580,6 +610,7 @@ export function useInboundForm({ nodeId, onSaved, nodeVersion }) {
     saving,
     saved,
     generating,
+    generatingVlessEnc,
     // 下发客户端（issue #152）：表单顶部「先选客户端」那一段
     clientTargets,
     clientTargetsHint,
@@ -616,6 +647,8 @@ export function useInboundForm({ nodeId, onSaved, nodeVersion }) {
     openCreate,
     openEdit,
     generateReality,
+    generateVlessEncryption,
+    clearVlessEncryption,
     save,
     // 从其他服务器导入（多选批量建）
     importOpen,

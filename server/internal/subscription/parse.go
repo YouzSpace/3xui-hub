@@ -527,6 +527,7 @@ func (s *Service) parseLinkToClashProxy(link string, regionCounters map[string]i
 		Protocol:   parsed.Protocol,
 		Transport:  network,
 		HeaderType: parsed.Params["headerType"],
+		Encryption: parsed.Params["encryption"],
 	}); !v.Supported {
 		skipped.add(v.Reason)
 		return nil
@@ -724,7 +725,9 @@ func (s *Service) parseLinkToSingboxOutbound(link string, regionCounters map[str
 		if flow, has := parsed.Params["flow"]; has {
 			outbound.set("flow", flow)
 		}
-		// 注意：sing-box 的 vless 不输出 encryption 字段
+		// 注意：sing-box 的 vless 不输出 encryption 字段；启用了 VLESS Encryption
+		// 的节点会在下方 clientmatrix.Supports 被判定为不兼容并跳过，而不是静默
+		// 下发一个连不上的节点。
 
 	case "trojan":
 		outbound.set("password", parsed.UserPart)
@@ -834,6 +837,7 @@ func (s *Service) parseLinkToSingboxOutbound(link string, regionCounters map[str
 		Protocol:   parsed.Protocol,
 		Transport:  network,
 		HeaderType: parsed.Params["headerType"],
+		Encryption: parsed.Params["encryption"],
 	}); !v.Supported {
 		skipped.add(v.Reason)
 		return nil

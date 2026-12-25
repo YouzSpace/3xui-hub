@@ -9,6 +9,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/crypto/bcrypt"
+
+	"controlhub-server/internal/httpx"
 )
 
 // ctxUserKey 是中间件注入用户时用的 gin.Context 键。
@@ -19,6 +21,8 @@ const msgRegisterGeneric = "如果邮箱可用，你将收到验证邮件"
 
 // registerExistingEmailDelay 让「邮箱已存在」分支的响应时间接近真实注册，降低时序枚举。
 var registerExistingEmailDelay = 250 * time.Millisecond
+
+const registerExistingEmailAuditNote = "防枚举通用响应：邮箱已存在，未创建账号"
 
 // AuthMiddleware 对齐 backend/app/Http/Middleware/ApiAuth.php：
 //
@@ -220,6 +224,9 @@ func (h *Handler) handleLoginEmail(c *gin.Context) {
 //	→ 验证码（有 register_email_verify 走邮箱验证码，否则走图形验证码）
 //	→ 邮箱已注册 → 建号 → 异步下发 client → 签发 access_token
 func (h *Handler) handleRegister(c *gin.Context) {
+	// 注册响应不能被审计写库拖慢；中间件会在响应完成后异步落 operation_logs。
+	c.Set(httpx.OpLogAfterResponseKey, true)
+
 	input := jsonInput(c)
 	email, _ := inputString(input["email"])
 	password, _ := inputString(input["password"])
@@ -327,6 +334,8 @@ func (h *Handler) handleRegister(c *gin.Context) {
 	if exists {
 		// 防邮箱枚举：对外与正常提交返回同一种成功响应，不暴露该邮箱是否已存在。
 		// 真实注册流程不受影响（新邮箱照旧建号、签发 token）。
+		c.Set(httpx.OpLogErrorKey, registerExistingEmailAuditNote)
+		c.Set("oplog.actor_name", email)
 		if h.logger != nil {
 			h.logger.Printf("register 邮箱已存在，返回通用响应: %s", maskEmail(email))
 		}

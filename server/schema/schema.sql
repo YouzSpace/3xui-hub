@@ -364,6 +364,7 @@ CREATE TABLE `orders` (
   `user_id` bigint unsigned NOT NULL,
   `order_type` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'plan' COMMENT '订单类型：plan=节点套餐',
   `plan_id` bigint unsigned DEFAULT NULL,
+  `plan_name_snapshot` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '套餐被物理删除后保留的套餐名快照',
   `amount` decimal(10,2) NOT NULL COMMENT '订单金额(元)',
   `original_amount` decimal(10,2) DEFAULT NULL COMMENT '原价',
   `discount_code_id` bigint unsigned DEFAULT NULL COMMENT '使用的折扣码 id',
@@ -440,6 +441,7 @@ CREATE TABLE `plans` (
   `plan_grants` json DEFAULT NULL COMMENT '组级勾选：{"regions":[],"nodes":[],"inbounds":[]}，空=普通套餐',
   `created_at` timestamp NULL DEFAULT NULL,
   `updated_at` timestamp NULL DEFAULT NULL,
+  `deleted_at` timestamp NULL DEFAULT NULL COMMENT '管理员软删除时间，NULL=未删除',
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -542,6 +544,7 @@ CREATE TABLE `tutorials` (
   `title` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
   `category` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '默认',
   `content` longtext COLLATE utf8mb4_unicode_ci NOT NULL,
+  `icon` varchar(512) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '文档图标：内置名称或图片链接，空=自动匹配',
   `sort` int NOT NULL DEFAULT '0',
   `enabled` tinyint(1) NOT NULL DEFAULT '1',
   `created_at` timestamp NULL DEFAULT NULL,

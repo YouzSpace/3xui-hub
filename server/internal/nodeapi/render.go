@@ -291,6 +291,7 @@ func renderInbound(d *RenderData, ib RenderInbound, key []byte, withStream bool)
 		settings = Object{}
 	}
 	settings = ensureShadowsocksUDP(ib, settings)
+	settings = stripVlessInboundEncryption(ib.Protocol, settings)
 
 	clients, hasClients, err := clientsFor(d, ib)
 	if err != nil {
@@ -356,6 +357,28 @@ func renderInbound(d *RenderData, ib RenderInbound, key []byte, withStream bool)
 	}
 
 	return frag, nil
+}
+
+// stripVlessInboundEncryption 移除 VLESS 入站顶层 settings.encryption。
+//
+// 3x-ui 把 encryption 和服务端 decryption 一起存在入站 settings 顶层，仅供订阅
+// 与出站客户端使用；Xray 的 VLESS 入站结构体不认这个键，原样下发会让整份节点
+// 配置被内核拒绝。渲染节点配置前必须剥离，且不能改动数据库里的原值。
+func stripVlessInboundEncryption(protocol string, settings Object) Object {
+	if protocol != "vless" {
+		return settings
+	}
+	if _, ok := settings.Get("encryption"); !ok {
+		return settings
+	}
+	out := make(Object, 0, len(settings))
+	for _, m := range settings {
+		if m.Key == "encryption" {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
 }
 
 // mustGet 复刻 `$x['k'] ?? null` 里「键不存在」的语义。

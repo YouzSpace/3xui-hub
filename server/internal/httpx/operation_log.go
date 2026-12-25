@@ -36,6 +36,11 @@ const OpLogErrorKey = "admin.oplog_error"
 // operation_logs 20,269 行里 18,756 行是登录失败，占 92.5%，真正的系统事件被埋）。
 const OpLogSkipKey = "admin.oplog_skip"
 
+// OpLogAfterResponseKey 是 gin.Context 的键：置 true 后，中间件先完成并返回
+// HTTP 响应，再用独立 goroutine 写 operation_logs。仅用于用户明确不能等待审计
+// 写库的请求（当前只有注册）；其他路径保持同步写库行为。
+const OpLogAfterResponseKey = "admin.oplog_after_response"
+
 // operationLogActionMap 是 describeAction 的前缀映射表（逐字复制 PHP 的 $map）。
 var operationLogActionMap = []struct{ prefix, desc string }{
 	{"admin-api/login", "登录"},
@@ -123,6 +128,35 @@ func (r *responseRecorder) Write(data []byte) (int, error) {
 type OperationLogMiddleware struct {
 	db     *sql.DB
 	logger *log.Logger
+}
+
+type operationLogRecord struct {
+	logType   string
+	actorID   *uint64
+	actorName *string
+	action    string
+	method    string
+	path      string
+	status    int
+	errMsg    *string
+	ip        string
+	createdAt time.Time
+}
+
+func (m *OperationLogMiddleware) writeOperationLog(rec operationLogRecord) {
+	if m == nil || m.db == nil {
+		return
+	}
+	dbCtx, cancel := context.WithTimeout(context.Background(), oplogDBTimeout)
+	defer cancel()
+	if _, err := m.db.ExecContext(dbCtx,
+		`INSERT INTO operation_logs (type, actor_id, actor_name, action, method, path, status, error, ip, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		rec.logType, rec.actorID, rec.actorName, rec.action, rec.method, rec.path,
+		rec.status, rec.errMsg, rec.ip, rec.createdAt,
+	); err != nil {
+		m.logger.Printf("记录操作日志失败: %v", err)
+	}
 }
 
 // RecordProbe 记录一次未知路径探测（路由表里没有的请求）。
@@ -330,17 +364,27 @@ func (m *OperationLogMiddleware) Handler() gin.HandlerFunc {
 			actorID, actorName = nil, nil
 		}
 		ip := c.ClientIP()
-		now := time.Now().UTC()
-
-		dbCtx, cancel := context.WithTimeout(context.TODO(), oplogDBTimeout)
-		defer cancel()
-		if _, err := m.db.ExecContext(dbCtx,
-			`INSERT INTO operation_logs (type, actor_id, actor_name, action, method, path, status, error, ip, created_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			logType, actorID, actorName, action, method, trimPath, status, errMsg, ip, now,
-		); err != nil {
-			m.logger.Printf("记录操作日志失败: %v", err)
+		record := operationLogRecord{
+			logType:   logType,
+			actorID:   actorID,
+			actorName: actorName,
+			action:    action,
+			method:    method,
+			path:      trimPath,
+			status:    status,
+			errMsg:    errMsg,
+			ip:        ip,
+			createdAt: time.Now().UTC(),
 		}
+
+		if v, ok := c.Get(OpLogAfterResponseKey); ok {
+			if afterResponse, ok2 := v.(bool); ok2 && afterResponse {
+				// record 已在请求 goroutine 内完成快照；后台写入不持有或访问 *gin.Context。
+				go m.writeOperationLog(record)
+				return
+			}
+		}
+		m.writeOperationLog(record)
 
 		// 保留期不在这里做：原先的「500 条硬上限」改由 retention:purge 定时任务统一处理
 		// （见 internal/task/retention.go）。放在请求路径里有三个问题 —— 每个写请求多

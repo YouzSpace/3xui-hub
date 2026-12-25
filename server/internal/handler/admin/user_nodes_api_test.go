@@ -95,6 +95,11 @@ var region26DDL = []string{
 		PRIMARY KEY (user_id, node_id),
 		KEY idx_node (node_id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+	`CREATE TABLE node_group_legacy (
+		node_id bigint unsigned NOT NULL,
+		user_id bigint unsigned NOT NULL,
+		PRIMARY KEY (node_id, user_id)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	`CREATE TABLE user_node_migrations (
 		id bigint unsigned NOT NULL AUTO_INCREMENT,
 		user_id bigint unsigned NOT NULL,
@@ -263,6 +268,7 @@ func TestUserNodesUpdateMovesBinding(t *testing.T) {
 
 	// 把一个明显过去的时间写进指纹列：改绑后必须变（节点侧靠它重拉配置）。
 	mustExec10(t, db, "UPDATE users SET updated_at = '2020-01-01 00:00:00' WHERE id = 1")
+	mustExec10(t, db, "INSERT INTO node_group_legacy (node_id, user_id) VALUES (1, 1)")
 	before := userUpdatedAt(t, db, 1)
 
 	resp := migrationCall(t, r, http.MethodPut, "/admin-api/users/1/nodes", `{"from_node_id":1,"to_node_id":2}`)
@@ -279,6 +285,9 @@ func TestUserNodesUpdateMovesBinding(t *testing.T) {
 	}
 	if n := scalar26(t, db, "SELECT COUNT(*) FROM user_nodes WHERE user_id = 1 AND node_id = 2"); n != 1 {
 		t.Fatalf("改绑后用户 1 没绑到节点 B（%d 行）", n)
+	}
+	if n := scalar26(t, db, "SELECT COUNT(*) FROM node_group_legacy WHERE user_id = 1 AND node_id = 1"); n != 0 {
+		t.Fatalf("改绑后旧节点存量名单未清理（%d 行），旧 client 会继续被判可见", n)
 	}
 
 	// 迁移历史：reason=manual、operator=当前管理员、from/to 正确

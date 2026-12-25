@@ -14,75 +14,106 @@ func TestSupports(t *testing.T) {
 	}{
 		// --- Clash / mihomo ---
 		{
-			name: "clash xhttp vless 支持（mihomo 的 xhttp 只给 vless）",
+			name:   "clash xhttp vless 支持（mihomo 的 xhttp 只给 vless）",
 			client: Clash, node: Node{Protocol: "vless", Transport: "xhttp"}, want: true,
 		},
 		{
-			name: "clash xhttp vmess 跳过",
+			name:   "clash xhttp vmess 跳过",
 			client: Clash, node: Node{Protocol: "vmess", Transport: "xhttp"},
 			want: false, reason: ReasonClashXhttp,
 		},
 		{
-			name: "clash xhttp trojan 跳过",
+			name:   "clash xhttp trojan 跳过",
 			client: Clash, node: Node{Protocol: "trojan", Transport: "xhttp"},
 			want: false, reason: ReasonClashXhttp,
 		},
 		{
-			name: "clash trojan tcp http 伪装跳过",
+			name:   "clash trojan tcp http 伪装跳过",
 			client: Clash, node: Node{Protocol: "trojan", Transport: "tcp", HeaderType: "http"},
 			want: false, reason: ReasonClashTrojanTCPHTTP,
 		},
 		{
-			name: "clash trojan tcp 无伪装支持",
+			name:   "clash trojan tcp 无伪装支持",
 			client: Clash, node: Node{Protocol: "trojan", Transport: "tcp", HeaderType: "none"}, want: true,
 		},
 		{
-			name: "clash vless ws 支持",
+			name:   "clash vless ws 支持",
 			client: Clash, node: Node{Protocol: "vless", Transport: "ws"}, want: true,
 		},
 
 		// --- sing-box ---
 		{
-			name: "singbox tcp http 伪装跳过（无忠实对应）",
+			name:   "singbox tcp http 伪装跳过（无忠实对应）",
 			client: SingBox, node: Node{Protocol: "vmess", Transport: "tcp", HeaderType: "http"},
 			want: false, reason: ReasonSingboxTCPHTTP,
 		},
 		{
-			name: "singbox xhttp 跳过",
+			name:   "singbox xhttp 跳过",
 			client: SingBox, node: Node{Protocol: "vless", Transport: "xhttp"},
 			want: false, reason: ReasonSingboxXhttp,
 		},
 		{
-			name: "singbox kcp 跳过（未知传输）",
+			name:   "singbox kcp 跳过（未知传输）",
 			client: SingBox, node: Node{Protocol: "vmess", Transport: "kcp"},
 			want: false, reason: ReasonSingboxTransport,
 		},
 		{
-			name: "singbox httpupgrade 支持",
+			name:   "singbox httpupgrade 支持",
 			client: SingBox, node: Node{Protocol: "vless", Transport: "httpupgrade"}, want: true,
 		},
 		{
-			name: "singbox grpc 支持",
+			name:   "singbox grpc 支持",
 			client: SingBox, node: Node{Protocol: "vmess", Transport: "grpc"}, want: true,
 		},
 		{
-			name: "singbox 空传输按 tcp 支持",
+			name:   "singbox 空传输按 tcp 支持",
 			client: SingBox, node: Node{Protocol: "vless"}, want: true,
 		},
 		{
-			name: "singbox none 传输支持",
+			name:   "singbox none 传输支持",
 			client: SingBox, node: Node{Protocol: "trojan", Transport: "none"}, want: true,
+		},
+		{
+			name:   "singbox vless 未启用 encryption 支持",
+			client: SingBox, node: Node{Protocol: "vless", Encryption: "none"}, want: true,
+		},
+		{
+			name:   "singbox vless 启用 VLESS Encryption 跳过",
+			client: SingBox, node: Node{Protocol: "vless", Encryption: "mlkem768x25519plus.native.0rtt.key"},
+			want: false, reason: ReasonSingboxVlessEncryption,
+		},
+		{
+			name:   "clash vless 启用 VLESS Encryption 仍支持",
+			client: Clash, node: Node{Protocol: "vless", Encryption: "mlkem768x25519plus.native.0rtt.key"}, want: true,
 		},
 
 		// --- 边界 ---
 		{
-			name: "大小写与空白不影响判定",
+			name:   "大小写与空白不影响判定",
 			client: Clash, node: Node{Protocol: "Trojan", Transport: " TCP ", HeaderType: "HTTP"},
 			want: false, reason: ReasonClashTrojanTCPHTTP,
 		},
 		{
-			name: "未知客户端不拦（宁可输出也不静默丢）",
-			client: Client("surge"), node: Node{Protocol: "vless", Transport: "xhttp"}, want: true,
+			name:   "surge xhttp vless 支持",
+			client: Surge, node: Node{Protocol: "vless", Transport: "xhttp"}, want: true,
+		},
+		{
+			name:   "surge xhttp vmess 支持（vless 专属例外不适用）",
+			client: Surge, node: Node{Protocol: "vmess", Transport: "xhttp"}, want: true,
+		},
+		{
+			name:   "surge tcp http 伪装跳过（无忠实对应）",
+			client: Surge, node: Node{Protocol: "vmess", Transport: "tcp", HeaderType: "http"},
+			want: false, reason: ReasonSurgeHeader,
+		},
+		{
+			name:   "surge 未知传输跳过",
+			client: Surge, node: Node{Protocol: "vmess", Transport: "kcp"},
+			want: false, reason: ReasonSurgeTransport,
+		},
+		{
+			name:   "未知客户端不拦（宁可输出也不静默丢）",
+			client: Client("quantumult"), node: Node{Protocol: "vless", Transport: "xhttp"}, want: true,
 		},
 	}
 
@@ -108,11 +139,14 @@ func TestSupports(t *testing.T) {
 // 跳过原因是面板统计的键，改名会让历史口径断裂 —— 钉死字符串值。
 func TestReasonStringsAreStable(t *testing.T) {
 	want := map[string]string{
-		ReasonClashXhttp:         "clash-xhttp",
-		ReasonClashTrojanTCPHTTP: "clash-trojan-tcphttp",
-		ReasonSingboxXhttp:       "xhttp",
-		ReasonSingboxTCPHTTP:     "singbox-tcphttp",
-		ReasonSingboxTransport:   "singbox-transport",
+		ReasonClashXhttp:             "clash-xhttp",
+		ReasonClashTrojanTCPHTTP:     "clash-trojan-tcphttp",
+		ReasonSingboxXhttp:           "xhttp",
+		ReasonSingboxTCPHTTP:         "singbox-tcphttp",
+		ReasonSingboxTransport:       "singbox-transport",
+		ReasonSingboxVlessEncryption: "singbox-vless-encryption",
+		ReasonSurgeHeader:            "surge-tcp-http",
+		ReasonSurgeTransport:         "surge-transport",
 	}
 	for got, expect := range want {
 		if got != expect {

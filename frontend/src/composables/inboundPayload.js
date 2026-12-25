@@ -6,6 +6,7 @@
  */
 import { splitList, joinHopRange } from '@/composables/inboundFormModel'
 import { normalizeTargets } from '@/composables/clientMatrix'
+import { normalizeVlessEncValue } from '@/composables/vlessEncryption'
 
 /**
  * 提交前的前端校验。返回 null 表示通过，否则返回 { error, openAdvanced? }：
@@ -63,6 +64,12 @@ export function buildInboundPayload(
     client_targets: normalizeTargets(form.value.client_targets),
     network: form.value.network,
     security: form.value.security,
+    ...(form.value.protocol === 'vless'
+      ? {
+          decryption: normalizeVlessEncValue(form.value.vless_decryption),
+          encryption: normalizeVlessEncValue(form.value.vless_encryption),
+        }
+      : {}),
     enabled: form.value.enabled,
     // 嗅探（issue #39）：全量提交，默认值对齐现状
     sniffing: {

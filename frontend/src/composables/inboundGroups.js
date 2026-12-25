@@ -23,7 +23,7 @@ export const CLIENTLESS_PROTOCOLS = ['socks', 'http', 'tunnel', 'wireguard']
 export const targetsOf = (ib) => normalizeTargets(ib.client_targets)
 export const bucketKeyOf = (ib) => targetsOf(ib).join('+') || 'public'
 
-/** 客户端短名（Xray / Clash / sing-box）；未知值原样返回。 */
+/** 客户端短名（Xray / Clash / sing-box / Surge）；未知值原样返回。 */
 export const clientShort = (value) =>
   CLIENT_OPTIONS.find((o) => o.value === value)?.short || value
 
@@ -60,7 +60,7 @@ export function groupByTargets(inbounds) {
     .map(([key, items]) => ({
       key,
       // 组名直接用「下发目标」，与行内「下发」列同一口径，不另造概念
-      label: key === 'public' ? '公共组（三个客户端都发）' : targetsLabel(items[0].client_targets),
+      label: key === 'public' ? '公共组（四个客户端都发）' : targetsLabel(items[0].client_targets),
       short: key === 'public' ? '公共组' : targetsLabel(items[0].client_targets),
       items,
       count: items.length,

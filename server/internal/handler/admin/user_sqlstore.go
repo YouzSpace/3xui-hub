@@ -264,10 +264,12 @@ func (s *adminUserSQLStore) UserPlanByID(ctx context.Context, id uint64) (*UserP
 		p                              UserPlan
 		months, monthly, period, total sql.NullInt64
 		name, typ                      string
+		deleted                        int
 	)
-	err := s.db.QueryRowContext(ctx, `SELECT id, name, type, months, monthly_traffic, period_traffic, total_traffic
+	err := s.db.QueryRowContext(ctx, `SELECT id, name, type, months, monthly_traffic, period_traffic, total_traffic,
+		       deleted_at IS NOT NULL
 		FROM plans WHERE id = ?`, id).
-		Scan(&p.ID, &name, &typ, &months, &monthly, &period, &total)
+		Scan(&p.ID, &name, &typ, &months, &monthly, &period, &total, &deleted)
 	if err != nil {
 		return nil, err
 	}
@@ -277,6 +279,7 @@ func (s *adminUserSQLStore) UserPlanByID(ctx context.Context, id uint64) (*UserP
 	p.MonthlyTraffic = nullIntPtr(monthly)
 	p.PeriodTraffic = nullIntPtr(period)
 	p.TotalTraffic = nullIntPtr(total)
+	p.Deleted = deleted != 0
 	return &p, nil
 }
 
@@ -530,6 +533,10 @@ func (s *adminUserSQLStore) MoveUserNode(ctx context.Context, userID uint64, fro
 	if fromNodeID > 0 {
 		if _, err := tx.ExecContext(ctx,
 			`DELETE FROM user_nodes WHERE user_id = ? AND node_id = ?`, userID, fromNodeID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM node_group_legacy WHERE user_id = ? AND node_id = ?`, userID, fromNodeID); err != nil {
 			return err
 		}
 	}

@@ -239,6 +239,13 @@ func xrayVlessURI(node Node, inbound XrayInbound, user *User, host string) strin
 
 	query += xrayTransportQuery(network, stream)
 
+	// VLESS Encryption：客户端 encryption 值来自入站 settings 顶层（3x-ui 同款）。
+	// 只有真的启用（非空、非 none）才写进链接，老入站链接保持逐字节不变。
+	settings := decodeJSONAny(inbound.Settings)
+	if enc := strings.TrimSpace(jsonFieldString(settings, "encryption")); enc != "" && enc != "none" {
+		query += "&encryption=" + rawurlencode(enc)
+	}
+
 	// flow 统一在这里追加：vless + tcp + reality/tls 都要（见 flowApplies）。
 	// 节点侧渲染（nodeapi/render.go 的 streamAllowsFlow）给这些入站的每个 client 都写了
 	// flow=xtls-rprx-vision；链接缺 flow 就是「服务端要求 vision、客户端没开」——握手被拒，

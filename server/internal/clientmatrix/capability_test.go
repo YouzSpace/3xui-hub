@@ -9,10 +9,10 @@ import (
 // 或者反过来在只选 sing-box 时还能选出 xhttp。钉死每一行的传输层。
 func TestCapabilities(t *testing.T) {
 	m := Matrix()
-	if len(m) != 3 {
-		t.Fatalf("矩阵应有 3 行（xray / clash / singbox），实际 %d", len(m))
+	if len(m) != 4 {
+		t.Fatalf("矩阵应有 4 行（xray / clash / singbox / surge），实际 %d", len(m))
 	}
-	wantClients := []Client{Xray, Clash, SingBox}
+	wantClients := []Client{Xray, Clash, SingBox, Surge}
 	for i, c := range wantClients {
 		if m[i].Client != c {
 			t.Fatalf("第 %d 行是 %q，期望 %q（顺序即前端展示顺序）", i, m[i].Client, c)
@@ -42,7 +42,7 @@ func TestCapabilities(t *testing.T) {
 		}
 	}
 
-	// 三个客户端都必须有 hysteria：HY2 是三家内核全支持的协议，任何订阅都不得排除它。
+	// 四个客户端都必须有 hysteria：HY2 是各端内核全支持的协议，任何订阅都不得排除它。
 	for _, c := range AllClients {
 		cap, _ := Lookup(c)
 		if !contains(cap.Protocols, "hysteria") {
@@ -86,12 +86,12 @@ func TestNormalize(t *testing.T) {
 	}{
 		{"空 → 不限制", nil, nil},
 		{"空切片 → 不限制", []string{}, nil},
-		{"全选 → 不限制（语义等价，统一存法）", []string{"xray", "clash", "singbox"}, nil},
+		{"全选 → 不限制（语义等价，统一存法）", []string{"xray", "clash", "singbox", "surge"}, nil},
 		{"单个客户端", []string{"clash"}, []string{"clash"}},
 		{"去空白转小写", []string{" CLASH "}, []string{"clash"}},
 		{"去重并按固定顺序", []string{"singbox", "xray", "singbox"}, []string{"xray", "singbox"}},
-		{"丢弃非法值", []string{"surge", "clash"}, []string{"clash"}},
-		{"全是非法值 → 不限制", []string{"surge", "quantumult"}, nil},
+		{"丢弃非法值", []string{"quantumult", "clash"}, []string{"clash"}},
+		{"全是非法值 → 不限制", []string{"quantumult", "loon"}, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -181,12 +181,12 @@ func TestTransportsFor(t *testing.T) {
 }
 
 func TestIsClient(t *testing.T) {
-	for _, s := range []string{"xray", "CLASH", " singbox "} {
+	for _, s := range []string{"xray", "CLASH", " singbox ", " surge "} {
 		if !IsClient(s) {
 			t.Fatalf("%q 应当被认成合法客户端", s)
 		}
 	}
-	for _, s := range []string{"", "surge"} {
+	for _, s := range []string{"", "quantumult"} {
 		if IsClient(s) {
 			t.Fatalf("%q 不该被认成合法客户端", s)
 		}

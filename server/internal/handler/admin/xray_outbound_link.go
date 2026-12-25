@@ -91,6 +91,10 @@ func outboundVLESSURI(first *jsObj, stream any, name string) string {
 	if flow := jsonGetString(user, "flow"); flow != "" {
 		query += "&flow=" + phpRawURLEncode(flow)
 	}
+	// VLESS Encryption：用户 encryption 非 none 时写进分享链接，与订阅侧链接同口径。
+	if enc := strings.TrimSpace(jsonGetString(user, "encryption")); enc != "" && enc != "none" {
+		query += "&encryption=" + phpRawURLEncode(enc)
+	}
 
 	return "vless://" + uuid + "@" + linkHost(address) + ":" + strconv.FormatInt(port, 10) +
 		"?" + query + "#" + phpRawURLEncode(name)

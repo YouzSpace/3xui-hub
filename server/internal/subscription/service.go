@@ -87,6 +87,9 @@ const (
 	skipClashXhttp         = clientmatrix.ReasonClashXhttp          // mihomo 的 xhttp 仅 vless 支持
 	skipClashTrojanTCPHTTP = clientmatrix.ReasonClashTrojanTCPHTTP  // mihomo 的 trojan 没有 HTTP 伪装
 	skipSingboxReality     = clientmatrix.ReasonSingboxRealityMLKEM // sing-box 连不上 ≥26.9.8 的 REALITY
+	skipSingboxVlessEnc    = clientmatrix.ReasonSingboxVlessEncryption
+	skipSurgeTransport     = clientmatrix.ReasonSurgeTransport
+	skipSurgeHeader        = clientmatrix.ReasonSurgeHeader
 )
 
 // skippedReasonOrder 是原因的输出顺序（固定，保证日志与统计稳定）。
@@ -95,6 +98,9 @@ var skippedReasonOrder = []string{
 	skipSingboxTCPHTTP,
 	skipSingboxTransport,
 	skipSingboxReality,
+	skipSingboxVlessEnc,
+	skipSurgeTransport,
+	skipSurgeHeader,
 	skipClashXhttp,
 	skipClashTrojanTCPHTTP,
 	clientmatrix.ReasonClientTarget,
@@ -241,6 +247,10 @@ func (s *Service) generate(ctx context.Context, user *User, format Format) (gene
 		return generateOutcome{body: body, partial: partial, skipped: skipped}, nil
 	case FormatSingbox:
 		body := s.generateSingbox(user, plan, links, cfg, skipped)
+		s.logSkipped(format, skipped)
+		return generateOutcome{body: body, partial: partial, skipped: skipped}, nil
+	case FormatSurge:
+		body := s.generateSurge(user, plan, links, cfg, skipped)
 		s.logSkipped(format, skipped)
 		return generateOutcome{body: body, partial: partial, skipped: skipped}, nil
 	default:
@@ -445,6 +455,7 @@ func inboundSecurityIsReality(inbound XrayInbound) bool {
 // ClientForFormat 把订阅格式映射成客户端名（issue #152 的矩阵行）。
 //
 // 三种格式与三个客户端一一对应：base64 给 Xray 裸内核，clash 给 mihomo，singbox 给 sing-box。
+// 四种格式与四个客户端一一对应：surge 给 Surge 客户端。
 // 这个映射是全链路唯一的：入站 client_targets、订阅过滤、跳过统计都用它。
 func ClientForFormat(format Format) clientmatrix.Client {
 	switch format {
@@ -452,6 +463,8 @@ func ClientForFormat(format Format) clientmatrix.Client {
 		return clientmatrix.Clash
 	case FormatSingbox:
 		return clientmatrix.SingBox
+	case FormatSurge:
+		return clientmatrix.Surge
 	default:
 		return clientmatrix.Xray
 	}

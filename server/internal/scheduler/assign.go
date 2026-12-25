@@ -102,31 +102,138 @@ func (s *Scheduler) boundNodeInRegion(ctx context.Context, userID uint64, region
 	return nodeID, true, nil
 }
 
-// PrunePlanRegions 换套餐时清掉该用户的旧可见性凭据（user_nodes + node_group_legacy），
-// 返回删除的 user_nodes 行数。之后调 Assign 会按新套餐重新分配（每人每组 1 台）。
+// PrunePlanRegions 只清掉新套餐下不再适用的默认组绑定，返回删除的 user_nodes 行数。
 //
-// 2026-12-14 用户口径：换套餐应**重新计算分配**，不能一次购买终身写死。
-// 清掉后 Assign 按当前各节点的空闲名额重新选（capacity−bound 大者优先，同档随机）。
-// 只清绑定/存量、不动其它状态；纯严格套餐的 scope 在 Assign 里会直接跳过（不分配）。
+// 仍有效的默认组绑定原样保留：同一地区换套餐不换机、不刷新订阅也不断线。
+// 无套餐/套餐已不存在，或新套餐不含本地节点时，才清空默认组绑定；含本地节点时
+// 只移除缺节点/严格组上的无效绑定。plans.region_ids 已由 plan_grants 取代，
+// 这里不再读取它，避免旧脏数据误删仍有效的绑定。
+// 严格组与 node_group_legacy 使用同一口径收敛。
 func (s *Scheduler) PrunePlanRegions(ctx context.Context, userID uint64) (int64, error) {
+	var foundID sql.NullInt64
+	err := s.db.QueryRowContext(ctx, `
+		SELECT p.id
+		FROM users u
+		LEFT JOIN plans p ON p.id = u.plan_id
+		WHERE u.id = ?`, userID).Scan(&foundID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return s.clearUserBindings(ctx, userID)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("查询用户当前套餐失败: %w", err)
+	}
+	if !foundID.Valid {
+		return s.clearUserBindings(ctx, userID)
+	}
+
+	scope, err := groupdispatch.LoadScope(ctx, s.db, userID)
+	if err != nil {
+		return 0, err
+	}
+	if !scope.IncludePublic {
+		return s.clearUserBindings(ctx, userID)
+	}
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, fmt.Errorf("开启换套餐清绑定事务失败: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	res, err := tx.ExecContext(ctx, `DELETE FROM user_nodes WHERE user_id = ?`, userID)
+	pruned, err := deleteInvalidBindings(ctx, tx, `
+		SELECT un.node_id, n.id, COALESCE(r.strict, 0)
+		FROM user_nodes un
+		LEFT JOIN nodes n ON n.id = un.node_id
+		LEFT JOIN regions r ON r.id = n.region_id
+		WHERE un.user_id = ?`, "user_nodes", userID)
 	if err != nil {
 		return 0, fmt.Errorf("换套餐清 user_nodes 失败: %w", err)
 	}
-	pruned, _ := res.RowsAffected()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM node_group_legacy WHERE user_id = ?`, userID); err != nil {
+	if _, err := deleteInvalidBindings(ctx, tx, `
+		SELECT l.node_id, n.id, COALESCE(r.strict, 0)
+		FROM node_group_legacy l
+		LEFT JOIN nodes n ON n.id = l.node_id
+		LEFT JOIN regions r ON r.id = n.region_id
+		WHERE l.user_id = ?`, "node_group_legacy", userID); err != nil {
 		return 0, fmt.Errorf("换套餐清 node_group_legacy 失败: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("提交换套餐清绑定失败: %w", err)
 	}
 	return pruned, nil
+}
+
+func defaultBindingAllowed(nodeExists sql.NullInt64, regionStrict bool) bool {
+	return nodeExists.Valid && !regionStrict
+}
+
+func (s *Scheduler) clearUserBindings(ctx context.Context, userID uint64) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("开启清空用户绑定事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, "DELETE FROM user_nodes WHERE user_id = ?", userID)
+	if err != nil {
+		return 0, fmt.Errorf("清空 user_nodes 失败: %w", err)
+	}
+	pruned, _ := res.RowsAffected()
+	if _, err := tx.ExecContext(ctx, "DELETE FROM node_group_legacy WHERE user_id = ?", userID); err != nil {
+		return 0, fmt.Errorf("清空 node_group_legacy 失败: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("提交清空用户绑定失败: %w", err)
+	}
+	return pruned, nil
+}
+
+func deleteInvalidBindings(ctx context.Context, tx *sql.Tx, query, table string,
+	userID uint64) (int64, error) {
+	rows, err := tx.QueryContext(ctx, query, userID)
+	if err != nil {
+		return 0, err
+	}
+	var invalid []int64
+	for rows.Next() {
+		var (
+			nodeID       int64
+			nodeExists   sql.NullInt64
+			regionStrict bool
+		)
+		if err := rows.Scan(&nodeID, &nodeExists, &regionStrict); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		if !defaultBindingAllowed(nodeExists, regionStrict) {
+			invalid = append(invalid, nodeID)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+
+	var deleted int64
+	for _, nodeID := range invalid {
+		var res sql.Result
+		switch table {
+		case "user_nodes":
+			res, err = tx.ExecContext(ctx,
+				"DELETE FROM user_nodes WHERE user_id = ? AND node_id = ?", userID, nodeID)
+		case "node_group_legacy":
+			res, err = tx.ExecContext(ctx,
+				"DELETE FROM node_group_legacy WHERE user_id = ? AND node_id = ?", userID, nodeID)
+		default:
+			return deleted, fmt.Errorf("不支持的绑定表: %s", table)
+		}
+		if err != nil {
+			return deleted, err
+		}
+		n, _ := res.RowsAffected()
+		deleted += n
+	}
+	return deleted, nil
 }
 
 // unboundRegions 返回该用户「一条绑定记录都没有」的地区，按 regions.sort、id 排序。

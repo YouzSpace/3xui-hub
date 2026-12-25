@@ -23,9 +23,9 @@ func TestDecodeClientTargets(t *testing.T) {
 		{"坏 JSON → 公共组（不能让入站从订阅里消失）", "{oops", nil},
 		{"单个客户端", `["clash"]`, []string{"clash"}},
 		{"多个客户端按固定顺序", `["singbox","xray"]`, []string{"xray", "singbox"}},
-		{"全选 → 归一成公共组", `["xray","clash","singbox"]`, nil},
-		{"非法值被丢弃", `["surge","clash"]`, []string{"clash"}},
-		{"全是非法值 → 公共组", `["surge"]`, nil},
+		{"全选 → 归一成公共组", `["xray","clash","singbox","surge"]`, nil},
+		{"非法值被丢弃", `["quantumult","clash"]`, []string{"clash"}},
+		{"全是非法值 → 公共组", `["quantumult"]`, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -44,7 +44,7 @@ func TestDecodeClientTargets(t *testing.T) {
 
 func TestEncodeClientTargets(t *testing.T) {
 	// 空 / 全选都存 NULL：库里只有一种「不限制」的写法。
-	for _, in := range [][]string{nil, {}, {"xray", "clash", "singbox"}} {
+	for _, in := range [][]string{nil, {}, {"xray", "clash", "singbox", "surge"}} {
 		if v := encodeClientTargets(in); v != nil {
 			t.Fatalf("encodeClientTargets(%v) = %v，期望 nil（公共组存 NULL）", in, v)
 		}
@@ -96,13 +96,13 @@ func TestClientTargetsValid(t *testing.T) {
 	if !clientTargetsValid(nil) {
 		t.Fatal("空列表（公共组）应当合法")
 	}
-	for _, ok := range []string{"xray", "clash", "singbox", " CLASH "} {
+	for _, ok := range []string{"xray", "clash", "singbox", "surge", " CLASH "} {
 		if !clientTargetsValid([]string{ok}) {
 			t.Fatalf("%q 应当合法", ok)
 		}
 	}
-	if clientTargetsValid([]string{"surge"}) {
-		t.Fatal("surge 不是合法客户端，应当被拦下")
+	if clientTargetsValid([]string{"quantumult"}) {
+		t.Fatal("quantumult 不是合法客户端，应当被拦下")
 	}
 }
 

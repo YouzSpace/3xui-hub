@@ -182,7 +182,11 @@ func parseDispatchLink(link, protocol string) (*jsObj, error) {
 
 	var settings *jsObj
 	if protocol == "vless" {
-		user := jo("id", u.UserDecoded, "encryption", "none")
+		encryption := strings.TrimSpace(query["encryption"])
+		if encryption == "" {
+			encryption = "none"
+		}
+		user := jo("id", u.UserDecoded, "encryption", encryption)
 		if flow := query["flow"]; flow != "" {
 			user.put("flow", flow)
 		}

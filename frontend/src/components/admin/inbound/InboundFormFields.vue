@@ -15,6 +15,7 @@ import { CLIENT_OPTIONS, isPublicGroup, normalizeTargets, targetsLabel } from '@
 import { INBOUND_PRESETS, isPresetActive, applyInboundPreset } from '@/composables/inboundPresets'
 import { useInboundCtx, writable } from './formContext'
 import InboundRealityFields from './InboundRealityFields.vue'
+import InboundVlessEncFields from './InboundVlessEncFields.vue'
 import InboundTlsFields from './InboundTlsFields.vue'
 import InboundHyFields from './InboundHyFields.vue'
 import InboundProtoFields from './InboundProtoFields.vue'
@@ -219,6 +220,7 @@ const currentPresetKey = computed(() => {
   <Input v-model="form.remark" placeholder="如：香港中转" />
 </label>
     <InboundRealityFields />
+    <InboundVlessEncFields />
 <template v-if="form.network === 'tcp'">
   <div class="an-grid">
     <label class="an-field">

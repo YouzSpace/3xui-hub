@@ -123,6 +123,7 @@ export const adminApi = {
   updatePlan: (id, data) => client.put(`/admin-api/plans/${id}`, data),
   deactivatePlan: (id) => client.post(`/admin-api/plans/${id}/deactivate`),
   activatePlan: (id) => client.post(`/admin-api/plans/${id}/activate`),
+  deletePlan: (id) => client.delete(`/admin-api/plans/${id}`),
 
   // 设置
   getSettings: () => client.get('/admin-api/settings'),
@@ -368,6 +369,7 @@ export const adminApi = {
   // 批量删除入站：一次请求删多个，按 id 回报成功/失败（对齐 3x-ui 入站列表的多选删除）
   batchDeleteXrayInbounds: (nodeId, ids) => client.post(`/admin-api/nodes/${nodeId}/xray-inbounds/batch-delete`, { ids }),
   generateRealityKeypair: (nodeId) => client.post(`/admin-api/nodes/${nodeId}/xray-inbounds/reality-keypair`),
+  generateVlessEncryption: (nodeId) => client.post(`/admin-api/nodes/${nodeId}/xray-inbounds/vless-encryption`),
   // Reality 目标探测：在节点侧跑真实 TLS 握手，同步等回执（≤18s）
   scanRealityTargets: (nodeId, targets) => client.post(
     `/admin-api/nodes/${nodeId}/xray-inbounds/reality-scan`,

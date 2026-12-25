@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"controlhub-server/internal/handler/api"
+	"controlhub-server/internal/uservisibility"
 )
 
 var (
@@ -43,6 +44,10 @@ type Deps struct {
 	AssignNodes func(ctx context.Context, userID uint64) error
 	// PruneNodes 换套餐后清掉新套餐不允许地区的绑定。
 	PruneNodes func(ctx context.Context, userID uint64) (int64, error)
+	// CaptureVisibility 在套餐写库前抓取旧可见快照。
+	CaptureVisibility func(ctx context.Context, userID uint64) (uservisibility.Scope, error)
+	// DeliverUserAccess 把差集回收/新增下发到节点。
+	DeliverUserAccess func(ctx context.Context, userID uint64, change uservisibility.Change) error
 }
 
 // Service 对外 API 的业务入口。
@@ -52,8 +57,10 @@ type Service struct {
 	appKey []byte
 	logger *log.Logger
 
-	assignNodes func(ctx context.Context, userID uint64) error
-	pruneNodes  func(ctx context.Context, userID uint64) (int64, error)
+	assignNodes       func(ctx context.Context, userID uint64) error
+	pruneNodes        func(ctx context.Context, userID uint64) (int64, error)
+	captureVisibility func(ctx context.Context, userID uint64) (uservisibility.Scope, error)
+	deliverUserAccess func(ctx context.Context, userID uint64, change uservisibility.Change) error
 
 	// payStore 复用支付链路的 ApplyPlanFields，保证开通口径完全一致。
 	payStore *api.PaymentSQLStore
@@ -71,14 +78,16 @@ func NewService(d Deps) *Service {
 		logger = log.Default()
 	}
 	return &Service{
-		db:          d.DB,
-		store:       NewStore(d.DB),
-		appKey:      d.AppKey,
-		logger:      logger,
-		assignNodes: d.AssignNodes,
-		pruneNodes:  d.PruneNodes,
-		payStore:    api.NewPaymentSQLStore(d.DB),
-		now:         time.Now,
+		db:                d.DB,
+		store:             NewStore(d.DB),
+		appKey:            d.AppKey,
+		logger:            logger,
+		assignNodes:       d.AssignNodes,
+		pruneNodes:        d.PruneNodes,
+		captureVisibility: d.CaptureVisibility,
+		deliverUserAccess: d.DeliverUserAccess,
+		payStore:          api.NewPaymentSQLStore(d.DB),
+		now:               time.Now,
 	}
 }
 
@@ -107,7 +116,7 @@ type Product struct {
 func (s *Service) ListProducts(ctx context.Context, client *Client, updatedAfter *time.Time, includeInactive bool) ([]Product, error) {
 	rows, err := s.db.QueryContext(ctx,
 		"SELECT id, name, price, type, months, monthly_traffic, period_traffic, total_traffic, "+
-			"is_active, updated_at FROM plans ORDER BY id")
+			"is_active, updated_at FROM plans WHERE deleted_at IS NULL ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
@@ -259,7 +268,7 @@ type Delivery struct {
 func (s *Service) GetOrder(ctx context.Context, client *Client, orderID uint64) (*OrderResult, error) {
 	row := s.db.QueryRowContext(ctx,
 		"SELECT o.id, o.order_no, COALESCE(o.api_order_no,''), o.status, o.amount, "+
-			"COALESCE(o.plan_id,0), COALESCE(p.name,''), COALESCE(u.email,''), o.created_at, o.paid_at "+
+			"COALESCE(o.plan_id,0), COALESCE(o.plan_name_snapshot, p.name, ''), COALESCE(u.email,''), o.created_at, o.paid_at "+
 			"FROM orders o "+
 			"LEFT JOIN plans p ON p.id = o.plan_id "+
 			"LEFT JOIN users u ON u.id = o.user_id "+
@@ -311,7 +320,7 @@ func (s *Service) ListOrders(ctx context.Context, clientID uint64, limit int) ([
 		limit = 50
 	}
 	q := "SELECT o.id, o.order_no, COALESCE(o.api_order_no,''), o.status, o.amount, " +
-		"COALESCE(o.plan_id,0), COALESCE(p.name,''), COALESCE(u.email,''), o.created_at, o.paid_at " +
+		"COALESCE(o.plan_id,0), COALESCE(o.plan_name_snapshot, p.name, ''), COALESCE(u.email,''), o.created_at, o.paid_at " +
 		"FROM orders o LEFT JOIN plans p ON p.id = o.plan_id LEFT JOIN users u ON u.id = o.user_id "
 	args := []any{}
 	if clientID > 0 {

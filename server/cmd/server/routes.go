@@ -11,6 +11,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -27,10 +28,12 @@ import (
 	"controlhub-server/internal/httpx"
 	"controlhub-server/internal/metrics"
 	"controlhub-server/internal/nodeapi"
+	"controlhub-server/internal/planpurge"
 	"controlhub-server/internal/scheduler"
 	"controlhub-server/internal/subscription"
 	"controlhub-server/internal/task"
 	"controlhub-server/internal/tgbot"
+	"controlhub-server/internal/uservisibility"
 	"controlhub-server/internal/web"
 	"controlhub-server/internal/ws"
 
@@ -105,9 +108,39 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	// 用户节点下发（换套餐 / 支付完成）走后台任务：接口只改库，下发与失败原因进
 	// async_tasks，管理员在「异步任务」页能看到哪一步失败。
 	userOps := NewUserPanelOps(col, logger)
-	userDelivery := NewUserDelivery(queue, asyncSvc, admin.NewAdminUserSQLStore(db), userOps, logger)
+	adminUsers := admin.NewAdminUserSQLStore(db)
+	userDelivery := NewUserDelivery(queue, asyncSvc, adminUsers, userOps, logger)
 	registerUserDelivery(queue, userDelivery)
 	queue.Start()
+	captureVisibility := func(ctx context.Context, userID uint64) (uservisibility.Scope, error) {
+		if col == nil {
+			return uservisibility.Scope{}, nil
+		}
+		return col.PlanInboundIDs(ctx, userID)
+	}
+	deliverUserAccess := func(ctx context.Context, userID uint64, change uservisibility.Change) error {
+		if err := userDelivery.DispatchChange(ctx, userID, change); err == nil {
+			return nil
+		} else {
+			logger.Printf("用户可见性任务入队失败，回退同步 user=%d: %v", userID, err)
+		}
+		row, err := adminUsers.UserByID(ctx, userID)
+		if err != nil || row == nil {
+			return err
+		}
+		reconciler, ok := userOps.(admin.UserVisibilityOps)
+		if !ok {
+			return fmt.Errorf("用户可见性下发器未就绪")
+		}
+		if err := reconciler.ReconcileUserVisibility(ctx, row, change); err != nil {
+			return err
+		}
+		if change.EnsureEnabled && row.Enabled && row.PlanID != nil {
+			return userOps.SetClientEnabled(ctx, row, true)
+		}
+		return nil
+	}
+	moveHook := newNodeMoveHook(col, deliverUserAccess)
 
 	// 用户端下行消息通道：WS 端点与「重置订阅」等管理动作共用同一实例。
 	userHub := api.NewUserHub()
@@ -135,6 +168,7 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 		assignLocker = newLocalLocker()
 	}
 	sched := scheduler.New(db, assignLocker)
+	sched.SetMoveHook(moveHook)
 
 	// 支付（P7：独立 RegisterPayment，公开 + 鉴权两段）
 	payStore := api.NewPaymentSQLStore(db)
@@ -147,11 +181,21 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 		Store:  adminStore,
 		Logger: logger,
 	})
+	// 旧套餐软删除后，等不再被任何用户引用时物理删除（保留历史订单名称快照）。
+	// db 为 nil 只会出现在只测路由/中间件的单测里，此时清理为空操作。
+	purgeDeletedPlan := func(ctx context.Context, planID uint64) error {
+		if db == nil {
+			return nil
+		}
+		_, err := planpurge.PurgeIfUnused(ctx, db, planID)
+		return err
+	}
 	paySvc := api.NewPaymentService(payStore, api.PaymentServiceOptions{
-		Panel:       NewPaymentPanelSyncer(col, admin.NewAdminUserSQLStore(db), userDelivery, logger),
-		TGSender:    tgSender,
-		SiteConfigs: apiStore,
-		RateGuard:   api.NewDiscountRateGuard(apiCache, apiStore),
+		Panel:                 NewPaymentPanelSyncer(col, adminUsers, userDelivery, logger),
+		CaptureUserVisibility: captureVisibility,
+		TGSender:              tgSender,
+		SiteConfigs:           apiStore,
+		RateGuard:             api.NewDiscountRateGuard(apiCache, apiStore),
 		// 套餐生效后按地区给用户绑节点。错误在 PaymentService 内部只记日志，
 		// 绝不会把支付回调打回 FAIL（钱已收到）。
 		AssignUserNodes: func(ctx context.Context, userID uint64) error {
@@ -160,6 +204,7 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 		},
 		// 换套餐后先清掉新套餐不允许地区的绑定，再由上面这步按新套餐补齐（#地区功能-15）。
 		PruneUserNodes: sched.PrunePlanRegions,
+		PurgePlan:      purgeDeletedPlan,
 	}, logger)
 	payHandlers := api.NewPaymentHandlers(apiHandler, payStore, paySvc)
 	payHandlers.RegisterPayment(r)
@@ -178,7 +223,9 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 				_, err := sched.Assign(ctx, userID)
 				return err
 			},
-			PruneNodes: sched.PrunePlanRegions,
+			PruneNodes:        sched.PrunePlanRegions,
+			CaptureVisibility: captureVisibility,
+			DeliverUserAccess: deliverUserAccess,
 		})
 	}
 	if openapiSvc != nil {
@@ -302,8 +349,9 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 			AppTimezone:      "UTC",
 			BusinessTimezone: "Asia/Shanghai",
 		},
-		Ops:      userOps,
-		Delivery: userDelivery,
+		Ops:               userOps,
+		Delivery:          userDelivery,
+		CaptureVisibility: captureVisibility,
 		// 建号 / 换套餐后按地区给用户绑 1 台（默认组「每人 1 台」）。
 		// 与支付链路的自动分配复用同一个调度器（sched），口径一致。
 		AssignNodes: func(ctx context.Context, userID uint64) error {
@@ -311,6 +359,7 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 			return err
 		},
 		PruneNodes: sched.PrunePlanRegions,
+		PurgePlan:  purgeDeletedPlan,
 		Notifier:   api.NewUserNotifier(userHub, logger),
 		Alerts:     alertRestorer{notifier: sceneNotifier},
 		Logger:     logger,
@@ -359,7 +408,12 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	// 迁移与调度（#地区功能-10）：故障迁移 / 批量均衡 / 迁移历史 / 撤销 / 后台任务进度。
 	// locker 与支付分配共用同一个（Redis 有就用 Redis，没有就是进程内锁）；迁移/均衡
 	// 本身不抢分配锁，传进去是为了让 Assign/AssignRegion 在任何入口都能用同一套互斥。
-	admin.NewMigrationDomain(admin.MigrationDeps{DB: db, Engine: admin.NewSchedulerEngine(db, assignLocker), Logger: logger}).Register(adminGroup)
+	admin.NewMigrationDomain(admin.MigrationDeps{
+		DB:           db,
+		Engine:       admin.NewSchedulerEngineWith(sched),
+		NodeMoveHook: moveHook,
+		Logger:       logger,
+	}).Register(adminGroup)
 
 	// 支付配置域
 	paymentDomain := admin.NewPaymentDomain(admin.PaymentDeps{

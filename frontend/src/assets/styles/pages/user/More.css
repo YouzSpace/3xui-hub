@@ -196,29 +196,6 @@
   color: #fff;
 }
 
-/* ===== 主题开关 ===== */
-.mp-switch {
-  display: flex;
-  align-items: center;
-  width: 48px;
-  height: 28px;
-  padding: 2px 3px;
-  border-radius: 999px;
-  background: var(--blue);
-  justify-content: flex-start;
-  pointer-events: none;
-}
-.mp-switch--on {
-  justify-content: flex-end;
-}
-.mp-switch-knob {
-  width: 23px;
-  height: 23px;
-  border-radius: 999px;
-  background: #fff;
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.3);
-}
-
 @media (max-width: 480px) {
   .mp-head {
     flex-wrap: wrap;

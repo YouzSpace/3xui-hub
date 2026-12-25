@@ -8,6 +8,15 @@
   line-height: 1.47;
 }
 
+.ul-wrap--docs {
+  background: var(--ground);
+}
+
+.ul-doc-host {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
 .ul-shell {
   display: flex;
   width: 100%;

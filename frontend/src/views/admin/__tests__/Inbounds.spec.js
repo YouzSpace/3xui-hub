@@ -686,7 +686,7 @@ describe('Inbounds.vue — client_targets 分桶（PR #159 不退化）', () => 
     await flushPromises()
 
     const heads = wrapper.findAll('.an-group-name').map((h) => h.text())
-    expect(heads).toContain('公共组（三个客户端都发）')
+    expect(heads).toContain('公共组（四个客户端都发）')
     expect(heads).toContain('Xray / Clash')
     expect(heads).toContain('sing-box')
     expect(heads).toContain('不产出订阅链接')

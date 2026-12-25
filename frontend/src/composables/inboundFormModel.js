@@ -47,6 +47,9 @@ export const emptyForm = () => ({
   client_targets: [],
   network: 'tcp',
   security: 'reality',
+  // VLESS Encryption（3x-ui 同款）：服务端 decryption / 客户端 encryption。
+  vless_decryption: 'none',
+  vless_encryption: 'none',
   dest: 'www.cloudflare.com:443',
   server_names: 'www.cloudflare.com',
   // 备用目标（最多 3 条）：主目标探测不通时按顺序自动切到第一个可用的。
@@ -236,6 +239,8 @@ export const formFromInbound = (ib) => ({
   client_targets: normalizeTargets(ib.client_targets),
   network: ib.network || 'tcp',
   security: ib.security || 'none',
+  vless_decryption: ib.vless_decryption || 'none',
+  vless_encryption: ib.vless_encryption || 'none',
   dest: ib.dest || 'www.cloudflare.com:443',
   server_names: (ib.server_names || []).join(', '),
   // 回填备用目标：后端回的是 [{dest, server_name}]，这里保持对象数组给表单编辑

@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -18,8 +19,8 @@ import (
 //     不是实际写入数，方便管理端预览时直接展示。
 //   - limit>0 时最多规划 / 执行 limit 个用户。
 //   - 只在被调用时执行，不做任何自动触发。
-//   - 真的搬了人之后给涉及的节点各递增一次 config_version（与 Migrate 同款），
-//     否则新节点要等 5 分钟对账才会重拉配置、旧节点上的 client 也不会立刻清掉。
+//   - 注入 MoveHook 时逐个用户定向下发，成功不再 bump 整节点；
+//     无 hook 或 hook 失败时才递增 config_version 兜底重拉。
 //
 // 目标节点按「剩余容量降序（平局 id 升序）」排定先后，依次填满；
 // 源节点内的用户按 user_id 升序取，保证同一份数据产出的计划稳定可复现。
@@ -38,10 +39,25 @@ func (s *Scheduler) Balance(ctx context.Context, regionID int64, dry bool, limit
 
 	moved := 0
 	bumped := make(map[int64]struct{})
+	var errs []error
+	flushBumps := func() error {
+		if len(bumped) == 0 {
+			return nil
+		}
+		if err := s.bumpBalanceNodes(ctx, bumped); err != nil {
+			return err
+		}
+		bumped = make(map[int64]struct{})
+		return nil
+	}
 	for _, mv := range plan {
 		ok, err := moveUser(ctx, s.db, mv.UserID, mv.FromNodeID, mv.ToNodeID)
 		if err != nil {
-			return moved, plan, err
+			if berr := flushBumps(); berr != nil {
+				errs = append(errs, berr)
+			}
+			errs = append(errs, err)
+			return moved, plan, errors.Join(errs...)
 		}
 		if !ok {
 			// 计划生成之后这条绑定已经被别人搬走 / 用户被删：跳过，不计入实际迁移数。
@@ -52,16 +68,33 @@ func (s *Scheduler) Balance(ctx context.Context, regionID int64, dry bool, limit
 			fromNodeID: mv.FromNodeID,
 			toNodeID:   mv.ToNodeID,
 		}}); err != nil {
-			return moved, plan, err
+			// 绑定已落库但迁移历史失败：退回重拉，至少不让新旧节点长期错位。
+			bumped[mv.FromNodeID] = struct{}{}
+			bumped[mv.ToNodeID] = struct{}{}
+			if berr := flushBumps(); berr != nil {
+				errs = append(errs, berr)
+			}
+			errs = append(errs, err)
+			return moved, plan, errors.Join(errs...)
 		}
-		bumped[mv.FromNodeID] = struct{}{}
-		bumped[mv.ToNodeID] = struct{}{}
+		if s.moveHook != nil {
+			if herr := s.moveHook.UserMoved(ctx, mv.UserID, mv.FromNodeID, mv.ToNodeID); herr != nil {
+				errs = append(errs, fmt.Errorf("均衡定向下发 user=%d node=%d->%d 失败: %w",
+					mv.UserID, mv.FromNodeID, mv.ToNodeID, herr))
+				bumped[mv.FromNodeID] = struct{}{}
+				bumped[mv.ToNodeID] = struct{}{}
+			}
+		} else {
+			bumped[mv.FromNodeID] = struct{}{}
+			bumped[mv.ToNodeID] = struct{}{}
+		}
 		moved++
 	}
-	if moved > 0 {
-		if err := s.bumpBalanceNodes(ctx, bumped); err != nil {
-			return moved, plan, err
-		}
+	if err := flushBumps(); err != nil {
+		errs = append(errs, err)
+	}
+	if len(errs) > 0 {
+		return moved, plan, errors.Join(errs...)
 	}
 	return moved, plan, nil
 }

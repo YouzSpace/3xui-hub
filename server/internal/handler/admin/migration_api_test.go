@@ -140,9 +140,18 @@ var region10DDL = []string{
 		KEY idx_user (user_id),
 		KEY idx_batch (batch_id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+	// #226 的迁移链路会清「存量名单」（node_group_legacy）。生产库由 ensureSchema 建，
+	// 测试库是手写 DDL，必须同步，否则任务报 1146 直接 fail。
+	`CREATE TABLE node_group_legacy (
+		node_id bigint unsigned NOT NULL,
+		user_id bigint unsigned NOT NULL,
+		created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		PRIMARY KEY (node_id, user_id),
+		KEY idx_user (user_id)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 }
 
-// newRegion10DB 建一个干净的测试库 + 5 张表，跑完自动 DROP。
+// newRegion10DB 建一个干净的测试库 + 6 张表，跑完自动 DROP。
 // 库名带进程号：多个 worker 可能同时在同一工作区跑 go test，固定库名会互相 DROP。
 func newRegion10DB(t *testing.T, schema string) *sql.DB {
 	t.Helper()
@@ -762,5 +771,86 @@ func TestMigrationRoutesCoexistWithRegionDomain(t *testing.T) {
 	// ② 迁移域的路由也还在同一个 router 上可用。
 	if resp := migrationCall(t, r, http.MethodGet, "/admin-api/migrations", ""); resp.Code != 0 {
 		t.Fatalf("同 router 下迁移历史应可用，实际 code=%d msg=%s", resp.Code, resp.Msg)
+	}
+}
+
+type failingMigrationMoveHook struct {
+	calls []uint64
+}
+
+func (h *failingMigrationMoveHook) UserMoved(_ context.Context, userID uint64, _, _ int64) error {
+	h.calls = append(h.calls, userID)
+	return fmt.Errorf("delivery failed")
+}
+
+// ---- 用例 9：撤销批次后定向下发失败 → 源/目标节点 bump 兜底 ----
+func TestMigrationUndoHookFailureBumpsNodes(t *testing.T) {
+	db := newRegion10DB(t, "ch_region10_undo_hook_fail")
+	seedNodesUsers(t, db)
+	mustExec10(t, db, `UPDATE nodes SET driver_config = '{"config_version":5}' WHERE id IN (1,2)`)
+	mustExec10(t, db, "UPDATE user_nodes SET node_id = 2 WHERE user_id = 1")
+	mustExec10(t, db, "INSERT INTO user_node_migrations (user_id, from_node_id, to_node_id, reason, batch_id, created_at) "+
+		"VALUES (1, 1, 2, 'failover', 'batch-hook-fail', NOW() - INTERVAL 1 HOUR)")
+
+	hook := &failingMigrationMoveHook{}
+	d := NewMigrationDomain(MigrationDeps{
+		DB:           db,
+		Engine:       &fakeMigrationEngine{},
+		NodeMoveHook: hook,
+		Logger:       log.New(io.Discard, "", 0),
+	})
+	res, err := d.undoBatch(context.Background(), "batch-hook-fail")
+	if err != nil {
+		t.Fatalf("撤销批次失败: %v", err)
+	}
+	if res.Undone != 1 || res.Rebound != 1 {
+		t.Fatalf("撤销计数错误: %+v", res)
+	}
+	if len(hook.calls) != 1 || hook.calls[0] != 1 {
+		t.Fatalf("定向 hook 调用错误: %v", hook.calls)
+	}
+	for _, nodeID := range []int64{1, 2} {
+		var raw sql.NullString
+		if err := db.QueryRow("SELECT driver_config FROM nodes WHERE id = ?", nodeID).Scan(&raw); err != nil {
+			t.Fatalf("读取节点 %d 配置失败: %v", nodeID, err)
+		}
+		var cfg map[string]any
+		if err := json.Unmarshal([]byte(raw.String), &cfg); err != nil {
+			t.Fatalf("解析节点 %d 配置失败: %v", nodeID, err)
+		}
+		if version, _ := cfg["config_version"].(float64); version != 6 {
+			t.Fatalf("hook 失败后节点 %d 应 bump 到 6，实际 %v", nodeID, cfg["config_version"])
+		}
+	}
+}
+
+// ---- 用例 10：撤销失败日志会清洗 batchID 中的换行符 ----
+func TestMigrationUndoHookFailureSanitizesBatchIDLog(t *testing.T) {
+	db := newRegion10DB(t, "ch_region10_undo_log_sanitize")
+	seedNodesUsers(t, db)
+	mustExec10(t, db, "UPDATE user_nodes SET node_id = 2 WHERE user_id = 1")
+	dirtyBatchID := "batch-hook\r\nforged"
+	mustExec10(t, db, "INSERT INTO user_node_migrations (user_id, from_node_id, to_node_id, reason, batch_id, created_at) "+
+		"VALUES (1, 1, 2, 'failover', ?, NOW() - INTERVAL 1 HOUR)", dirtyBatchID)
+
+	var logBuf strings.Builder
+	d := NewMigrationDomain(MigrationDeps{
+		DB:           db,
+		Engine:       &fakeMigrationEngine{},
+		NodeMoveHook: &failingMigrationMoveHook{},
+		Logger:       log.New(&logBuf, "", 0),
+	})
+	if _, err := d.undoBatch(context.Background(), dirtyBatchID); err != nil {
+		t.Fatalf("撤销批次失败: %v", err)
+	}
+	logged := strings.TrimSpace(logBuf.String())
+	if logged == "" {
+		t.Fatal("预期记录下发失败日志，实际为空")
+	}
+	if strings.ContainsAny(logged, "\r\n") {
+		t.Fatalf("日志不应包含未转义的换行符: %q", logged)
+	}
+	if !strings.Contains(logged, "batch-hookforged") {
+		t.Fatalf("日志应保留清洗后的批次号: %q", logged)
 	}
 }
