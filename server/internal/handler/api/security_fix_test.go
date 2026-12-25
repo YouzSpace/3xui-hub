@@ -2,10 +2,17 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"controlhub-server/internal/httpx"
 )
 
 // registerExistsStore 在 rateStore 基础上让 EmailExists 返回「已存在」。
@@ -36,10 +43,36 @@ func TestRegister_ExistingEmailReturnsGenericSuccess(t *testing.T) {
 		t.Fatalf("写验证码缓存失败: %v", err)
 	}
 
-	_, out := postJSONTo(t, f.h.handleRegister, "/api/register",
-		`{"email":"taken@qq.com","password":"pw123456","email_code":"123456"}`,
-		"198.51.100.88")
+	var auditNote, auditActor string
+	var auditAfterResponse bool
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	engine.POST("/api/register", func(c *gin.Context) {
+		f.h.handleRegister(c)
+		if v, ok := c.Get(httpx.OpLogErrorKey); ok {
+			auditNote, _ = v.(string)
+		}
+		if v, ok := c.Get("oplog.actor_name"); ok {
+			auditActor, _ = v.(string)
+		}
+		if v, ok := c.Get(httpx.OpLogAfterResponseKey); ok {
+			auditAfterResponse, _ = v.(bool)
+		}
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/register",
+		strings.NewReader(`{"email":"taken@qq.com","password":"pw123456","email_code":"123456"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = "198.51.100.88:40000"
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, req)
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("解析响应失败: %v, body=%s", err, rec.Body.String())
+	}
 
+	if rec.Code != http.StatusOK {
+		t.Fatalf("已存在邮箱应返回 HTTP 200，实际 %d", rec.Code)
+	}
 	if code, _ := out["code"].(float64); code != 0 {
 		t.Fatalf("已存在邮箱应返回通用成功响应 code=0，实际 %v", out)
 	}
@@ -51,6 +84,15 @@ func TestRegister_ExistingEmailReturnsGenericSuccess(t *testing.T) {
 	}
 	if out["data"] != nil {
 		t.Fatalf("通用响应 data 应为 null，实际 %v", out["data"])
+	}
+	if auditNote != registerExistingEmailAuditNote {
+		t.Fatalf("内部审计说明应为 %q，实际 %q", registerExistingEmailAuditNote, auditNote)
+	}
+	if auditActor != email {
+		t.Fatalf("内部审计应记录提交邮箱 %q，实际 %q", email, auditActor)
+	}
+	if !auditAfterResponse {
+		t.Fatal("handleRegister 应启用响应后异步审计")
 	}
 }
 
