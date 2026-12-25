@@ -23,6 +23,7 @@ import (
 	lcrypto "controlhub-server/internal/crypto"
 
 	"controlhub-server/internal/handler/api"
+	"controlhub-server/internal/planpurge"
 )
 
 var (
@@ -281,6 +282,11 @@ func (s *Service) findOrCreateUser(ctx context.Context, email, wantPassword stri
 
 // activatePlan 开通套餐：复用支付链路的计算口径和写入实现。
 func (s *Service) activatePlan(ctx context.Context, userID uint64, planID int64) error {
+	var oldPlanID sql.NullInt64
+	if err := s.db.QueryRowContext(ctx,
+		"SELECT plan_id FROM users WHERE id = ?", userID).Scan(&oldPlanID); err != nil {
+		return fmt.Errorf("读取用户原套餐失败: %w", err)
+	}
 	var (
 		p                              api.PlanRow
 		months, monthly, period, total sql.NullInt64
@@ -309,7 +315,15 @@ func (s *Service) activatePlan(ctx context.Context, userID uint64, planID int64)
 	p.IncludeLocal = includeLocal == 1
 
 	fields := api.BuildPlanFields(&p, s.now())
-	return s.payStore.ApplyPlanFields(ctx, userID, fields)
+	if err := s.payStore.ApplyPlanFields(ctx, userID, fields); err != nil {
+		return err
+	}
+	if oldPlanID.Valid && uint64(oldPlanID.Int64) != p.ID {
+		if _, perr := planpurge.PurgeIfUnused(ctx, s.db, uint64(oldPlanID.Int64)); perr != nil {
+			s.logger.Printf("openapi: 清理旧套餐失败 user=%d plan=%d: %v", userID, oldPlanID.Int64, perr)
+		}
+	}
+	return nil
 }
 
 // insertOrder 写一条 orders 记录（来源标记成 API，便于对账）。

@@ -1,6 +1,6 @@
 package admin
 
-// 管理端套餐（/admin-api/plans）：CRUD + deactivate/activate。
+// 管理端套餐（/admin-api/plans）：CRUD + deactivate/activate + 软删除。
 //
 // 逐条对齐 backend/app/Http/Controllers/Admin/PlanController.php。
 
@@ -52,6 +52,9 @@ type PlanRow struct {
 	// PlanGrants 是组级严格控制勾选（plans.plan_grants）。空 = 只拿裸机 + 默认组。
 	PlanGrants PlanGrants
 	CreatedAt  *time.Time
+	// DeletedAt 非空 = 管理员已软删除（plans.deleted_at）。软删后的套餐仍服务已购用户，
+	// 等最后一个用户也不再引用时由 planpurge 物理删除。
+	DeletedAt *time.Time
 }
 
 // PlanInput 是 validatePlan 之后、落库之前的完整字段。
@@ -95,6 +98,9 @@ type PlanStore interface {
 	CreatePlan(ctx context.Context, in PlanInput, now time.Time) (*PlanRow, error)
 	UpdatePlan(ctx context.Context, id uint64, in PlanInput, now time.Time) error
 	SetPlanActive(ctx context.Context, id uint64, active bool, now time.Time) (*PlanRow, error)
+	// SoftDeletePlan 软删除套餐（deleted_at=now，同时下架）。已删过时幂等返回现有行；
+	// 行不存在返回 sql.ErrNoRows。
+	SoftDeletePlan(ctx context.Context, id uint64, now time.Time) (*PlanRow, error)
 	// ThirdPartySubExists 校验 third_party_sub_ids.* → exists:third_party_subs,id。
 	ThirdPartySubExists(ctx context.Context, id int64) (bool, error)
 	// RegionExists 校验 region_ids.* → exists:regions,id（#地区功能-15）。
@@ -470,4 +476,28 @@ func (d *UserDomain) planActivate(c *gin.Context) {
 		return
 	}
 	d.success(c, presentPlan(updated), "已上架")
+}
+
+// planDestroy 软删除套餐：后台立即不可见/不可购买，但已购用户的套餐文字、流量重置、
+// 周期自动重置都不受影响。若已无用户引用，紧接着物理删除；否则等用户换套餐后清理。
+func (d *UserDomain) planDestroy(c *gin.Context) {
+	id, ok := parseUint(c.Param("plan"))
+	if !ok {
+		d.notFound(c)
+		return
+	}
+	p, err := d.plans.SoftDeletePlan(ctxOf(c), id, d.now())
+	if err != nil {
+		if d.noRowsToNotFound(c, err) {
+			return
+		}
+		d.failServer(c, "删除套餐", err)
+		return
+	}
+	if d.purgePlan != nil {
+		if err := d.purgePlan(ctxOf(c), p.ID); err != nil {
+			d.logger.Printf("admin 软删除套餐后清理失败 plan=%d（仍有用户引用时由后续换套餐触发）: %v", p.ID, err)
+		}
+	}
+	d.success(c, presentPlan(p), "已删除（已购用户不受影响）")
 }

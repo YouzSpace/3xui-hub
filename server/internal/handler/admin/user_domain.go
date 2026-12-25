@@ -52,6 +52,8 @@ type UserDomain struct {
 	// 建号/换套餐时先绑 1 台再下发，默认组才不会「整组全下发」。
 	assignNodes func(context.Context, uint64) error
 	pruneNodes  func(context.Context, uint64) (int64, error)
+	// purgePlan 在旧套餐软删除且无人引用时物理删除它（可空：为空则跳过清理）。
+	purgePlan func(context.Context, uint64) error
 
 	// alerts 解锁该用户的自动通知防重标记（购买/续费/重置/改套餐后调用）。
 	// 为空时跳过（只在测试/无邮件场景出现）。
@@ -105,6 +107,7 @@ func NewUserDomain(d UserDeps) *UserDomain {
 		delivery:    d.Delivery,
 		assignNodes: d.AssignNodes,
 		pruneNodes:  d.PruneNodes,
+		purgePlan:   d.PurgePlan,
 		alerts:      d.Alerts,
 		plans:       d.Plans,
 		orders:      d.Orders,
@@ -146,6 +149,7 @@ func (d *UserDomain) Register(r gin.IRouter) {
 	r.PUT("/plans/:plan", d.planUpdate)
 	r.POST("/plans/:plan/deactivate", d.planDeactivate)
 	r.POST("/plans/:plan/activate", d.planActivate)
+	r.DELETE("/plans/:plan", d.planDestroy)
 
 	// ── 订单 / 统计 ──
 	r.GET("/orders", d.orderIndex)

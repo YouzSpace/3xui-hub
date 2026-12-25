@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"controlhub-server/internal/driver/payment"
+	"controlhub-server/internal/planpurge"
 )
 
 // runOrderExpirePending 作废「支付窗口已过」的订单。
@@ -77,6 +78,7 @@ func (r *commandRunner) runOrderExpirePending(ctx context.Context, args map[stri
 
 	if len(orders) == 0 {
 		r.logf("没有超时未支付订单，无需处理。")
+		r.purgeSoftDeletedPlans(ctx, dryRun)
 		return nil
 	}
 
@@ -101,7 +103,43 @@ func (r *commandRunner) runOrderExpirePending(ctx context.Context, args map[stri
 	}
 
 	r.logf("共 %d 笔超时未支付订单%s。", expired, map[bool]string{true: "（dry-run 未写库）", false: " 已作废"}[dryRun])
+	r.purgeSoftDeletedPlans(ctx, dryRun)
 	return nil
+}
+
+// purgeSoftDeletedPlans 兜底清理：每小时跑一次，把所有「已软删除且已经没有用户/待支付单
+// 引用」的套餐物理删掉。正常换套餐/软删除/待支付单过期都会即时触发清理，这里只兜住
+// 漏掉的边缘情况（例如进程在两次触发之间重启）；dry-run 不写库。
+func (r *commandRunner) purgeSoftDeletedPlans(ctx context.Context, dryRun bool) {
+	if dryRun {
+		return
+	}
+	rows, err := r.deps.DB.QueryContext(ctx, `SELECT id FROM plans WHERE deleted_at IS NOT NULL`)
+	if err != nil {
+		r.logf("查询待清理的软删除套餐失败: %v", err)
+		return
+	}
+	var ids []uint64
+	for rows.Next() {
+		var id uint64
+		if err := rows.Scan(&id); err != nil {
+			r.logf("读取待清理的软删除套餐失败: %v", err)
+			rows.Close()
+			return
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		r.logf("遍历待清理的软删除套餐失败: %v", err)
+		rows.Close()
+		return
+	}
+	rows.Close()
+	for _, id := range ids {
+		if _, perr := planpurge.PurgeIfUnused(ctx, r.deps.DB, id); perr != nil {
+			r.logf("清理软删除且无人引用的套餐 #%d 失败: %v", id, perr)
+		}
+	}
 }
 
 // ── 6. mail:notify-scan ────────────────────────────────────────────

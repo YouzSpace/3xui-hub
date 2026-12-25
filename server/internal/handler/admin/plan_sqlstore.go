@@ -22,7 +22,7 @@ type planSQLStore struct {
 // planSelectColumns 是套餐自身的列（带 p. 前缀，读路径统一用 PlanPage/PlanAll）。
 const planSelectColumns = `p.id, p.name, p.type, p.months, p.monthly_traffic, p.period_traffic, p.total_traffic,
 	p.price, p.reset_price, p.reset_enabled, p.is_active, p.include_local, p.third_party_sub_ids, p.region_ids, p.plan_grants,
-	p.created_at`
+	p.created_at, p.deleted_at`
 
 // planFrom 是读路径的 FROM 子句（与 planSelectColumns 成对使用）。
 const planFrom = ` FROM plans p`
@@ -43,10 +43,11 @@ func scanPlanRow(row interface{ Scan(...any) error }) (*PlanRow, error) {
 		regionIDs    sql.NullString
 		planGrants   sql.NullString
 		createdAt    sql.NullTime
+		deletedAt    sql.NullTime
 	)
 	if err := row.Scan(&p.ID, &p.Name, &p.Type, &months, &monthly, &period, &total,
 		&price, &resetPrice, &resetEnabled, &isActive, &includeLcl, &subIDs, &regionIDs, &planGrants,
-		&createdAt); err != nil {
+		&createdAt, &deletedAt); err != nil {
 		return nil, err
 	}
 	p.Months = nullIntPtr(months)
@@ -75,6 +76,7 @@ func scanPlanRow(row interface{ Scan(...any) error }) (*PlanRow, error) {
 	// 组级严格控制勾选（plan_grants）：NULL / 坏 JSON = 空（只拿裸机 + 默认组）。
 	p.PlanGrants = parsePlanGrants(nullStrPtr(planGrants))
 	p.CreatedAt = nullTimePtr(createdAt)
+	p.DeletedAt = nullTimePtr(deletedAt)
 	return &p, nil
 }
 
@@ -112,7 +114,7 @@ func planGrantsValue(g PlanGrants) any {
 
 func (s *planSQLStore) PlanPage(ctx context.Context, page, perPage int64) ([]PlanRow, int64, error) {
 	var total int64
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM plans`).Scan(&total); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM plans p WHERE p.deleted_at IS NULL`).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	if perPage < 1 {
@@ -123,7 +125,7 @@ func (s *planSQLStore) PlanPage(ctx context.Context, page, perPage int64) ([]Pla
 	}
 	offset := (page - 1) * perPage
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+planSelectColumns+planFrom+` ORDER BY p.id DESC LIMIT ? OFFSET ?`, perPage, offset)
+		`SELECT `+planSelectColumns+planFrom+` WHERE p.deleted_at IS NULL ORDER BY p.id DESC LIMIT ? OFFSET ?`, perPage, offset)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -140,7 +142,7 @@ func (s *planSQLStore) PlanPage(ctx context.Context, page, perPage int64) ([]Pla
 }
 
 func (s *planSQLStore) PlanAll(ctx context.Context) ([]PlanRow, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+planSelectColumns+planFrom+` ORDER BY p.id DESC`)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+planSelectColumns+planFrom+` WHERE p.deleted_at IS NULL ORDER BY p.id DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -157,13 +159,19 @@ func (s *planSQLStore) PlanAll(ctx context.Context) ([]PlanRow, error) {
 }
 
 func (s *planSQLStore) PlanByID(ctx context.Context, id uint64) (*PlanRow, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT `+planSelectColumns+planFrom+` WHERE p.id = ? AND p.deleted_at IS NULL`, id)
+	return scanPlanRow(row)
+}
+
+// planByIDAny 读套餐行（含已软删除），只给软删除/清理这类内部路径用。
+func (s *planSQLStore) planByIDAny(ctx context.Context, id uint64) (*PlanRow, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT `+planSelectColumns+planFrom+` WHERE p.id = ?`, id)
 	return scanPlanRow(row)
 }
 
 func (s *planSQLStore) PlanExists(ctx context.Context, id uint64) (bool, error) {
 	var n int64
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM plans WHERE id = ?`, id).Scan(&n)
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM plans WHERE id = ? AND deleted_at IS NULL`, id).Scan(&n)
 	return n > 0, err
 }
 
@@ -285,7 +293,7 @@ func (s *planSQLStore) UpdatePlan(ctx context.Context, id uint64, in PlanInput, 
 	cols, args := planWriteValues(in)
 	cols = append(cols, "updated_at = ?")
 	args = append(args, now, id)
-	res, err := s.db.ExecContext(ctx, `UPDATE plans SET `+strings.Join(cols, ", ")+` WHERE id = ?`, args...)
+	res, err := s.db.ExecContext(ctx, `UPDATE plans SET `+strings.Join(cols, ", ")+` WHERE id = ? AND deleted_at IS NULL`, args...)
 	if err != nil {
 		return err
 	}
@@ -301,7 +309,7 @@ func (s *planSQLStore) UpdatePlan(ctx context.Context, id uint64, in PlanInput, 
 
 func (s *planSQLStore) SetPlanActive(ctx context.Context, id uint64, active bool, now time.Time) (*PlanRow, error) {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE plans SET is_active = ?, updated_at = ? WHERE id = ?`, boolToInt(active), now, id)
+		`UPDATE plans SET is_active = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL`, boolToInt(active), now, id)
 	if err != nil {
 		return nil, err
 	}
@@ -313,4 +321,20 @@ func (s *planSQLStore) SetPlanActive(ctx context.Context, id uint64, active bool
 		return nil, sql.ErrNoRows
 	}
 	return s.PlanByID(ctx, id)
+}
+
+func (s *planSQLStore) SoftDeletePlan(ctx context.Context, id uint64, now time.Time) (*PlanRow, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE plans SET deleted_at = ?, is_active = 0, updated_at = ? WHERE id = ? AND deleted_at IS NULL`,
+		now, now, id)
+	if err != nil {
+		return nil, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return nil, err
+	} else if n == 0 {
+		// 已删过 → 幂等返回现有行；不存在 → planByIDAny 返回 sql.ErrNoRows。
+		return s.planByIDAny(ctx, id)
+	}
+	return s.planByIDAny(ctx, id)
 }

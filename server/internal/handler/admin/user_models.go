@@ -81,6 +81,8 @@ type UserPlan struct {
 	MonthlyTraffic *int64
 	PeriodTraffic  *int64
 	TotalTraffic   *int64
+	// Deleted = 该套餐已被管理员软删除（不能再分配给新用户，但已购用户仍可继续用）。
+	Deleted bool
 }
 
 // UserCreateInput 是建号落库的完整字段（PHP UserAdminService::create 的产物）。
@@ -253,6 +255,8 @@ type UserDeps struct {
 	AssignNodes func(ctx context.Context, userID uint64) error
 	// PruneNodes 换套餐后清理「新套餐不允许地区」的旧绑定（可空：跳过）。
 	PruneNodes func(ctx context.Context, userID uint64) (int64, error)
+	// PurgePlan 在旧套餐已软删除且无人引用时物理删除它（可空：跳过）。
+	PurgePlan func(ctx context.Context, planID uint64) error
 	// Notifier 是用户端下行通知（可空）。
 	Notifier UserNotifier
 	// Alerts 解锁邮件提醒防重标记（可空：为空则续费/重置后不再提醒）。

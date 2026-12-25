@@ -175,16 +175,17 @@ func (s *PaymentSQLStore) PlanForPayment(ctx context.Context, id uint64) (*PlanR
 	var (
 		p            PlanRow
 		isActive     int
+		deleted      int
 		resetEnabled sql.NullInt64
 		includeLocal sql.NullInt64
 	)
 	{
 		err := s.db.QueryRowContext(ctx,
 			`SELECT id, name, type, is_active, months, monthly_traffic, period_traffic, total_traffic,
-			        price, reset_price, reset_enabled, include_local
+			        price, reset_price, reset_enabled, include_local, deleted_at IS NOT NULL
 			 FROM plans WHERE id = ?`, id).
 			Scan(&p.ID, &p.Name, &p.Type, &isActive, &p.Months, &p.MonthlyTraffic, &p.PeriodTraffic,
-				&p.TotalTraffic, &p.Price, &p.ResetPrice, &resetEnabled, &includeLocal)
+				&p.TotalTraffic, &p.Price, &p.ResetPrice, &resetEnabled, &includeLocal, &deleted)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
@@ -193,6 +194,7 @@ func (s *PaymentSQLStore) PlanForPayment(ctx context.Context, id uint64) (*PlanR
 		}
 	}
 	p.IsActive = isActive != 0
+	p.Deleted = deleted != 0
 	// reset_enabled：老库可能还没补列（NULL）→ 按关闭处理，与列默认值一致。
 	p.ResetEnabled = resetEnabled.Valid && resetEnabled.Int64 != 0
 	p.IncludeLocal = !includeLocal.Valid || includeLocal.Int64 != 0
@@ -286,7 +288,7 @@ func (s *PaymentSQLStore) UserOrders(ctx context.Context, userID uint64, limit i
 		        o.original_amount, o.discount_code_id, o.discount_amount, o.status,
 		        o.payment_config_id, o.trade_no, o.paid_at, o.pay_ip, o.pay_url, o.pay_expires_at,
 		        o.created_at,
-		        p.name AS plan_name
+		        COALESCE(o.plan_name_snapshot, p.name) AS plan_name
 		 FROM orders o
 		 LEFT JOIN plans p ON p.id = o.plan_id
 		 WHERE o.user_id = ?

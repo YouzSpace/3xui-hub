@@ -38,6 +38,7 @@ type PaymentService struct {
 	proxyOrders      ProxyOrderCompleter
 	assignUserNodes  UserNodeAssigner
 	pruneUserNodes   UserNodePruner
+	purgePlan        func(ctx context.Context, planID uint64) error
 	cache            PaymentCache
 	siteConfigs      SiteConfigReader
 	returnURL        func(ctx context.Context) string
@@ -102,6 +103,7 @@ func NewPaymentService(store PaymentStore, opts PaymentServiceOptions, logger lo
 		proxyOrders:      opts.ProxyOrders,
 		assignUserNodes:  opts.AssignUserNodes,
 		pruneUserNodes:   opts.PruneUserNodes,
+		purgePlan:        opts.PurgePlan,
 		cache:            opts.Cache,
 		siteConfigs:      opts.SiteConfigs,
 		returnURL:        opts.ReturnURL,
@@ -182,6 +184,9 @@ type CreateOrderResult struct {
 func (s *PaymentService) CreateOrder(ctx context.Context, in PaymentCreateInput) (*CreateOrderResult, error) {
 	plan, err := s.store.PlanForPayment(ctx, in.PlanID)
 	if err != nil || plan == nil {
+		return nil, NewPaymentError("套餐不存在")
+	}
+	if plan.Deleted {
 		return nil, NewPaymentError("套餐不存在")
 	}
 	if !plan.IsActive {
@@ -660,7 +665,17 @@ func amountMismatch(gatewayAmount, orderAmount string) bool {
 // CompleteOrder 对齐 PaymentService::completeOrder（按订单号前缀分流普通/重置订单）。
 func (s *PaymentService) CompleteOrder(ctx context.Context, order *Order, tradeNo sql.NullString) error {
 	if order.IsResetOrder() {
-		return s.completeResetOrder(ctx, order, tradeNo)
+		if err := s.completeResetOrder(ctx, order, tradeNo); err != nil {
+			return err
+		}
+		// 重置单完成后也可能让某个已软删除的旧套餐彻底无人引用（用户重置单付款前已换套餐）。
+		if s.purgePlan != nil && order.PlanID.Valid {
+			if perr := s.purgePlan(ctx, uint64(order.PlanID.Int64)); perr != nil {
+				s.logf("重置订单完成后清理套餐失败 order_no=%s plan_id=%d: %v",
+					order.OrderNo, order.PlanID.Int64, perr)
+			}
+		}
+		return nil
 	}
 
 	if order.Status == "paid" {
@@ -817,6 +832,12 @@ func (s *PaymentService) afterPaid(ctx context.Context, order *Order) error {
 	// 失败只记日志：钱已经收了，清理失败最多让旧地区的绑定多留一会儿（订阅那边按套餐
 	// 地区过滤，仍然看不到不允许地区的节点），绝不能把回调打回 FAIL。
 	planChanged := !oldPlanID.Valid || uint64(oldPlanID.Int64) != plan.ID
+	if planChanged && oldPlanID.Valid && s.purgePlan != nil {
+		if perr := s.purgePlan(ctx, uint64(oldPlanID.Int64)); perr != nil {
+			s.logf("清理旧套餐失败 user=%d order_no=%s plan_id=%d（可后续重试）: %v",
+				user.ID, order.OrderNo, oldPlanID.Int64, perr)
+		}
+	}
 	if planChanged && s.pruneUserNodes != nil {
 		if pruned, perr := s.pruneUserNodes(ctx, user.ID); perr != nil {
 			s.logf("换套餐清理旧地区绑定失败 user=%d order_no=%s（可事后重试）: %v",
