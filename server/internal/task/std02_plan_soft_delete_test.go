@@ -9,6 +9,7 @@ package task
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 	"time"
 
@@ -114,8 +115,12 @@ func TestStd02ExpirePendingPurgesSoftDeletedPlans(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)
 	r := std02Runner(t, db, now, CommandDeps{})
-	// schema.sql 是全新安装形态，这两列由 ensureSchema 在老库/运行时补。
-	mustExecTask(t, db, "ALTER TABLE orders ADD COLUMN pay_url varchar(2048) NULL, ADD COLUMN pay_expires_at datetime NULL")
+	// pay_url / pay_expires_at 自 2026-12-25 起已写进 schema.sql（与 ensureSchema 对齐）；
+	// 保留补列以模拟老库升级，重复列错误忽略。
+	if _, err := db.Exec("ALTER TABLE orders ADD COLUMN pay_url varchar(2048) NULL, ADD COLUMN pay_expires_at datetime NULL"); err != nil &&
+		!strings.Contains(err.Error(), "Duplicate column name") {
+		t.Fatalf("补列失败: %v", err)
+	}
 
 	mustExecTask(t, db, `INSERT INTO plans (id, name, price, type, months, monthly_traffic, period_traffic,
 		is_active, include_local, created_at, updated_at, deleted_at)

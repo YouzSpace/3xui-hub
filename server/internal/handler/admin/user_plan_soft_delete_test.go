@@ -102,8 +102,11 @@ func newAdminFullSchemaDB(t *testing.T, caseName string) *sql.DB {
 	}
 	// 生产库启动时会由 ensureSchema 给老表补这几列；schema.sql 本身没带，
 	// 这里按同样的定义补齐，保证测试库与运行时一致。
+	// dispatch_all 自 2026-12-25 起已写进 schema.sql（与 ensureSchema 对齐）；
+	// 保留补列以模拟老库升级，重复列错误忽略。
 	if _, err := db.Exec(`ALTER TABLE users ADD COLUMN dispatch_all tinyint(1) NOT NULL DEFAULT 0
-		COMMENT '1=全节点下发（跳过组级均衡，调试用），0=每组一台'`); err != nil {
+		COMMENT '1=全节点下发（跳过组级均衡，调试用），0=每组一台'`); err != nil &&
+		!strings.Contains(err.Error(), "Duplicate column name") {
 		t.Fatalf("补齐 users.dispatch_all 失败: %v", err)
 	}
 	return db
