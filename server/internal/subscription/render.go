@@ -2,6 +2,8 @@ package subscription
 
 import (
 	"strings"
+
+	"controlhub-server/internal/clientmatrix"
 )
 
 // 逐条复刻 SubscriptionService.php 的三个渲染器：
@@ -312,6 +314,234 @@ func (s *Service) generateClash(user *User, plan *Plan, links []string, cfg *sit
 		tmpl = DefaultClashTemplate
 	}
 	return RenderClashTemplate(tmpl, b.String(), proxyNames, cfg.get("site_title", ""))
+}
+
+// generateSurge 生成 Surge 原生 INI 配置。
+//
+// 当前与 Clash 的能力口径对齐，但正文结构与字段名按 Surge 手册独立映射：
+//   - [Proxy] 一行一个真实节点；支持 VLESS / VMess / Trojan / Shadowsocks / HY2；
+//   - 信息条目（到期/流量等）写成 # 注释行，不进 [Proxy]（Surge 没有信息节点概念）；
+//   - REALITY / TLS / WebSocket / HTTPUpgrade / gRPC / XHTTP 按链接参数映射；
+//   - 能力缺口节点在解析阶段被跳过并计数，绝不下发可能整份解析失败的节点；
+//   - 策略组把全部真实节点放进一个手动选择组；分流规则与 Clash 默认口径一致。
+func (s *Service) generateSurge(user *User, plan *Plan, links []string, cfg *siteConfigReader, skipped *skipStats) string {
+	regionCounters := map[string]int{}
+	infoComments := make([]string, 0, 3)
+	proxies := make([]string, 0, len(links))
+	names := make([]string, 0, len(links))
+
+	for _, name := range s.createInfoLinks(user, plan, cfg) {
+		if h := strings.LastIndex(name, "#"); h >= 0 {
+			if raw := urldecode(name[h+1:]); phpTrim(raw) != "" {
+				// Surge 没有信息节点这一概念：原样写进 [Proxy] 会让整份配置解析失败，只能写注释行。
+				raw = strings.NewReplacer("\r", " ", "\n", " ").Replace(raw)
+				infoComments = append(infoComments, "# "+raw)
+			}
+		}
+	}
+
+	for _, link := range links {
+		if proxy, name := s.parseLinkToSurgeProxy(link, regionCounters, cfg, skipped); proxy != "" {
+			proxies = append(proxies, proxy)
+			if name != "" {
+				names = append(names, name)
+			}
+		}
+	}
+
+	// 只有信息注释、没有真实节点时不输出配置（否则会生成空的 Proxy 策略组）。
+	if len(proxies) == 0 {
+		return ""
+	}
+
+	var b strings.Builder
+	for _, line := range infoComments {
+		b.WriteString(line + "\n")
+	}
+	if len(infoComments) > 0 {
+		b.WriteString("\n")
+	}
+	b.WriteString("[General]\n")
+	b.WriteString("loglevel = notify\n")
+	b.WriteString("dns-server = 223.5.5.5, 119.29.29.29\n")
+	b.WriteString("skip-proxy = 127.0.0.1, 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, 100.64.0.0/10, localhost, *.local\n")
+	b.WriteString("bypass-system = true\n\n")
+	b.WriteString("[Proxy]\n")
+	for _, proxy := range proxies {
+		b.WriteString(proxy + "\n")
+	}
+	b.WriteString("\n[Proxy Group]\n")
+	if len(names) == 0 {
+		b.WriteString("Proxy = select, DIRECT\n")
+	} else {
+		b.WriteString("Proxy = select, " + strings.Join(names, ", ") + ", DIRECT\n")
+	}
+	b.WriteString("\n[Rule]\n")
+	b.WriteString("GEOIP,LAN,DIRECT,no-resolve\n")
+	b.WriteString("GEOIP,PRIVATE,DIRECT,no-resolve\n")
+	b.WriteString("GEOIP,CN,DIRECT,no-resolve\n")
+	b.WriteString("FINAL,Proxy\n")
+	return b.String()
+}
+
+// parseLinkToSurgeProxy 把分享链接解析成 Surge 一行节点；不支持或字段不全返回空串。
+func (s *Service) parseLinkToSurgeProxy(link string, regionCounters map[string]int, cfg *siteConfigReader, skipped *skipStats) (string, string) {
+	parsed, ok := parseLink(link)
+	if !ok {
+		return "", ""
+	}
+
+	name := parsed.Name
+	if phpEmptyString(name) {
+		name = fallbackName(parsed)
+	}
+	name = s.processNodeName(name, regionCounters, cfg)
+	if phpTrim(name) == "" {
+		name = fallbackName(parsed)
+	}
+
+	network := mapOr(parsed.Params, "type", "tcp")
+	if v := clientmatrix.Supports(clientmatrix.Surge, clientmatrix.Node{
+		Protocol:   parsed.Protocol,
+		Transport:  network,
+		HeaderType: parsed.Params["headerType"],
+		Encryption: parsed.Params["encryption"],
+	}); !v.Supported {
+		skipped.add(v.Reason)
+		return "", ""
+	}
+
+	parts := []string{
+		surgeName(name) + " = " + surgeProxyType(parsed.Protocol),
+		bracketHost(parsed.Server),
+		itoa(parsed.Port),
+	}
+	parts = append(parts, surgeCommonParams(parsed)...)
+	parts = append(parts, surgeTransportParams(parsed, network)...)
+
+	for _, part := range parts {
+		if part == "" {
+			return "", ""
+		}
+	}
+	return strings.Join(parts, ", "), surgeName(name)
+}
+
+func surgeCommonParams(parsed *parsedLink) []string {
+	var out []string
+	switch parsed.Protocol {
+	case "vless":
+		out = append(out, "username="+parsed.UserPart)
+		if flow := parsed.Params["flow"]; flow != "" {
+			out = append(out, "flow="+flow)
+		}
+		if enc := parsed.Params["encryption"]; enc != "" && enc != "none" {
+			out = append(out, "encryption="+enc)
+		}
+	case "vmess":
+		decoded, ok := decodeBase64URL(parsed.UserPart)
+		if !ok {
+			return nil
+		}
+		auth, isMap := decodeJSONAny(decoded).(phpMap)
+		if !isMap {
+			return nil
+		}
+		id := jsonFieldString(auth, "id")
+		if id == "" {
+			return nil
+		}
+		out = append(out, "username="+id, "vmess-aead=true")
+	case "trojan":
+		out = append(out, "password="+parsed.UserPart)
+	case "ss", "shadowsocks":
+		method, password, ok := parseSsCredentials(parsed.UserPart)
+		if !ok {
+			return nil
+		}
+		out = append(out, "encrypt-method="+method, "password="+password)
+	case "hysteria2", "hysteria":
+		password, ok := parseHysteriaAuth(parsed.UserPart)
+		if !ok {
+			return nil
+		}
+		out = append(out, "password="+password)
+	default:
+		return nil
+	}
+
+	if security := parsed.Params["security"]; security != "" {
+		switch security {
+		case "tls":
+			out = append(out, "tls=true")
+		case "reality":
+			pbk := parsed.Params["pbk"]
+			if pbk == "" {
+				return nil
+			}
+			out = append(out, "reality-public-key="+pbk)
+			if sid := parsed.Params["sid"]; sid != "" {
+				out = append(out, "reality-short-id="+sid)
+			}
+		}
+	}
+	if sni := parsed.Params["sni"]; sni != "" {
+		out = append(out, "sni="+sni)
+	}
+	if insecure := parsed.Params["insecure"]; insecure != "" && insecure != "0" {
+		out = append(out, "skip-cert-verify=true")
+	}
+	return out
+}
+
+func surgeProxyType(protocol string) string {
+	if protocol == "ss" {
+		return "shadowsocks"
+	}
+	if protocol == "hysteria2" || protocol == "hysteria" {
+		return "hysteria2"
+	}
+	return protocol
+}
+
+func surgeTransportParams(parsed *parsedLink, network string) []string {
+	var out []string
+	switch network {
+	case "ws":
+		out = append(out, "ws=true", "ws-path="+mapOr(parsed.Params, "path", "/"))
+		if host := parsed.Params["host"]; host != "" {
+			out = append(out, "ws-headers=Host:"+host)
+		}
+	case "httpupgrade":
+		out = append(out, "ws=true", "ws-http-upgrade=true", "ws-path="+mapOr(parsed.Params, "path", "/"))
+		if host := parsed.Params["host"]; host != "" {
+			out = append(out, "ws-headers=Host:"+host)
+		}
+	case "grpc":
+		out = append(out, "grpc=true")
+		if service := parsed.Params["serviceName"]; service != "" {
+			out = append(out, "grpc-service-name="+service)
+		}
+	case "xhttp":
+		out = append(out, "xhttp=true", "xhttp-path="+mapOr(parsed.Params, "path", "/"))
+		if host := parsed.Params["host"]; host != "" {
+			out = append(out, "xhttp-host="+host)
+		}
+	}
+	return out
+}
+
+// surgeName 转义节点名中的引号、反斜杠与换行，并按 Surge 手册用双引号包裹含逗号的名字
+// （[Proxy] / [Proxy Group] 都用逗号分隔，裸逗号会把节点名和策略组拆断）。
+func surgeName(name string) string {
+	name = strings.ReplaceAll(name, "\\", "\\\\")
+	name = strings.ReplaceAll(name, "\"", "\\\"")
+	name = strings.ReplaceAll(name, "\n", " ")
+	name = strings.TrimSpace(name)
+	if strings.Contains(name, ",") {
+		return "\"" + name + "\""
+	}
+	return name
 }
 
 // writeClashScalar 输出 `    {label}: {value}`（键存在即输出，空串也输出）。

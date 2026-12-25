@@ -94,8 +94,26 @@ func TestSupports(t *testing.T) {
 			want: false, reason: ReasonClashTrojanTCPHTTP,
 		},
 		{
+			name:   "surge xhttp vless 支持",
+			client: Surge, node: Node{Protocol: "vless", Transport: "xhttp"}, want: true,
+		},
+		{
+			name:   "surge xhttp vmess 支持（vless 专属例外不适用）",
+			client: Surge, node: Node{Protocol: "vmess", Transport: "xhttp"}, want: true,
+		},
+		{
+			name:   "surge tcp http 伪装跳过（无忠实对应）",
+			client: Surge, node: Node{Protocol: "vmess", Transport: "tcp", HeaderType: "http"},
+			want: false, reason: ReasonSurgeHeader,
+		},
+		{
+			name:   "surge 未知传输跳过",
+			client: Surge, node: Node{Protocol: "vmess", Transport: "kcp"},
+			want: false, reason: ReasonSurgeTransport,
+		},
+		{
 			name:   "未知客户端不拦（宁可输出也不静默丢）",
-			client: Client("surge"), node: Node{Protocol: "vless", Transport: "xhttp"}, want: true,
+			client: Client("quantumult"), node: Node{Protocol: "vless", Transport: "xhttp"}, want: true,
 		},
 	}
 
@@ -127,6 +145,8 @@ func TestReasonStringsAreStable(t *testing.T) {
 		ReasonSingboxTCPHTTP:         "singbox-tcphttp",
 		ReasonSingboxTransport:       "singbox-transport",
 		ReasonSingboxVlessEncryption: "singbox-vless-encryption",
+		ReasonSurgeHeader:            "surge-tcp-http",
+		ReasonSurgeTransport:         "surge-transport",
 	}
 	for got, expect := range want {
 		if got != expect {

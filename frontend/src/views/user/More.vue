@@ -113,16 +113,17 @@ const resetResultOpen = ref(false) // 结果弹层
 const resetBusy = ref(false)
 const resetError = ref('')
 const resetToken = ref('')         // 新的订阅 token（只用它拼地址，不用 user.token）
-const resetCopiedKey = ref('')     // 刚复制的是哪一个格式（'base' | 'clash' | 'singbox'）
+const resetCopiedKey = ref('')     // 刚复制的是哪一个格式（'base' | 'clash' | 'singbox' | 'surge'）
 
 /** 订阅格式开关：与 Dashboard 同一口径（站点配置决定显示哪几个按钮）。 */
-const subFormats = ref({ clash: '0', singbox: '0' })
+const subFormats = ref({ clash: '0', singbox: '0', surge: '0' })
 const loadSubFormats = async () => {
   try {
     const data = await userApi.siteConfig()
     subFormats.value = {
       clash: data?.sub_clash_enabled || '0',
       singbox: data?.sub_singbox_enabled || '0',
+      surge: data?.sub_surge_enabled || '0',
     }
   } catch (e) {
     // 静默失败：至少还保留「V2Ray 通用」那个按钮
@@ -138,6 +139,7 @@ const subUrlOf = (kind) => {
   const base = `${location.origin}/api/sub/${resetToken.value}`
   if (kind === 'clash') return `${base}?clash=1`
   if (kind === 'singbox') return `${base}?singbox=1`
+  if (kind === 'surge') return `${base}?surge=1`
   return base
 }
 
@@ -149,6 +151,9 @@ const resetTargets = computed(() => {
   }
   if (subFormats.value.singbox === '1') {
     list.push({ key: 'singbox', label: 'Sing-box', sub: 'SFM / Sing-box 客户端' })
+  }
+  if (subFormats.value.surge === '1') {
+    list.push({ key: 'surge', label: 'Surge', sub: 'Surge Mac / iOS' })
   }
   return list
 })

@@ -237,7 +237,7 @@ var siteSettingKeys = []string{
 // sub_clash_template 是 Go 侧新增（照 Xboard 的 ClashMeta 模板）：整段 Clash YAML，
 // 留空 = 内置默认模板；保存时由 updateSubscriptionSettings 校验。
 var subscriptionSettingKeys = []string{
-	"sub_clash_enabled", "sub_singbox_enabled", "sub_show_traffic", "sub_show_expire",
+	"sub_clash_enabled", "sub_singbox_enabled", "sub_surge_enabled", "sub_show_traffic", "sub_show_expire",
 	"sub_show_flag", "sub_show_userid", "sub_rename_enabled", "sub_rename_regex",
 	"sub_rename_replacement", "sub_custom_info_enabled", "sub_custom_info_text",
 	"sub_title", "sub_clash_template", "sub_singbox_template",

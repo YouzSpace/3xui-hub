@@ -178,8 +178,8 @@ func TestFixtureUpToDate(t *testing.T) {
 func TestFixtureShape(t *testing.T) {
 	doc := buildFixture()
 
-	if len(doc.Clients) != 3 {
-		t.Fatalf("能力表应有 3 行，实际 %d", len(doc.Clients))
+	if len(doc.Clients) != 4 {
+		t.Fatalf("能力表应有 4 行，实际 %d", len(doc.Clients))
 	}
 
 	// 例外必须「真的存在」，否则这条锁形同虚设。

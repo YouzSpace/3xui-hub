@@ -23,7 +23,7 @@ import (
 
 // Client 订阅目标客户端。
 //
-// 三个取值与订阅格式一一对应：base64 → Xray，clash → Clash，singbox → SingBox。
+// 四个取值与订阅格式一一对应：base64 → Xray，clash → Clash，singbox → SingBox，surge → Surge。
 // 入站的 client_targets 存的就是这些值；为空 = 不限制（三个都发，即「公共组」）。
 type Client string
 
@@ -31,12 +31,13 @@ const (
 	Xray    Client = "xray"
 	Clash   Client = "clash"
 	SingBox Client = "singbox"
+	Surge   Client = "surge"
 )
 
 // AllClients 是矩阵的行顺序，也决定前端展示顺序（Xray → Clash → sing-box）。
 //
 // 顺序固定，不要改成 map 迭代：前端按这个顺序画三行，顺序变了等于改 UI。
-var AllClients = []Client{Xray, Clash, SingBox}
+var AllClients = []Client{Xray, Clash, SingBox, Surge}
 
 // 跳过原因（沿用升级前的字符串，面板上的跳过统计口径不变）。
 const (
@@ -51,6 +52,8 @@ const (
 	ReasonSingboxRealityMLKEM = "singbox-reality-mlkem"
 	// ReasonSingboxVlessEncryption 表示「sing-box 暂不支持 Xray 的 VLESS Encryption」。
 	ReasonSingboxVlessEncryption = "singbox-vless-encryption"
+	ReasonSurgeTransport         = "surge-transport"
+	ReasonSurgeHeader            = "surge-tcp-http"
 	// ReasonClientTarget 表示「入站的下发客户端里没有当前格式」，不是能力缺口。
 	// 两者分开计数：前者是管理员的选择，后者是内核限制，运维要做的处置完全不同。
 	ReasonClientTarget = "client-target"
@@ -148,7 +151,7 @@ func ProtocolHasSecurityLayer(protocol string) bool {
 	return len(list) > 1
 }
 
-// capabilities 是三个客户端的能力表（顺序 = AllClients）。
+// capabilities 是四个客户端的能力表（顺序 = AllClients）。
 //
 // 传输差异是这张表存在的真正理由：sing-box 内核从来没有 xhttp（见 issue #152 §2.3），
 // mihomo 的 xhttp 只给 vless。协议维度目前三家一致，保留列是为了将来分叉时有落点。
@@ -183,6 +186,13 @@ var capabilities = []Capability{
 		// gRPC / HTTPUpgrade，升级内核也不会支持。
 		Transports: []string{"tcp", "ws", "grpc", "httpupgrade"},
 		// reality 静态支持，但内核 ≥26.9.8 时连不上（见 RealityVerdict）。
+		Securities: []string{"none", "tls", "reality"},
+	},
+	{
+		Client:     Surge,
+		Label:      "Surge",
+		Protocols:  []string{"vless", "vmess", "trojan", "shadowsocks", "hysteria"},
+		Transports: []string{"tcp", "ws", "grpc", "httpupgrade", "xhttp"},
 		Securities: []string{"none", "tls", "reality"},
 	},
 }
@@ -522,6 +532,12 @@ var singboxTransports = map[string]bool{
 	"hysteria": true,
 }
 
+var surgeTransports = map[string]bool{
+	"": true, "tcp": true, "none": true,
+	"ws": true, "grpc": true, "httpupgrade": true,
+	"xhttp": true, "hysteria": true,
+}
+
 // Supports 判定客户端 c 能否忠实表达节点 n。
 func Supports(c Client, n Node) Verdict {
 	proto := norm(n.Protocol)
@@ -561,6 +577,13 @@ func Supports(c Client, n Node) Verdict {
 				return Verdict{Reason: ReasonSingboxXhttp}
 			}
 			return Verdict{Reason: ReasonSingboxTransport}
+		}
+	case Surge:
+		if transport == "tcp" && header == "http" {
+			return Verdict{Reason: ReasonSurgeHeader}
+		}
+		if !surgeTransports[transport] {
+			return Verdict{Reason: ReasonSurgeTransport}
 		}
 	}
 
