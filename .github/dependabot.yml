@@ -5,6 +5,12 @@
 #
 # 注意：Go 有两个独立 module（server/ 与 agent/），必须分开配，
 # 根目录同时配一份才能覆盖仓库根的 GitHub Actions。
+#
+# 分组口径（2026-12-25 调整）：
+#   每个生态按 minor+patch / major 两组，最多 2 个 PR。
+#   此前只配了 minor+patch，major 各开各的 → pinia 4 与 jsdom 31 分别开单，
+#   必然和 minor 组 PR 撞同一行 package.json，白白制造冲突。
+#   major 仍单独成组（不混进 minor），因为 major 需要单独评估。
 
 version: 2
 
@@ -15,7 +21,8 @@ updates:
     schedule:
       interval: weekly
       day: monday
-    open-pull-requests-limit: 5
+    # 组已被上面切成 2 个，这里留足额度，避免 limit 太小组被切碎成单包 PR
+    open-pull-requests-limit: 10
     commit-message:
       prefix: "deps(server)"
     labels:
@@ -28,6 +35,11 @@ updates:
         update-types:
           - minor
           - patch
+      # 主版本单独一组：仍是一个 PR，但和 minor 分开评估
+      go-major:
+        applies-to: version-updates
+        update-types:
+          - major
 
   # ── agent/ Go module（独立 module，别漏）──
   - package-ecosystem: gomod
@@ -35,7 +47,7 @@ updates:
     schedule:
       interval: weekly
       day: monday
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 10
     commit-message:
       prefix: "deps(agent)"
     labels:
@@ -47,6 +59,10 @@ updates:
         update-types:
           - minor
           - patch
+      go-major:
+        applies-to: version-updates
+        update-types:
+          - major
 
   # ── frontend npm ──
   - package-ecosystem: npm
@@ -54,7 +70,7 @@ updates:
     schedule:
       interval: weekly
       day: monday
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 10
     commit-message:
       prefix: "deps(frontend)"
     labels:
@@ -66,14 +82,25 @@ updates:
         update-types:
           - minor
           - patch
+      npm-major:
+        applies-to: version-updates
+        update-types:
+          - major
 
   # ── GitHub Actions 自身 ──
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: monthly
+    open-pull-requests-limit: 10
     commit-message:
       prefix: "deps(ci)"
     labels:
       - dependencies
       - ci
+    groups:
+      # Actions 都是独立小改，全部并成一个 PR，避免十几个单条
+      ci-all:
+        applies-to: version-updates
+        patterns:
+          - "*"

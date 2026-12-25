@@ -175,8 +175,12 @@ func TestStd02OrderExpirePending(t *testing.T) {
 	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
 	r := std02Runner(t, db, now, CommandDeps{})
 
-	// schema.sql 是「全新安装」形态，pay_url / pay_expires_at 由启动时 ensureSchema 补列。
-	mustExecTask(t, db, "ALTER TABLE orders ADD COLUMN pay_url varchar(2048) NULL, ADD COLUMN pay_expires_at datetime NULL")
+	// pay_url / pay_expires_at 自 2026-12-25 起已写进 schema.sql（与 ensureSchema 对齐），
+	// 这里保留补列以模拟「老库升级」，重复列错误忽略。
+	if _, err := db.Exec("ALTER TABLE orders ADD COLUMN pay_url varchar(2048) NULL, ADD COLUMN pay_expires_at datetime NULL"); err != nil &&
+		!strings.Contains(err.Error(), "Duplicate column name") {
+		t.Fatalf("补列失败: %v", err)
+	}
 
 	mustExecTask(t, db, "INSERT INTO users (id, email, token, uuid, protocol, enabled) VALUES (901,'u901@example.com','tok901','11111111-1111-1111-1111-111111111111','vless',1)")
 

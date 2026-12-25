@@ -331,6 +331,11 @@ CREATE TABLE `nodes` (
   `created_at` timestamp NULL DEFAULT NULL,
   `updated_at` timestamp NULL DEFAULT NULL,
   `deleted_at` timestamp NULL DEFAULT NULL,
+  `region_id` bigint unsigned DEFAULT NULL COMMENT '所属地区 id，NULL=不参与地区过滤',
+  `dispatch_mode` varchar(16) NOT NULL DEFAULT 'inherit',
+  `capacity` int DEFAULT NULL COMMENT '承载用户数上限，NULL=不限',
+  `render_clients` int NOT NULL DEFAULT -1 COMMENT '上次成功下发的客户端数，-1=未知',
+  `is_custom_config` tinyint NOT NULL DEFAULT 0 COMMENT '1=该节点配置已单独改过，不跟随模板',
   PRIMARY KEY (`id`),
   KEY `nodes_driver_type_enabled_index` (`driver_type`,`enabled`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -374,6 +379,11 @@ CREATE TABLE `orders` (
   `pay_ip` varchar(45) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `created_at` timestamp NULL DEFAULT NULL,
   `updated_at` timestamp NULL DEFAULT NULL,
+  `pay_url` varchar(2048) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '缓存的支付链接，过期/支付后清空',
+  `pay_expires_at` datetime DEFAULT NULL COMMENT '支付链接失效时刻（下单时按全局支付有效期算出）',
+  `api_client_id` bigint unsigned NOT NULL DEFAULT 0 COMMENT 'API 对接方 id，0=面板自营',
+  `api_order_no` varchar(64) DEFAULT NULL COMMENT '下游订单号（幂等键）',
+  `delivery_enc` text NULL COMMENT '交付信息快照（加密 JSON），getOrder 复用',
   PRIMARY KEY (`id`),
   UNIQUE KEY `orders_order_no_unique` (`order_no`),
   KEY `orders_user_id_foreign` (`user_id`),
@@ -489,6 +499,7 @@ CREATE TABLE `smtp_accounts` (
   `error_count` int NOT NULL DEFAULT '0',
   `created_at` timestamp NULL DEFAULT NULL,
   `updated_at` timestamp NULL DEFAULT NULL,
+  `is_default` tinyint(1) NOT NULL DEFAULT 0 COMMENT '1=默认优先使用的账号',
   PRIMARY KEY (`id`),
   KEY `smtp_accounts_status_index` (`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -625,6 +636,7 @@ CREATE TABLE `users` (
   `created_at` timestamp NULL DEFAULT NULL,
   `updated_at` timestamp NULL DEFAULT NULL,
   `deleted_at` timestamp NULL DEFAULT NULL,
+  `dispatch_all` tinyint(1) NOT NULL DEFAULT 0 COMMENT '1=全节点下发（跳过组级均衡，调试用），0=每组一台',
   PRIMARY KEY (`id`),
   UNIQUE KEY `users_token_unique` (`token`),
   UNIQUE KEY `users_uuid_unique` (`uuid`),
@@ -845,5 +857,169 @@ CREATE TABLE `affiliate_rebates` (
   KEY `affiliate_rebates_inviter_index` (`inviter_id`),
   KEY `affiliate_rebates_invitee_index` (`invitee_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ─────────────────────────────────────────────────────────────
+-- 以下 12 张表此前只由 ensureSchema（启动时幂等补建）创建，新装走本文件时缺失，
+-- 靠服务启动补齐才自愈。这里补齐为同一份 DDL（含 ensureColumn 事后补的列），
+-- 消除「schema.sql 与 ensureSchema 漂移」。
+-- 改任一处必须同步另一处；server/cmd/server/schema_drift_test.go 会拦。
+-- ─────────────────────────────────────────────────────────────
+
+CREATE TABLE `regions` (
+  id bigint unsigned NOT NULL AUTO_INCREMENT,
+  name varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,
+  sort int NOT NULL DEFAULT 0,
+  created_at timestamp NULL DEFAULT NULL,
+  updated_at timestamp NULL DEFAULT NULL,
+  `strict` tinyint(1) NOT NULL DEFAULT 0,
+  PRIMARY KEY (id),
+  UNIQUE KEY regions_name_unique (name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `user_nodes` (
+  user_id bigint unsigned NOT NULL,
+  node_id bigint unsigned NOT NULL,
+  PRIMARY KEY (user_id, node_id),
+  KEY idx_node (node_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `node_group_legacy` (
+  node_id bigint unsigned NOT NULL,
+  user_id bigint unsigned NOT NULL,
+  created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (node_id, user_id),
+  KEY idx_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `user_node_migrations` (
+  id bigint unsigned NOT NULL AUTO_INCREMENT,
+  user_id bigint unsigned NOT NULL,
+  from_node_id bigint unsigned DEFAULT NULL,
+  to_node_id bigint unsigned NOT NULL,
+  reason varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  operator varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  created_at timestamp NULL DEFAULT NULL,
+  `batch_id` varchar(36) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '迁移批次号，NULL=非接口产生的记录',
+  PRIMARY KEY (id),
+  KEY idx_user (user_id),
+  KEY idx_batch (batch_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `node_metrics` (
+  id bigint unsigned NOT NULL AUTO_INCREMENT,
+  node_id bigint unsigned NOT NULL,
+  ts datetime NOT NULL,
+  users int NOT NULL DEFAULT 0,
+  mem_used int NOT NULL DEFAULT 0,
+  mem_total int NOT NULL DEFAULT 0,
+  cpu decimal(5,2) DEFAULT NULL,
+  conns int NOT NULL DEFAULT 0,
+  PRIMARY KEY (id),
+  KEY idx_node_ts (node_id, ts)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `api_clients` (
+  id bigint unsigned NOT NULL AUTO_INCREMENT,
+  name varchar(100) NOT NULL,
+  platform varchar(20) NOT NULL DEFAULT 'open',
+  api_key varchar(64) NOT NULL,
+  api_secret_enc text NOT NULL,
+  balance bigint NOT NULL DEFAULT 0,
+  status tinyint NOT NULL DEFAULT 1,
+  allowed_plans text,
+  plan_prices text,
+  rate_limit int NOT NULL DEFAULT 60,
+  ip_whitelist text,
+  remark varchar(255) NOT NULL DEFAULT '',
+  last_called_at timestamp NULL DEFAULT NULL,
+  created_at timestamp NULL DEFAULT NULL,
+  updated_at timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_api_clients_key (api_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='对外 API 对接方';
+
+CREATE TABLE `api_client_logs` (
+  id bigint unsigned NOT NULL AUTO_INCREMENT,
+  api_client_id bigint unsigned NOT NULL,
+  amount bigint NOT NULL,
+  type varchar(20) NOT NULL,
+  balance_after bigint NOT NULL,
+  order_id bigint unsigned NOT NULL DEFAULT 0,
+  note varchar(255) NOT NULL DEFAULT '',
+  operator_id bigint unsigned NOT NULL DEFAULT 0,
+  created_at timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (id),
+  KEY idx_api_client_logs_client (api_client_id, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='对接方余额流水';
+
+CREATE TABLE `xray_certificates` (
+  id bigint unsigned NOT NULL AUTO_INCREMENT,
+  name varchar(190) NOT NULL,
+  domain varchar(190) DEFAULT NULL,
+  cert_pem mediumtext,
+  key_enc mediumtext,
+  not_after datetime DEFAULT NULL,
+  created_at timestamp NULL DEFAULT NULL,
+  updated_at timestamp NULL DEFAULT NULL,
+  `method` varchar(16) NOT NULL DEFAULT 'http-01' COMMENT 'ACME 验证方式（http-01/dns-01），续签沿用',
+  PRIMARY KEY (id),
+  UNIQUE KEY xray_certificates_name_unique (name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `xray_template_inbounds` (
+  id bigint unsigned NOT NULL AUTO_INCREMENT,
+  name varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,
+  sort int NOT NULL DEFAULT 0,
+  tag varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,
+  remark varchar(128) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  protocol varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL,
+  port int unsigned NOT NULL,
+  listen varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '0.0.0.0',
+  settings json DEFAULT NULL,
+  stream_settings json DEFAULT NULL,
+  sniffing json DEFAULT NULL,
+  enabled tinyint NOT NULL DEFAULT 1,
+  created_at timestamp NULL DEFAULT NULL,
+  updated_at timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `xray_template_outbounds` (
+  id bigint unsigned NOT NULL AUTO_INCREMENT,
+  name varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,
+  sort int NOT NULL DEFAULT 0,
+  tag varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,
+  protocol varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL,
+  settings json DEFAULT NULL,
+  stream_settings json DEFAULT NULL,
+  enabled tinyint NOT NULL DEFAULT 1,
+  created_at timestamp NULL DEFAULT NULL,
+  updated_at timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `xray_template_routing` (
+  id bigint unsigned NOT NULL AUTO_INCREMENT,
+  name varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,
+  sort int NOT NULL DEFAULT 0,
+  domains json DEFAULT NULL,
+  ips json DEFAULT NULL,
+  port varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  network varchar(16) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  protocol varchar(16) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  inbound_tag varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  outbound_tag varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,
+  remark varchar(128) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  enabled tinyint NOT NULL DEFAULT 1,
+  created_at timestamp NULL DEFAULT NULL,
+  updated_at timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `schema_version` (
+  version varchar(32) NOT NULL COMMENT '结构版本',
+  applied_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '该版本首次落库时间',
+  PRIMARY KEY (version)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='结构版本记录（只记版本，不做迁移）';
 
 SET FOREIGN_KEY_CHECKS = 1;
