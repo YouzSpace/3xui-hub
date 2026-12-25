@@ -206,6 +206,8 @@ func (h *Handler) Show(c *gin.Context) {
 		contentType = "text/yaml; charset=UTF-8"
 	case FormatSingbox:
 		contentType = "application/json; charset=UTF-8"
+	case FormatSurge:
+		contentType = "text/plain; charset=UTF-8"
 	}
 
 	// 订阅标题：管理员后台配置，留空保持原样（不加头、不改正文）
@@ -272,6 +274,9 @@ func resolveFormat(query url.Values, ua string, enabled func(Format) bool) Forma
 	if _, ok := query["singbox"]; ok {
 		return FormatSingbox
 	}
+	if _, ok := query["surge"]; ok {
+		return FormatSurge
+	}
 	if f, ok := formatFromUA(ua); ok && (enabled == nil || enabled(f)) {
 		return f
 	}
@@ -285,6 +290,8 @@ func isFormatEnabled(format Format, cfg *siteConfigReader) bool {
 		return cfg.get("sub_clash_enabled", "0") == "1"
 	case FormatSingbox:
 		return cfg.get("sub_singbox_enabled", "0") == "1"
+	case FormatSurge:
+		return cfg.get("sub_surge_enabled", "0") == "1"
 	default:
 		return true
 	}

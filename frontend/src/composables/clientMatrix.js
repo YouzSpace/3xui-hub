@@ -9,15 +9,16 @@
  * 真正的拦截在后端（直接调 API 绕不过去）。
  */
 
-/** 三个客户端，顺序 = 后端 AllClients，也是面板展示顺序。 */
+/** 四个客户端，顺序 = 后端 AllClients，也是面板展示顺序。 */
 export const CLIENT_OPTIONS = [
   { value: 'xray', label: 'Xray / v2rayN', short: 'Xray' },
   { value: 'clash', label: 'Clash / mihomo', short: 'Clash' },
   { value: 'singbox', label: 'sing-box', short: 'sing-box' },
+  { value: 'surge', label: 'Surge', short: 'Surge' },
 ]
 
 /** 订阅格式 → 客户端（与后端 ClientForFormat 一一对应）。 */
-export const FORMAT_CLIENT = { base64: 'xray', clash: 'clash', singbox: 'singbox' }
+export const FORMAT_CLIENT = { base64: 'xray', clash: 'clash', singbox: 'singbox', surge: 'surge' }
 
 /**
  * 客户端能力表（后端 clientmatrix.capabilities 的镜像）。
@@ -42,6 +43,11 @@ export const CLIENT_CAPABILITIES = {
     // HTTP / WebSocket / QUIC / gRPC / HTTPUpgrade），升级也不会支持。
     transports: ['tcp', 'ws', 'grpc', 'httpupgrade'],
     // reality 静态上支持，但服务端内核 ≥26.9.8 时连不上（见 realityVerdict）。
+    securities: ['none', 'tls', 'reality'],
+  },
+  surge: {
+    protocols: ['vless', 'vmess', 'trojan', 'shadowsocks', 'hysteria'],
+    transports: ['tcp', 'ws', 'grpc', 'httpupgrade', 'xhttp'],
     securities: ['none', 'tls', 'reality'],
   },
 }
@@ -182,6 +188,9 @@ export function transportsFor(targets, protocol) {
 /** sing-box 能忠实表达的传输（与后端 singboxTransports 逐项一致）。 */
 const SINGBOX_TRANSPORTS = new Set(['tcp', 'none', 'ws', 'grpc', 'httpupgrade', 'hysteria'])
 
+/** Surge 能忠实表达的传输（与后端 surgeTransports 逐项一致）。 */
+const SURGE_TRANSPORTS = new Set(['tcp', 'none', 'ws', 'grpc', 'httpupgrade', 'xhttp', 'hysteria'])
+
 /**
  * 客户端能否忠实表达「协议 + 传输 + 伪装头」这个组合（后端 `clientmatrix.Supports` 的镜像）。
  *
@@ -211,6 +220,13 @@ export function supports(client, { protocol, transport, headerType } = {}) {
     if (t === 'tcp' && header === 'http') return { ok: false, reason: 'singbox-tcphttp' }
     if (!SINGBOX_TRANSPORTS.has(t)) {
       return { ok: false, reason: t === 'xhttp' ? 'xhttp' : 'singbox-transport' }
+    }
+    return { ok: true, reason: '' }
+  }
+  if (client === 'surge') {
+    if (t === 'tcp' && header === 'http') return { ok: false, reason: 'surge-tcp-http' }
+    if (!SURGE_TRANSPORTS.has(t)) {
+      return { ok: false, reason: 'surge-transport' }
     }
     return { ok: true, reason: '' }
   }

@@ -18,6 +18,7 @@ const (
 	FormatBase64  Format = "base64"
 	FormatClash   Format = "clash"
 	FormatSingbox Format = "singbox"
+	FormatSurge   Format = "surge"
 )
 
 // Error 是订阅生成业务异常（对应 PHP 的 SubscriptionException）：

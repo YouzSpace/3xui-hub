@@ -47,10 +47,10 @@ type matrixCombo struct {
 	settings   string
 	salamander string // 仅 hysteria：obfs 密码
 
-	expectFlow     bool
-	expectClashNet string // Clash network 值（httpupgrade 折成 ws）
-	expectClashSkip bool  // mihomo 不支持该协议 × 传输（xhttp 仅 vless；trojan 无 HTTP 伪装）
-	expectSboxSkip  bool  // sing-box 不支持该传输（xhttp / TCP HTTP 伪装）
+	expectFlow      bool
+	expectClashNet  string // Clash network 值（httpupgrade 折成 ws）
+	expectClashSkip bool   // mihomo 不支持该协议 × 传输（xhttp 仅 vless；trojan 无 HTTP 伪装）
+	expectSboxSkip  bool   // sing-box 不支持该传输（xhttp / TCP HTTP 伪装）
 }
 
 // matrixCombos 穷举全部合法组合。
@@ -96,14 +96,14 @@ func matrixCombos() []matrixCombo {
 					settings = vlessSettings()
 				}
 				combos = append(combos, matrixCombo{
-					name:           spec.protocol + "/" + transport + "/" + security,
-					protocol:       spec.protocol,
-					transport:      transport,
-					security:       security,
-					stream:         matrixStream(transport, security),
-					settings:       settings,
-					expectFlow:     spec.protocol == "vless" && transport == "tcp" && (security == "tls" || security == "reality"),
-					expectClashNet: clashNetworkFor(transport),
+					name:            spec.protocol + "/" + transport + "/" + security,
+					protocol:        spec.protocol,
+					transport:       transport,
+					security:        security,
+					stream:          matrixStream(transport, security),
+					settings:        settings,
+					expectFlow:      spec.protocol == "vless" && transport == "tcp" && (security == "tls" || security == "reality"),
+					expectClashNet:  clashNetworkFor(transport),
 					expectClashSkip: transport == "xhttp" && spec.protocol != "vless",
 					expectSboxSkip:  transport == "xhttp",
 				})
@@ -403,6 +403,107 @@ func TestProtocolMatrixSingbox(t *testing.T) {
 			checkSboxTransport(t, c, ob)
 			checkSboxSecurity(t, c, ob)
 		})
+	}
+}
+
+// TestProtocolMatrixSurge：链接 → Surge INI；锁定各端能力交集里的关键字段。
+func TestProtocolMatrixSurge(t *testing.T) {
+	svc := &Service{}
+	user := &User{ID: 7, UUID: matrixUUID}
+	cfg := &siteConfigReader{values: map[string]string{}}
+
+	for _, c := range matrixCombos() {
+		t.Run(c.name, func(t *testing.T) {
+			link := matrixLinkOf(t, c)
+			out := svc.generateSurge(user, nil, []string{link}, cfg, newSkipStats())
+			name := matrixNodeName + "-" + matrixInbound
+
+			expectSkip := strings.Contains(c.name, "+http")
+			if expectSkip {
+				if strings.Contains(out, name) {
+					t.Fatalf("该组合 Surge 应与 Clash/sing-box 同口径跳过，实际生成了节点\n--- 输出 ---\n%s", out)
+				}
+				return
+			}
+			if out == "" {
+				t.Fatalf("Surge 输出为空\n--- 链接 ---\n%s", link)
+			}
+			block := surgeNodeBlock(t, out, name)
+
+			checks := []string{"= " + surgeTypeOf(c.protocol)}
+			switch c.protocol {
+			case "vless":
+				checks = append(checks, "username="+matrixUUID)
+				if c.expectFlow {
+					checks = append(checks, "flow="+xrayFlow)
+				}
+			case "vmess":
+				checks = append(checks, "username="+matrixUUID, "vmess-aead=true")
+			case "trojan":
+				checks = append(checks, "password="+matrixUUID)
+			case "shadowsocks":
+				checks = append(checks, "password=")
+			case "hysteria":
+				checks = append(checks, "password="+matrixUUID)
+			}
+			if c.security == "tls" || c.security == "reality" {
+				if c.security == "tls" {
+					checks = append(checks, "tls=true")
+				}
+				checks = append(checks, "sni=")
+			}
+			if c.security == "reality" {
+				checks = append(checks, "reality-public-key="+matrixPBK, "reality-short-id="+matrixSID)
+			}
+			for _, want := range checks {
+				if !strings.Contains(block, want) {
+					t.Errorf("Surge 节点缺 %q\n--- 节点 ---\n%s", want, block)
+				}
+			}
+			checkSurgeTransport(t, c, block)
+		})
+	}
+}
+
+func surgeNodeBlock(t *testing.T, out, name string) string {
+	t.Helper()
+	for line := range strings.SplitSeq(out, "\n") {
+		if strings.HasPrefix(line, name+" = ") {
+			return line
+		}
+	}
+	t.Fatalf("Surge 丢节点 %q\n--- 输出 ---\n%s", name, out)
+	return ""
+}
+
+func surgeTypeOf(protocol string) string {
+	if protocol == "hysteria" {
+		return "hysteria2"
+	}
+	return protocol
+}
+
+func checkSurgeTransport(t *testing.T, c matrixCombo, block string) {
+	t.Helper()
+	switch c.transport {
+	case "ws":
+		if !strings.Contains(block, "ws=true") || !strings.Contains(block, "ws-path=/ws-path") ||
+			!strings.Contains(block, "ws-headers=Host:ws.example.com") {
+			t.Errorf("Surge ws 参数缺失：%s", block)
+		}
+	case "httpupgrade":
+		if !strings.Contains(block, "ws-http-upgrade=true") || !strings.Contains(block, "ws-path=/hu-path") {
+			t.Errorf("Surge httpupgrade 参数缺失：%s", block)
+		}
+	case "grpc":
+		if !strings.Contains(block, "grpc=true") || !strings.Contains(block, "grpc-service-name=svc-name") {
+			t.Errorf("Surge grpc 参数缺失：%s", block)
+		}
+	case "xhttp":
+		if !strings.Contains(block, "xhttp=true") || !strings.Contains(block, "xhttp-path=/xh-path") ||
+			!strings.Contains(block, "xhttp-host=xh.example.com") {
+			t.Errorf("Surge xhttp 参数缺失：%s", block)
+		}
 	}
 }
 

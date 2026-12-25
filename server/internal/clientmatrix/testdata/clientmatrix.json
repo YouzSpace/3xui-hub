@@ -69,6 +69,29 @@
         "tls",
         "reality"
       ]
+    },
+    {
+      "client": "surge",
+      "label": "Surge",
+      "protocols": [
+        "vless",
+        "vmess",
+        "trojan",
+        "shadowsocks",
+        "hysteria"
+      ],
+      "transports": [
+        "tcp",
+        "ws",
+        "grpc",
+        "httpupgrade",
+        "xhttp"
+      ],
+      "securities": [
+        "none",
+        "tls",
+        "reality"
+      ]
     }
   ],
   "dispatchableProtocols": [
@@ -171,6 +194,26 @@
     "singbox|vmess|tcp|http": "singbox-tcphttp",
     "singbox|vmess|xhttp|": "xhttp",
     "singbox|vmess|xhttp|http": "xhttp",
-    "singbox|vmess||http": "singbox-tcphttp"
+    "singbox|vmess||http": "singbox-tcphttp",
+    "surge|hysteria|kcp|": "surge-transport",
+    "surge|hysteria|kcp|http": "surge-transport",
+    "surge|hysteria|tcp|http": "surge-tcp-http",
+    "surge|hysteria||http": "surge-tcp-http",
+    "surge|shadowsocks|kcp|": "surge-transport",
+    "surge|shadowsocks|kcp|http": "surge-transport",
+    "surge|shadowsocks|tcp|http": "surge-tcp-http",
+    "surge|shadowsocks||http": "surge-tcp-http",
+    "surge|trojan|kcp|": "surge-transport",
+    "surge|trojan|kcp|http": "surge-transport",
+    "surge|trojan|tcp|http": "surge-tcp-http",
+    "surge|trojan||http": "surge-tcp-http",
+    "surge|vless|kcp|": "surge-transport",
+    "surge|vless|kcp|http": "surge-transport",
+    "surge|vless|tcp|http": "surge-tcp-http",
+    "surge|vless||http": "surge-tcp-http",
+    "surge|vmess|kcp|": "surge-transport",
+    "surge|vmess|kcp|http": "surge-transport",
+    "surge|vmess|tcp|http": "surge-tcp-http",
+    "surge|vmess||http": "surge-tcp-http"
   }
 }

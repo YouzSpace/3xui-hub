@@ -25,6 +25,10 @@ var singboxUAHints = []string{
 	"sing-box", "singbox", "sfa/", "sfi/", "sfm/", "sfp/",
 }
 
+var surgeUAHints = []string{
+	"surge", "surge-cli",
+}
+
 // formatFromUA 按 User-Agent 推断订阅格式；认不出返回 ("", false)。
 func formatFromUA(ua string) (Format, bool) {
 	s := strings.ToLower(strings.TrimSpace(ua))
@@ -39,6 +43,11 @@ func formatFromUA(ua string) (Format, bool) {
 	for _, hint := range singboxUAHints {
 		if strings.Contains(s, hint) {
 			return FormatSingbox, true
+		}
+	}
+	for _, hint := range surgeUAHints {
+		if strings.Contains(s, hint) {
+			return FormatSurge, true
 		}
 	}
 	return "", false
