@@ -148,6 +148,7 @@ func (d *NodeDomain) Register(r gin.IRouter) {
 	r.GET("/nodes/:node/xray-inbounds", d.xrayInboundIndex)
 	r.POST("/nodes/:node/xray-inbounds", d.xrayInboundStore)
 	r.POST("/nodes/:node/xray-inbounds/reality-keypair", d.realityKeypair)
+	r.POST("/nodes/:node/xray-inbounds/vless-encryption", d.vlessEncryptionGenerate)
 	r.POST("/nodes/:node/xray-inbounds/batch-delete", d.xrayInboundBatchDestroy)
 	r.POST("/nodes/:node/xray-inbounds/reality-scan", d.realityScan)
 	r.PUT("/nodes/:node/xray-inbounds/:inbound", d.xrayInboundUpdate)

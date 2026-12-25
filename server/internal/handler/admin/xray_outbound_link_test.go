@@ -2,6 +2,7 @@ package admin
 
 import (
 	"encoding/base64"
+	"strings"
 	"testing"
 )
 
@@ -108,5 +109,32 @@ func TestOutboundLinkParse(t *testing.T) {
 	// 不支持的出站协议不能生成链接。
 	if _, err := xrayGenerateOutboundLink(&XrayOutboundRecord{Protocol: "freedom", Tag: "t"}); err == nil {
 		t.Errorf("freedom 无分享链接，应当报错")
+	}
+}
+
+// VLESS Encryption 分享链接：生成时把非 none 的 encryption 写进查询串，
+// 解析后还原到 users[0].encryption。
+func TestOutboundLinkVlessEncryptionRoundTrip(t *testing.T) {
+	enc := "mlkem768x25519plus.native.0rtt.client-key"
+	ob := &XrayOutboundRecord{
+		Protocol:       "vless",
+		Tag:            "enc-node",
+		Settings:       []byte(`{"vnext":[{"address":"1.2.3.4","port":443,"users":[{"id":"11111111-1111-1111-1111-111111111111","encryption":"` + enc + `","flow":"xtls-rprx-vision"}]}]}`),
+		StreamSettings: []byte(`{"network":"tcp","security":"reality","realitySettings":{"serverName":"a.example.com","publicKey":"PUBKEY","shortId":"abcd","fingerprint":"chrome"}}`),
+	}
+	link, err := xrayGenerateOutboundLink(ob)
+	if err != nil {
+		t.Fatalf("生成链接失败: %v", err)
+	}
+	if !strings.Contains(link, "encryption="+enc) {
+		t.Fatalf("生成链接缺少 encryption 参数: %s", link)
+	}
+	obj, err := xrayParseOutboundLink(link)
+	if err != nil {
+		t.Fatalf("解析链接失败: %v", err)
+	}
+	got := string(phpEncode(obj))
+	if !strings.Contains(got, `"encryption":"`+enc+`"`) {
+		t.Fatalf("解析后未还原 encryption: %s", got)
 	}
 }

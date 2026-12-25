@@ -40,7 +40,7 @@ func presentXrayInbound(ib *XrayInboundRecord, userCounts map[string]int64) *jsO
 		network = presentNetwork
 	}
 
-	return jo(
+	out := jo(
 		"id", ib.ID,
 		"tag", ib.Tag,
 		"remark", nullableStr(ib.Remark),
@@ -173,6 +173,26 @@ func presentXrayInbound(ib *XrayInboundRecord, userCounts map[string]int64) *jsO
 		"client_count", clientCount,
 		"created_at", nullableISO(ib.CreatedAt),
 	)
+	if ib.Protocol == "vless" {
+		decryption, encryption := vlessEncryptionPresent(settings)
+		out.put("vless_decryption", decryption)
+		out.put("vless_encryption", encryption)
+	}
+	return out
+}
+
+// vlessEncryptionPresent 回显 VLESS Encryption 的服务端/客户端参数；老数据缺失
+// 或为空时按内核默认 none 返回，编辑弹窗才能正确显示「未启用」。
+func vlessEncryptionPresent(settings any) (string, string) {
+	decryption := strings.TrimSpace(jsonDefaultString(settings, "none", "decryption"))
+	if decryption == "" {
+		decryption = "none"
+	}
+	encryption := strings.TrimSpace(jsonDefaultString(settings, "none", "encryption"))
+	if encryption == "" {
+		encryption = "none"
+	}
+	return decryption, encryption
 }
 
 // presentXrayInboundWithRegion 在 presentXrayInbound 的基础上补 region_name

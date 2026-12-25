@@ -305,7 +305,9 @@ func (d *NodeDomain) validateOutboundPayload(c *gin.Context, input map[string]an
 	v.field("user_id", "nullable", "string", "max:255")
 	v.field("password", "nullable", "string", "max:255")
 	v.field("flow", "nullable", "string", "max:64")
-	v.field("encryption", "nullable", "string", "max:64")
+	// VMess 这里是 security（auto/...），VLESS 这里是 VLESS Encryption 客户端密钥串
+	// （ML-KEM-768 编码后 >1500 字符）。
+	v.field("encryption", "nullable", "string", "max:8192")
 	v.field("method", "nullable", "string", "max:64")
 	v.field("username", "nullable", "string", "max:255")
 	v.field("network", "nullable", "in:tcp,ws,grpc,xhttp,httpupgrade,hysteria")

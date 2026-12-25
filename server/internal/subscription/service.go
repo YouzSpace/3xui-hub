@@ -87,6 +87,7 @@ const (
 	skipClashXhttp         = clientmatrix.ReasonClashXhttp          // mihomo 的 xhttp 仅 vless 支持
 	skipClashTrojanTCPHTTP = clientmatrix.ReasonClashTrojanTCPHTTP  // mihomo 的 trojan 没有 HTTP 伪装
 	skipSingboxReality     = clientmatrix.ReasonSingboxRealityMLKEM // sing-box 连不上 ≥26.9.8 的 REALITY
+	skipSingboxVlessEnc    = clientmatrix.ReasonSingboxVlessEncryption
 )
 
 // skippedReasonOrder 是原因的输出顺序（固定，保证日志与统计稳定）。
@@ -95,6 +96,7 @@ var skippedReasonOrder = []string{
 	skipSingboxTCPHTTP,
 	skipSingboxTransport,
 	skipSingboxReality,
+	skipSingboxVlessEnc,
 	skipClashXhttp,
 	skipClashTrojanTCPHTTP,
 	clientmatrix.ReasonClientTarget,

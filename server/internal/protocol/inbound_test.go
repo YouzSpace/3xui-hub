@@ -22,8 +22,14 @@ import (
 func newCtx(in map[string]string, def map[string]string) (*p.InboundCtx, *string) {
 	var failed string
 	return &p.InboundCtx{
-		Input:      func(k string) string { return in[k] },
-		Int:        func(k string) (int64, bool) { v, ok := in[k]; if !ok { return 0, false }; return atoi(v), true },
+		Input: func(k string) string { return in[k] },
+		Int: func(k string) (int64, bool) {
+			v, ok := in[k]
+			if !ok {
+				return 0, false
+			}
+			return atoi(v), true
+		},
 		DefaultStr: func(k string) string { return def[k] },
 		DefaultInt: func(k string) int64 { return atoi(def[k]) },
 		Fail:       func(msg string) { failed = msg },
@@ -55,6 +61,43 @@ func TestBuildInboundDispatch(t *testing.T) {
 	}
 	if got := string(p.Encode(out)); got != `{"decryption":"none"}` {
 		t.Fatalf("vless 入站 settings 不符：%s", got)
+	}
+}
+
+// TestBuildInboundVlessEncryption 锁定 VLESS Encryption 的落库形态：
+// decryption 始终保留，非 none 的 encryption 才额外落键（老入站输出不变）。
+func TestBuildInboundVlessEncryption(t *testing.T) {
+	dec := "mlkem768x25519plus.native.600s.decryption-key"
+	enc := "mlkem768x25519plus.native.0rtt.encryption-key"
+	ctx, _ := newCtx(
+		map[string]string{"decryption": dec, "encryption": enc},
+		map[string]string{"decryption": "none", "encryption": "none"},
+	)
+	out, ok, handled := p.BuildInboundSettings("vless", ctx)
+	if !handled || !ok {
+		t.Fatalf("vless 应 handled 且 ok，got handled=%v ok=%v", handled, ok)
+	}
+	want := `{"decryption":"` + dec + `","encryption":"` + enc + `"}`
+	if got := string(p.Encode(out)); got != want {
+		t.Fatalf("带 VLESS Encryption 的入站 settings 不符：%s", got)
+	}
+
+	// encryption=none 与缺省都不落键，保持老数据逐字节不变。
+	for name, input := range map[string]map[string]string{
+		"none":   {"decryption": dec, "encryption": "none"},
+		"absent": {"decryption": dec},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, _ := newCtx(input, map[string]string{"decryption": "none", "encryption": "none"})
+			out, ok, handled := p.BuildInboundSettings("vless", ctx)
+			if !handled || !ok {
+				t.Fatalf("vless 应 handled 且 ok，got handled=%v ok=%v", handled, ok)
+			}
+			want := `{"decryption":"` + dec + `"}`
+			if got := string(p.Encode(out)); got != want {
+				t.Fatalf("未启用 VLESS Encryption 时不应落 encryption：%s", got)
+			}
+		})
 	}
 }
 

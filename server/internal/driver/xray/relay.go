@@ -95,7 +95,14 @@ func EnsureRelayForXrayInbound(target Inbound, clientID string, opts RelayOption
 	}
 
 	flow := relayFlowFor(target)
-	settings := outboundSettings(target.Protocol, clientID, opts.TargetHost, port, flow)
+	settings := outboundSettings(relayOutboundParams{
+		Protocol:   target.Protocol,
+		ClientID:   clientID,
+		Address:    opts.TargetHost,
+		Port:       port,
+		Flow:       flow,
+		Encryption: relayVlessEncryption(target),
+	})
 	stream, err := outboundStream(target, opts.TargetHost)
 	if err != nil {
 		return RelayPlan{}, err
@@ -216,8 +223,37 @@ func relayFlowFor(ib Inbound) string {
 	return ""
 }
 
-// outboundSettings 复刻 outboundSettings()：凭据 + 目标地址/端口 + vless flow。
-func outboundSettings(protocol, clientID, address string, port int64, flow string) phpjson.Object {
+// relayOutboundParams 是生成中转出站 settings 所需参数。
+type relayOutboundParams struct {
+	Protocol   string
+	ClientID   string
+	Address    string
+	Port       int64
+	Flow       string
+	Encryption string
+}
+
+// relayVlessEncryption 从目标 VLESS 入站顶层 settings 取客户端 encryption。
+// 与订阅链接使用同一份落库值；空 / none 回落 none。
+func relayVlessEncryption(ib Inbound) string {
+	if ib.Protocol != "vless" || len(ib.Settings) == 0 {
+		return "none"
+	}
+	parsed, err := phpjson.ParseOrdered(ib.Settings)
+	if err != nil {
+		return "none"
+	}
+	settings := phpval.ToObject(parsed)
+	enc := strings.TrimSpace(phpval.String(mustGet(settings, "encryption")))
+	if enc == "" {
+		return "none"
+	}
+	return enc
+}
+
+// outboundSettings 复刻 outboundSettings()：凭据 + 目标地址/端口 + vless flow/encryption。
+func outboundSettings(p relayOutboundParams) phpjson.Object {
+	protocol, clientID, address, port, flow := p.Protocol, p.ClientID, p.Address, p.Port, p.Flow
 	if port <= 0 {
 		port = 443
 	}
@@ -244,9 +280,13 @@ func outboundSettings(protocol, clientID, address string, port int64, flow strin
 			}}},
 		}
 	default: // vless
+		encryption := strings.TrimSpace(p.Encryption)
+		if encryption == "" {
+			encryption = "none"
+		}
 		user := phpjson.Object{
 			{Key: "id", Value: clientID},
-			{Key: "encryption", Value: "none"},
+			{Key: "encryption", Value: encryption},
 		}
 		if flow != "" {
 			// PHP 用 array_filter 去掉空 flow，且 id/encryption 恒在，故顺序是 id → encryption → flow。
