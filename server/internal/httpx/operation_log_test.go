@@ -18,8 +18,10 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -27,8 +29,11 @@ import (
 // ── 最小假库（只认 INSERT INTO operation_logs）──
 
 type oplogFakeState struct {
-	mu      sync.Mutex
-	inserts int
+	mu        sync.Mutex
+	inserts   int
+	blockOnce bool
+	entered   chan struct{}
+	release   chan struct{}
 }
 
 func (s *oplogFakeState) count() int {
@@ -41,6 +46,20 @@ func (s *oplogFakeState) reset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.inserts = 0
+	s.blockOnce = false
+	s.entered = nil
+	s.release = nil
+}
+
+func (s *oplogFakeState) blockNextInsert() (entered <-chan struct{}, release chan<- struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	enteredCh := make(chan struct{})
+	releaseCh := make(chan struct{})
+	s.blockOnce = true
+	s.entered = enteredCh
+	s.release = releaseCh
+	return enteredCh, releaseCh
 }
 
 var (
@@ -76,6 +95,18 @@ func (oplogFakeConn) Begin() (driver.Tx, error) { return nil, fmt.Errorf("假驱
 func (oplogFakeConn) ExecContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Result, error) {
 	if !hasPrefix(query, "INSERT INTO operation_logs") {
 		return nil, fmt.Errorf("假库未识别的写入: %s", query)
+	}
+	oplogFake.mu.Lock()
+	block := oplogFake.blockOnce
+	entered := oplogFake.entered
+	release := oplogFake.release
+	if block {
+		oplogFake.blockOnce = false
+	}
+	oplogFake.mu.Unlock()
+	if block {
+		close(entered)
+		<-release
 	}
 	oplogFake.mu.Lock()
 	oplogFake.inserts++
@@ -130,5 +161,63 @@ func TestOperationLogSkipsFlaggedRequests(t *testing.T) {
 	do("ok")
 	if n := oplogFake.count(); n != 2 {
 		t.Fatalf("成功登录应落一条审计，实际 %d 条", n)
+	}
+}
+
+func TestOperationLogAfterResponseDoesNotWaitForBlockingDB(t *testing.T) {
+	oplogFake.reset()
+	entered, release := oplogFake.blockNextInsert()
+	gin.SetMode(gin.TestMode)
+
+	r := gin.New()
+	r.Use(NewOperationLogMiddleware(openOpLogFakeDB(t), log.New(io.Discard, "", 0)).Handler())
+	r.POST("/api/register", func(c *gin.Context) {
+		c.Set(OpLogAfterResponseKey, true)
+		c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "注册成功"})
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/register", nil)
+	rec := httptest.NewRecorder()
+	handlerDone := make(chan struct{})
+	go func() {
+		r.ServeHTTP(rec, req)
+		close(handlerDone)
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("异步审计未进入数据库写入")
+	}
+
+	responseReturned := false
+	select {
+	case <-handlerDone:
+		responseReturned = true
+	case <-time.After(2 * time.Second):
+		// 保持假库阻塞，先确认旧同步实现的失败形态，再放行以便测试干净退出。
+	}
+	if !responseReturned {
+		close(release)
+		<-handlerDone
+		t.Fatal("HTTP 响应等待了阻塞的审计写库")
+	}
+	if n := oplogFake.count(); n != 0 {
+		close(release)
+		t.Fatalf("响应已返回时阻塞中的审计不应已完成，实际 %d 条", n)
+	}
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"code":0`) {
+		close(release)
+		t.Fatalf("响应内容异常: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	close(release)
+	deadline := time.Now().Add(2 * time.Second)
+	for oplogFake.count() != 1 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if n := oplogFake.count(); n != 1 {
+		t.Fatalf("放行阻塞后应补写一条异步审计，实际 %d 条", n)
 	}
 }
