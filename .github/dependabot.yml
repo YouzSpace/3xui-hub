@@ -76,6 +76,19 @@ updates:
     labels:
       - dependencies
       - javascript
+    # 大版本不是「能装就能用」：dependabot 只看版本号，判断不了 peer 兼容性。
+    # TypeScript 7 就是这样被提上来的——装上直接打死 vue-tsc 3.x 的类型接口，
+    # 这种 PR 生出来就是废的。互相绑死的工具链一律只收 minor/patch，
+    # 大版本由人评估后手动升（安全公告仍会照常提）。
+    ignore:
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "vue-tsc"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "vite"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@vitejs/*"
+        update-types: ["version-update:semver-major"]
     groups:
       npm-minor-patch:
         applies-to: version-updates
