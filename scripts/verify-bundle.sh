@@ -37,13 +37,24 @@ if command -v cygpath >/dev/null 2>&1; then
     TMP_NATIVE="$(cygpath -w "$TMP")"
 fi
 
+# curl 在 Windows 上是原生 exe，只认 C:/ 或 C:\ 形态的路径；tar 是 MSYS 版，
+# 只认 /e/... 形态（给它 E:/... 会被当成 rsh 主机报 "Cannot connect to E:"）。
+# 所以给 curl 的输出文件单独转原生路径，其余继续用 MSYS 路径。
+curl_path() {
+    if command -v cygpath >/dev/null 2>&1; then
+        cygpath -w "$1"
+    else
+        printf '%s' "$1"
+    fi
+}
+
 REPO="${GITHUB_REPOSITORY:-YouzSpace/3xui-hub}"
 
 if [ -n "$TAG" ]; then
     VER="${TAG#v}"
     BUNDLE="$TMP/controlhub-${VER}-linux-amd64.tar.gz"
     echo "下载 Release $TAG 的部署包…"
-    curl -fsSL -o "$BUNDLE" \
+    curl -fsSL -o "$(curl_path "$BUNDLE")" \
         "https://github.com/${REPO}/releases/download/${TAG}/controlhub-${VER}-linux-amd64.tar.gz" \
         || fail "下载失败（Release 不存在或资产缺失）"
 else
@@ -100,7 +111,7 @@ fi
 AGENT="$TMP/controlhub-agent-linux-64"
 if [ -n "${VER:-}" ]; then
     echo "下载 Release 上的 agent 资产…"
-    curl -fsSL -o "$AGENT" \
+    curl -fsSL -o "$(curl_path "$AGENT")" \
         "https://github.com/${REPO}/releases/download/v${VER}/controlhub-agent-linux-64" \
         || fail "下载 agent 资产失败（manifest 指向的文件不存在）"
     ACTUAL_SHA="$(sha256sum "$AGENT" | cut -d' ' -f1)"
