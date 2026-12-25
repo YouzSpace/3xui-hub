@@ -2,8 +2,8 @@ package scheduler
 
 import (
 	"context"
-	"encoding/json"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -405,5 +405,66 @@ func TestMigrateDoesNotMoveLegacyForStrictGroup(t *testing.T) {
 	}
 	if n := scalarInt(t, db, "SELECT COUNT(*) FROM node_group_legacy WHERE node_id = 801"); n != 0 {
 		t.Fatalf("严格组目标节点不应写存量名单，实际 %d 行", n)
+	}
+}
+
+func TestMigrateHookDispatchesUsersWithoutBump(t *testing.T) {
+	s, db := newTestScheduler(t, nil)
+
+	addRegion(t, db, 82, "迁移定向", 1)
+	addNode(t, db, 821, 82, -1, true, "online")
+	addNode(t, db, 822, 82, -1, true, "online")
+	addUsers(t, db, 1, 3, "2020-01-01 00:00:00")
+	bindUsers(t, db, 821, 1, 3)
+	mustExec(t, db, "INSERT INTO node_group_legacy (node_id, user_id) VALUES (821, 1), (821, 2), (821, 3)")
+	seedDriverConfig(t, db, 821, `{"config_version":5}`)
+	seedDriverConfig(t, db, 822, `{"config_version":5}`)
+
+	hook := &recordingMoveHook{}
+	s.SetMoveHook(hook)
+	moved, err := s.Migrate(context.Background(), 821, 822, 0)
+	if err != nil {
+		t.Fatalf("迁移失败: %v", err)
+	}
+	if moved != 3 || len(hook.calls) != 3 {
+		t.Fatalf("应迁并定向下发 3 人，实际 moved=%d calls=%d", moved, len(hook.calls))
+	}
+	for i, call := range hook.calls {
+		wantUser := uint64(i + 1)
+		if call.UserID != wantUser || call.From != 821 || call.To != 822 {
+			t.Fatalf("第 %d 个 hook 参数错误: %+v", i, call)
+		}
+	}
+	for _, nodeID := range []int64{821, 822} {
+		if got := driverConfigVersion(t, db, nodeID); got != 5 {
+			t.Fatalf("定向下发成功不应 bump 节点 %d，实际 version=%d", nodeID, got)
+		}
+	}
+	if n := scalarInt(t, db, "SELECT COUNT(*) FROM node_group_legacy WHERE node_id = 821"); n != 0 {
+		t.Fatalf("已迁用户必须清掉源节点存量名单，实际剩 %d 行", n)
+	}
+}
+
+func TestMigrateHookFailureFallsBackToBump(t *testing.T) {
+	s, db := newTestScheduler(t, nil)
+
+	addRegion(t, db, 83, "迁移失败兜底", 1)
+	addNode(t, db, 831, 83, -1, true, "online")
+	addNode(t, db, 832, 83, -1, true, "online")
+	addUsers(t, db, 1, 2, "2020-01-01 00:00:00")
+	bindUsers(t, db, 831, 1, 2)
+	seedDriverConfig(t, db, 831, `{"config_version":5}`)
+	seedDriverConfig(t, db, 832, `{"config_version":5}`)
+
+	hookErr := errors.New("dispatch failed")
+	s.SetMoveHook(&recordingMoveHook{err: hookErr})
+	moved, err := s.Migrate(context.Background(), 831, 832, 0)
+	if moved != 2 || !errors.Is(err, hookErr) {
+		t.Fatalf("hook 失败应保留迁移并返回错误，实际 moved=%d err=%v", moved, err)
+	}
+	for _, nodeID := range []int64{831, 832} {
+		if got := driverConfigVersion(t, db, nodeID); got != 6 {
+			t.Fatalf("hook 失败后节点 %d 应 bump 到 6，实际 %d", nodeID, got)
+		}
 	}
 }

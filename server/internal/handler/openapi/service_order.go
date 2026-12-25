@@ -24,6 +24,7 @@ import (
 
 	"controlhub-server/internal/handler/api"
 	"controlhub-server/internal/planpurge"
+	"controlhub-server/internal/uservisibility"
 )
 
 var (
@@ -152,19 +153,23 @@ func (s *Service) CreateOrder(ctx context.Context, client *Client, req CreateOrd
 		return nil, err
 	}
 
+	var oldVisibility uservisibility.Scope
+	if s.captureVisibility != nil {
+		oldVisibility, err = s.captureVisibility(ctx, userID)
+		if err != nil {
+			s.logger.Printf("openapi: 抓取旧可见范围失败 order=%s user=%d err=%v", orderNo, userID, err)
+			oldVisibility = uservisibility.Scope{}
+		}
+	}
+
 	// ⑨ 开通套餐
 	if err := s.activatePlan(ctx, userID, product.ID); err != nil {
 		s.failOrder(ctx, client, orderID, orderNo, amount, "开通失败: "+err.Error())
 		return nil, fmt.Errorf("%w: %w", ErrActivateFailed, err)
 	}
 
-	// ⑩ 绑节点（复用支付链路同一个调度器）。
-	// 失败只记日志：钱已收、套餐已生效，绑节点由后台任务会补上，不能因此把订单判失败。
-	if s.assignNodes != nil {
-		if aerr := s.assignNodes(ctx, userID); aerr != nil {
-			s.logger.Printf("openapi: 绑节点失败 order=%s user=%d err=%v", orderNo, userID, aerr)
-		}
-	}
+	// ⑩ 先清不再适用的绑定，再补分配，最后按新旧可见差集下发。
+	s.finishActivation(ctx, orderNo, userID, oldVisibility)
 
 	order, err := s.GetOrder(ctx, client, orderID)
 	if err != nil {
@@ -176,6 +181,29 @@ func (s *Service) CreateOrder(ctx context.Context, client *Client, req CreateOrd
 	// 存快照：下游轮询查单（getOrder）时拿得到密码、订阅链接和 is_new_user。
 	s.saveDelivery(ctx, orderID, delivery)
 	return &CreateOrderResult{Order: order, Delivery: delivery}, nil
+}
+
+func (s *Service) finishActivation(ctx context.Context, orderNo string, userID uint64, oldVisibility uservisibility.Scope) {
+	if s.pruneNodes != nil {
+		if _, perr := s.pruneNodes(ctx, userID); perr != nil {
+			s.logger.Printf("openapi: 清理旧绑定失败 order=%s user=%d err=%v", orderNo, userID, perr)
+		}
+	}
+	if s.assignNodes != nil {
+		if aerr := s.assignNodes(ctx, userID); aerr != nil {
+			s.logger.Printf("openapi: 绑节点失败 order=%s user=%d err=%v", orderNo, userID, aerr)
+		}
+	}
+	if s.deliverUserAccess != nil {
+		change := uservisibility.Change{
+			OldScope:      oldVisibility,
+			SyncRetained:  true,
+			EnsureEnabled: true,
+		}
+		if derr := s.deliverUserAccess(ctx, userID, change); derr != nil {
+			s.logger.Printf("openapi: 下发节点失败 order=%s user=%d err=%v", orderNo, userID, derr)
+		}
+	}
 }
 
 // saveDelivery 把交付信息加密后存到订单行。

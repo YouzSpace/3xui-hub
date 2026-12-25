@@ -12,6 +12,7 @@ import (
 
 	"controlhub-server/internal/driver/payment"
 	"controlhub-server/internal/tgbot"
+	"controlhub-server/internal/uservisibility"
 )
 
 // PaymentService 对齐 backend/app/Services/PaymentService.php。
@@ -34,17 +35,18 @@ type PaymentService struct {
 	drivers *payment.Registry
 	http    payment.HTTPDoer
 
-	panel            PanelSyncer
-	proxyOrders      ProxyOrderCompleter
-	assignUserNodes  UserNodeAssigner
-	pruneUserNodes   UserNodePruner
-	purgePlan        func(ctx context.Context, planID uint64) error
-	cache            PaymentCache
-	siteConfigs      SiteConfigReader
-	returnURL        func(ctx context.Context) string
-	defaultNotifyURL func(ctx context.Context) (string, error)
-	rateGuard        DiscountRateGuard
-	tg               *tgbot.Sender
+	panel             PanelSyncer
+	proxyOrders       ProxyOrderCompleter
+	assignUserNodes   UserNodeAssigner
+	pruneUserNodes    UserNodePruner
+	purgePlan         func(ctx context.Context, planID uint64) error
+	cache             PaymentCache
+	siteConfigs       SiteConfigReader
+	returnURL         func(ctx context.Context) string
+	defaultNotifyURL  func(ctx context.Context) (string, error)
+	rateGuard         DiscountRateGuard
+	tg                *tgbot.Sender
+	captureVisibility func(ctx context.Context, userID uint64) (uservisibility.Scope, error)
 
 	// balance 是余额域入口（余额支付/充值的扣款与到账）。
 	// 由 store 取出（*PaymentSQLStore 同时实现 BalanceStore）；nil 表示未接入，两条余额路径都拒。
@@ -94,23 +96,24 @@ func NewPaymentService(store PaymentStore, opts PaymentServiceOptions, logger lo
 		registry = payment.NewRegistry()
 	}
 	s := &PaymentService{
-		store:            store,
-		now:              now,
-		randInt:          randInt,
-		drivers:          registry,
-		http:             opts.HTTP,
-		panel:            opts.Panel,
-		proxyOrders:      opts.ProxyOrders,
-		assignUserNodes:  opts.AssignUserNodes,
-		pruneUserNodes:   opts.PruneUserNodes,
-		purgePlan:        opts.PurgePlan,
-		cache:            opts.Cache,
-		siteConfigs:      opts.SiteConfigs,
-		returnURL:        opts.ReturnURL,
-		defaultNotifyURL: opts.DefaultNotifyURL,
-		rateGuard:        opts.RateGuard,
-		tg:               opts.TGSender,
-		logger:           logger,
+		store:             store,
+		now:               now,
+		randInt:           randInt,
+		drivers:           registry,
+		http:              opts.HTTP,
+		panel:             opts.Panel,
+		proxyOrders:       opts.ProxyOrders,
+		assignUserNodes:   opts.AssignUserNodes,
+		pruneUserNodes:    opts.PruneUserNodes,
+		purgePlan:         opts.PurgePlan,
+		cache:             opts.Cache,
+		siteConfigs:       opts.SiteConfigs,
+		returnURL:         opts.ReturnURL,
+		defaultNotifyURL:  opts.DefaultNotifyURL,
+		rateGuard:         opts.RateGuard,
+		tg:                opts.TGSender,
+		logger:            logger,
+		captureVisibility: opts.CaptureUserVisibility,
 	}
 	// 余额能力从 store 取出：生产实现 *PaymentSQLStore 同时实现 PaymentStore 与 BalanceStore，
 	// 这样不用改 cmd/server/routes.go 的构造函数签名（单测可注入内存实现）。
@@ -794,6 +797,15 @@ func (s *PaymentService) afterPaid(ctx context.Context, order *Order) error {
 	// 换套餐可能收紧「可用地区」（#地区功能-15）：先把旧套餐的 plan_id 记下来，
 	// 落库之后再判断是不是真的换了套餐。
 	oldPlanID := user.PlanID
+	var oldVisibility uservisibility.Scope
+	if s.captureVisibility != nil {
+		oldVisibility, err = s.captureVisibility(ctx, user.ID)
+		if err != nil {
+			// 钱已到账，不能把回调打回 FAIL；后续只同步新范围，旧范围回收留待人工/对账。
+			s.logf("完成订单: 抓取旧可见范围失败 order_no=%s user_id=%d: %v", order.OrderNo, user.ID, err)
+			oldVisibility = uservisibility.Scope{}
+		}
+	}
 	fields := planFieldsForUser(user.ID, plan, now)
 	if err := s.store.ApplyPlanFields(ctx, user.ID, fields); err != nil {
 		// 钱已经收了，订单已置 paid：这里只记日志并继续，绝不能向上抛 ——
@@ -868,8 +880,19 @@ func (s *PaymentService) afterPaid(ctx context.Context, order *Order) error {
 	// （BanService::unban 的语义）。放下发放在最后一次库写入之后，后台任务读到的才是
 	// 最终状态。生产实现是异步任务，回调不必等它。
 	if s.panel != nil {
-		if err := s.panel.DeliverUser(ctx, user); err != nil {
-			s.logf("下发节点失败 user=%d: %v", user.ID, err)
+		change := uservisibility.Change{
+			OldScope:      oldVisibility,
+			SyncRetained:  true,
+			EnsureEnabled: true,
+		}
+		var derr error
+		if access, ok := s.panel.(PanelAccessSyncer); ok {
+			derr = access.DeliverUserAccess(ctx, user, change)
+		} else {
+			derr = s.panel.DeliverUser(ctx, user)
+		}
+		if derr != nil {
+			s.logf("下发节点失败 user=%d: %v", user.ID, derr)
 		}
 	}
 	return nil

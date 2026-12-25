@@ -30,6 +30,11 @@ func NewSchedulerEngine(db *sql.DB, locker scheduler.Locker) *SchedulerEngine {
 	return &SchedulerEngine{s: scheduler.New(db, locker)}
 }
 
+// NewSchedulerEngineWith 复用调用方已配置 hook 的调度器实例。
+func NewSchedulerEngineWith(s *scheduler.Scheduler) *SchedulerEngine {
+	return &SchedulerEngine{s: s}
+}
+
 // Migrate 直接转发给 scheduler。
 func (e *SchedulerEngine) Migrate(ctx context.Context, fromNodeID, toNodeID int64, count int) (int, error) {
 	return e.s.Migrate(ctx, fromNodeID, toNodeID, count)

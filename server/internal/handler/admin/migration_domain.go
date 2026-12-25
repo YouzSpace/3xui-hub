@@ -61,11 +61,18 @@ type MigrationEngine interface {
 	Balance(ctx context.Context, regionID int64, dry bool, limit int) (moved int, plan []MigrationMove, err error)
 }
 
+// NodeMoveHook 在迁移/撤销改完绑定的提交点后通知用户可见性下发器。
+type NodeMoveHook interface {
+	UserMoved(ctx context.Context, userID uint64, fromNodeID, toNodeID int64) error
+}
+
 // MigrationDeps 是迁移域的依赖清单（显式传参，避免测试构造半吊子实例）。
 type MigrationDeps struct {
 	DB *sql.DB
 	// Engine 为空时写接口返回「引擎未就绪」（见 errNoEngine），只读接口不受影响。
 	Engine MigrationEngine
+	// NodeMoveHook 可选：撤销迁移后定向回收旧节点并下发新节点。
+	NodeMoveHook NodeMoveHook
 	// Now 供测试注入固定时钟（任务的 started_at/finished_at 用它；
 	// 撤销的 24 小时窗口由 MySQL 自己判定，见 migration_store.go 的 batchAge）。
 	Now    func() time.Time
@@ -74,10 +81,11 @@ type MigrationDeps struct {
 
 // MigrationDomain 是迁移域的 HTTP 入口。
 type MigrationDomain struct {
-	db     *sql.DB
-	engine MigrationEngine
-	jobs   *migrationJobRegistry
-	logger *log.Logger
+	db       *sql.DB
+	engine   MigrationEngine
+	moveHook NodeMoveHook
+	jobs     *migrationJobRegistry
+	logger   *log.Logger
 }
 
 // NewMigrationDomain 组装迁移域。
@@ -93,10 +101,11 @@ func NewMigrationDomain(d MigrationDeps) *MigrationDomain {
 		logger = log.Default()
 	}
 	return &MigrationDomain{
-		db:     d.DB,
-		engine: d.Engine,
-		jobs:   newMigrationJobRegistry(now),
-		logger: logger,
+		db:       d.DB,
+		engine:   d.Engine,
+		moveHook: d.NodeMoveHook,
+		jobs:     newMigrationJobRegistry(now),
+		logger:   logger,
 	}
 }
 

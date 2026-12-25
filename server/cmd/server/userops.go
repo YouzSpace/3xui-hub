@@ -8,20 +8,25 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log"
 	"sync"
 
 	"controlhub-server/internal/collector"
 	"controlhub-server/internal/driver/xray"
 	"controlhub-server/internal/handler/admin"
+	"controlhub-server/internal/uservisibility"
 )
 
 // userOpsConcurrency 是用户域名下发的节点级并发上限（节点数量级是「台」，6 足够）。
 const userOpsConcurrency = 6
 
 type userPanelOps struct {
-	col    *collector.Collector
-	logger *log.Logger
+	col              *collector.Collector
+	logger           *log.Logger
+	targetInboundIDs func(context.Context, uint64) (uservisibility.Scope, error)
+	nodeDriversForIDs func(context.Context, []int64) ([]collector.NodeDriver, error)
 }
 
 // NewUserPanelOps 构造用户域的节点下发实现。
@@ -29,7 +34,12 @@ func NewUserPanelOps(col *collector.Collector, logger *log.Logger) admin.UserPan
 	if logger == nil {
 		logger = log.Default()
 	}
-	return &userPanelOps{col: col, logger: logger}
+	ops := &userPanelOps{col: col, logger: logger}
+	if col != nil {
+		ops.targetInboundIDs = col.TargetInboundIDs
+		ops.nodeDriversForIDs = col.NodeDriversForIDs
+	}
+	return ops
 }
 
 // ProvisionUser 遍历启用节点给用户建 xray client（adu 指令，agent 消费）。
@@ -41,6 +51,109 @@ func (o *userPanelOps) ProvisionUser(ctx context.Context, user *admin.UserRow) e
 		return err
 	}
 	return o.provisionDrivers(ctx, user, drivers)
+}
+
+// ReconcileUserVisibility 按旧/新可见快照做入站级回收与同步。
+//
+// 旧范围减去当前目标范围才发 rmu；UpdateNodes 指定节点迁移只同步目标节点，
+// 其余节点不会收到任何指令。任何查询/入队失败都返回错误供任务重试。
+func (o *userPanelOps) ReconcileUserVisibility(ctx context.Context, user *admin.UserRow, change uservisibility.Change) error {
+	if o.targetInboundIDs == nil || o.nodeDriversForIDs == nil {
+		return fmt.Errorf("用户可见性查询器未就绪")
+	}
+	next, err := o.targetInboundIDs(ctx, user.ID)
+	if err != nil {
+		return err
+	}
+	operations := uservisibility.BuildOperations(change.OldScope, next, change)
+	if len(operations) == 0 {
+		return nil
+	}
+
+	nodeIDs := make([]int64, 0, len(operations))
+	for nodeID := range operations {
+		nodeIDs = append(nodeIDs, nodeID)
+	}
+	drivers, err := o.nodeDriversForIDs(ctx, nodeIDs)
+	if err != nil {
+		return err
+	}
+	byNode := make(map[int64]collector.NodeDriver, len(drivers))
+	for _, driver := range drivers {
+		byNode[driver.NodeID] = driver
+	}
+	for nodeID, op := range operations {
+		if len(op.Update) > 0 {
+			if _, ok := byNode[nodeID]; !ok {
+				return fmt.Errorf("目标节点 %d 不存在，无法同步用户 %d", nodeID, user.ID)
+			}
+		}
+	}
+
+	email := user.ClientEmail()
+	var errs []error
+	// 先撤旧入站，再同步新增/保留项；两阶段都只在有对应操作的节点执行。
+	basePhase := visibilityPhase{drivers: byNode, operations: operations, email: email}
+	removePhase := basePhase
+	if phaseErrs := o.runVisibilityPhase(ctx, removePhase); len(phaseErrs) > 0 {
+		errs = append(errs, phaseErrs...)
+	}
+	updatePhase := basePhase
+	updatePhase.update = true
+	if phaseErrs := o.runVisibilityPhase(ctx, updatePhase); len(phaseErrs) > 0 {
+		errs = append(errs, phaseErrs...)
+	}
+	return errors.Join(errs...)
+}
+
+type visibilityPhase struct {
+	drivers    map[int64]collector.NodeDriver
+	operations map[int64]uservisibility.NodeOperation
+	email      string
+	update     bool
+}
+
+func (o *userPanelOps) runVisibilityPhase(ctx context.Context, phase visibilityPhase) []error {
+	var (
+		wg   sync.WaitGroup
+		sem  = make(chan struct{}, userOpsConcurrency)
+		mu   sync.Mutex
+		errs []error
+	)
+	for nodeID, op := range phase.operations {
+		inboundIDs := op.Remove
+		if phase.update {
+			inboundIDs = op.Update
+		}
+		if len(inboundIDs) == 0 {
+			continue
+		}
+		driver, ok := phase.drivers[nodeID]
+		if !ok || driver.Xray == nil {
+			// 源节点已删时无需回收；目标节点缺失已在上层报错。
+			continue
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(nodeID int64, d *xray.Driver, ids []int64) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					mu.Lock()
+					errs = append(errs, fmt.Errorf("节点 %d 下发 panic: %v", nodeID, recovered))
+					mu.Unlock()
+				}
+			}()
+			if err := d.ToggleClientInbounds(ctx, phase.email, phase.update, ids); err != nil {
+				mu.Lock()
+				errs = append(errs, fmt.Errorf("节点 %d 下发失败: %w", nodeID, err))
+				mu.Unlock()
+			}
+		}(nodeID, driver.Xray, inboundIDs)
+	}
+	wg.Wait()
+	return errs
 }
 
 // provisionOnNodeFn 是单节点下发的接缝（默认为 3x-ui / xray 两条分支；
@@ -65,8 +178,7 @@ func (o *userPanelOps) provisionDriversWith(ctx context.Context, user *admin.Use
 	// 查不到可见范围时退回旧行为（全节点下发），宁可多推一次，也不能让人一个节点都连不上。
 	visibleInbounds, verr := o.col.VisibleInboundIDs(ctx, user.ID)
 	if verr != nil {
-		o.logger.Printf("[userops] 查询可见入站失败，退回全节点下发 user=%d: %v", user.ID, verr)
-		visibleInbounds = nil
+		return fmt.Errorf("查询可见入站失败 user=%d: %w", user.ID, verr)
 	}
 
 	email := user.ClientEmail()
@@ -167,8 +279,7 @@ func (o *userPanelOps) RebuildUserCredentials(ctx context.Context, user *admin.U
 	// 逐入站可见性：只对该用户可见的入站重建 client（同 ProvisionUser）。
 	visibleInbounds, verr := o.col.VisibleInboundIDs(ctx, user.ID)
 	if verr != nil {
-		o.logger.Printf("[userops] rebuild 查询可见入站失败，退回全节点下发 user=%d: %v", user.ID, verr)
-		visibleInbounds = nil
+		return fmt.Errorf("rebuild 查询可见入站失败 user=%d: %w", user.ID, verr)
 	}
 	email := user.ClientEmail()
 	for _, nd := range drivers {

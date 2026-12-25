@@ -28,6 +28,7 @@ type fakePaymentStore struct {
 	applyPlanErr  error
 	setEnabledErr error
 	enabledCalls  int // SetUserEnabled 调用次数（含失败调用）
+	onApplyPlan   func()
 }
 
 // SetOrderPayURL 记录缓存的支付链接（下单后落 orders.pay_url）。
@@ -54,6 +55,9 @@ func (f *fakePaymentStore) UserByIDPayment(_ context.Context, id uint64) (*User,
 }
 
 func (f *fakePaymentStore) ApplyPlanFields(_ context.Context, _ uint64, fields PlanFields) error {
+	if f.onApplyPlan != nil {
+		f.onApplyPlan()
+	}
 	if f.applyPlanErr != nil {
 		return f.applyPlanErr
 	}

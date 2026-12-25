@@ -629,15 +629,23 @@ func (d *Driver) inboundsFor(ctx context.Context) ([]Inbound, error) {
 	}
 	out := make([]Inbound, 0, len(all))
 	for _, ib := range all {
-		if userlessProtocol(ib.Protocol) {
-			continue
-		}
-		if ib.Protocol == "shadowsocks" && !SSIsMultiUser(ib) {
+		if !InboundSupportsUsers(ib) {
 			continue
 		}
 		out = append(out, ib)
 	}
 	return out, nil
+}
+
+// InboundSupportsUsers 判断入站是否支持按用户热增删（adu/rmu）。
+func InboundSupportsUsers(ib Inbound) bool {
+	if userlessProtocol(ib.Protocol) {
+		return false
+	}
+	if ib.Protocol == "shadowsocks" && !SSIsMultiUser(ib) {
+		return false
+	}
+	return true
 }
 
 // userlessProtocols 是「没有用户概念」的入站协议：凭据在入站级（socks/http 一组账号
