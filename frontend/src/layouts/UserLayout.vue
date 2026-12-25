@@ -1,8 +1,8 @@
 <script setup>
 /**
  * 用户端外壳（新 UI）：
- * - 桌面：左侧栏（Logo + 仪表盘/商店/我的 + 底部主题切换 / 退出登录）
- * - 移动：顶部 sticky 头（Logo + 铃铛公告）+ 底部浮动 Tab Bar
+ * - 桌面：左侧栏（Logo + 仪表盘/商店/邀请/使用文档/我的 + 底部退出登录）
+ * - 移动：顶部 sticky 头（Logo + 主题切换 / 铃铛公告）+ 底部浮动 Tab Bar
  * - 顶部铃铛只弹公告弹窗（不跳页）；公告全屏页由「我的」页入口承载
  */
 import { computed, provide, ref, watch, onMounted } from 'vue'
@@ -29,6 +29,7 @@ const navItems = [
   },
   { to: '/dashboard/shop', name: 'user-shop', label: '商店', icon: 'cart' },
   { to: '/dashboard/invite', name: 'user-invite', label: '邀请', icon: 'gift' },
+  { to: '/dashboard/tutorials', name: 'user-tutorials', label: '使用文档', icon: 'doc' },
   { to: '/dashboard/more', name: 'user-more', label: '我的', icon: 'person' },
 ]
 
@@ -46,13 +47,14 @@ const titles = {
 }
 
 const pageTitle = computed(() => titles[route.name] ?? '')
+const isDocsRoute = computed(() => route.name === 'user-tutorials' || route.name === 'user-tutorial')
 
 // 移动端表头：仪表盘页展示品牌名，其他页展示页面标题（二者互斥）
 const isHome = computed(() => route.name === 'user-dashboard')
 
 // 二级页（使用文档/文档详情/公告/订单）：表头左侧显示返回，不额外占一行
 const subPageBack = computed(() => ({
-  'user-tutorials': { name: 'user-more' },
+  'user-tutorials': { name: 'user-dashboard' },
   'user-tutorial': { name: 'user-tutorials' },
   'user-contact': { name: 'user-more' },
   'user-announcement': { name: 'user-more' },
@@ -69,11 +71,10 @@ const goBack = () => {
 const activeTab = computed(() => {
   if (route.name === 'user-shop' || route.name === 'user-orders') return 'user-shop'
   if (route.name === 'user-invite') return 'user-invite'
+  if (route.name === 'user-tutorials' || route.name === 'user-tutorial') return 'user-tutorials'
   if (
     route.name === 'user-more' ||
     route.name === 'user-announcement' ||
-    route.name === 'user-tutorials' ||
-    route.name === 'user-tutorial' ||
     route.name === 'user-contact' ||
     route.name === 'user-balance'
   ) return 'user-more'
@@ -109,6 +110,7 @@ const onLogout = () => {
 watch(
   () => route.fullPath,
   () => {
+    if (isDocsRoute.value) return
     const el = document.querySelector('.ul-scroll')
     if (el) el.scrollTop = 0
   }
@@ -116,8 +118,14 @@ watch(
 </script>
 
 <template>
-  <div class="uu-root ul-wrap">
-    <div class="ul-shell">
+  <div class="uu-root ul-wrap" :class="{ 'ul-wrap--docs': isDocsRoute }">
+    <div v-if="isDocsRoute" class="ul-doc-host">
+      <RouterView v-slot="{ Component }">
+        <component :is="Component" />
+      </RouterView>
+    </div>
+
+    <div v-if="!isDocsRoute" class="ul-shell">
       <!-- 桌面左侧栏 -->
       <aside class="ul-sidebar">
         <div class="ul-brand">
@@ -142,10 +150,6 @@ watch(
         </nav>
 
         <div class="ul-side-foot">
-          <button type="button" class="ul-side-btn uu-press" @click="theme.toggle()">
-            <UserIcon :name="theme.isDark ? 'sun' : 'moon'" :size="20" />
-            {{ theme.isDark ? '浅色模式' : '深色模式' }}
-          </button>
           <button type="button" class="ul-side-btn ul-side-btn--danger uu-press" @click="onLogout">
             <UserIcon name="logout" :size="20" />
             退出登录
@@ -183,6 +187,15 @@ watch(
           >{{ pageTitle }}</div>
 
           <div class="ul-header-actions">
+            <button
+              type="button"
+              class="ul-icon-btn uu-press"
+              :aria-label="theme.isDark ? '切换浅色主题' : '切换深色主题'"
+              :title="theme.isDark ? '切换浅色主题' : '切换深色主题'"
+              @click="theme.toggle()"
+            >
+              <UserIcon :name="theme.isDark ? 'sun' : 'moon'" :size="20" />
+            </button>
             <button type="button" class="ul-icon-btn uu-press" @click="openAnnouncement">
               <UserIcon name="bell" :size="22" :dot="hasAnnouncement" />
             </button>
@@ -201,7 +214,7 @@ watch(
     </div>
 
     <!-- 移动端底部 Tab Bar -->
-    <nav class="ul-tabbar">
+    <nav v-if="!isDocsRoute" class="ul-tabbar">
       <RouterLink
         v-for="item in navItems"
         :key="item.name"

@@ -1,14 +1,13 @@
 <script setup>
 /**
- * 我的（新 UI）：资料卡 / 账户余额 / 偏好设置 / 服务与支持 / 退出登录
- * 使用文档已改为全屏二级页（user-tutorials），此页只留入口。
+ * 我的（新 UI）：资料卡 / 账户余额 / 服务与支持 / 退出登录
+ * 使用文档已升级为一级 Tab，深色模式开关移到顶部铃铛左侧。
  * 反馈链接、公告均为现有真实功能。
  */
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useSiteConfigStore } from '@/stores/siteConfig'
-import { useThemeStore } from '@/stores/theme'
 import { userApi } from '@/api/user'
 import UserIcon from '@/components/user/UserIcon.vue'
 import ListGroup from '@/components/user/ListGroup.vue'
@@ -17,7 +16,6 @@ import BottomSheet from '@/components/user/BottomSheet.vue'
 
 const auth = useAuthStore()
 const siteConfig = useSiteConfigStore()
-const theme = useThemeStore()
 const router = useRouter()
 
 const user = computed(() => auth.user || {})
@@ -242,27 +240,6 @@ onMounted(() => {
       </ListRow>
     </ListGroup>
 
-    <!-- 偏好设置 -->
-    <ListGroup label="偏好设置">
-      <ListRow
-        :label="theme.isDark ? '切换浅色模式' : '切换深色模式'"
-        :sub="theme.isDark ? '当前：深色' : '当前：浅色'"
-        :icon-bg="theme.isDark ? 'var(--orange-t)' : 'var(--purple-t)'"
-        :icon-color="theme.isDark ? 'var(--orange)' : 'var(--purple)'"
-        last
-        @press="theme.toggle()"
-      >
-        <template #icon>
-          <UserIcon :name="theme.isDark ? 'sun' : 'moon'" :size="20" />
-        </template>
-        <template #right>
-          <span class="mp-switch" :class="{ 'mp-switch--on': theme.isDark }">
-            <span class="mp-switch-knob"></span>
-          </span>
-        </template>
-      </ListRow>
-    </ListGroup>
-
     <!-- 服务与支持 -->
     <ListGroup label="服务与支持">
       <ListRow
@@ -271,13 +248,6 @@ onMounted(() => {
         @press="router.push({ name: 'user-orders' })"
       >
         <template #icon><UserIcon name="cart" :size="20" /></template>
-      </ListRow>
-      <ListRow
-        label="使用文档"
-        sub="客户端配置 · 常见问题"
-        @press="router.push({ name: 'user-tutorials' })"
-      >
-        <template #icon><UserIcon name="doc" :size="20" /></template>
       </ListRow>
       <ListRow
         v-if="feedbackVisible"

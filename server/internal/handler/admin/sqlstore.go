@@ -102,17 +102,19 @@ func (s *sqlStore) ClearOrderPayURLs(ctx context.Context) (int64, error) {
 
 // ---- 教程 ----
 
-const tutorialColumns = `id, title, category, content, sort, enabled, created_at, updated_at`
+const tutorialColumns = `id, title, category, content, sort, enabled, icon, created_at, updated_at`
 
 func scanTutorialRow(row interface{ Scan(...any) error }) (*Tutorial, error) {
 	var t Tutorial
 	var enabled int
+	var icon sql.NullString
 	var createdAt, updatedAt sql.NullTime
-	if err := row.Scan(&t.ID, &t.Title, &t.Category, &t.Content, &t.Sort, &enabled,
+	if err := row.Scan(&t.ID, &t.Title, &t.Category, &t.Content, &t.Sort, &enabled, &icon,
 		&createdAt, &updatedAt); err != nil {
 		return nil, err
 	}
 	t.Enabled = enabled != 0
+	t.Icon = icon.String
 	t.CreatedAt = nullTimePtr(createdAt)
 	t.UpdatedAt = nullTimePtr(updatedAt)
 	return &t, nil
@@ -160,6 +162,9 @@ func (s *sqlStore) CreateTutorial(ctx context.Context, in TutorialInput) (*Tutor
 	if in.Enabled != nil {
 		add("enabled", boolToInt(*in.Enabled))
 	}
+	if in.Icon != nil {
+		add("icon", *in.Icon)
+	}
 	add("created_at", now)
 	add("updated_at", now)
 
@@ -197,6 +202,9 @@ func (s *sqlStore) UpdateTutorial(ctx context.Context, id uint64, in TutorialUpd
 	}
 	if in.Enabled != nil {
 		add("enabled", boolToInt(*in.Enabled))
+	}
+	if in.Icon != nil {
+		add("icon", *in.Icon)
 	}
 	add("updated_at", s.now().UTC().Truncate(time.Second))
 	args = append(args, id)

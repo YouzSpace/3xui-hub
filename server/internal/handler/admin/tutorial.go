@@ -35,6 +35,7 @@ func (h *Handler) createTutorial(c *gin.Context) {
 	v.field("content", "required", "string")
 	v.field("sort", "nullable", "integer")
 	v.field("enabled", "nullable", "boolean")
+	v.field("icon", "nullable", "string", "max:512")
 	if !v.passes() {
 		h.failValidation(c, v)
 		return
@@ -53,6 +54,9 @@ func (h *Handler) createTutorial(c *gin.Context) {
 	if val, ok := v.valueOf("enabled"); ok && val != nil {
 		b := inputBool(val)
 		in.Enabled = &b
+	}
+	if val, ok := v.valueOf("icon"); ok {
+		in.Icon = ptrStringOrNil(val)
 	}
 
 	t, err := h.store.CreateTutorial(ctxOf(c), in)
@@ -89,6 +93,7 @@ func (h *Handler) updateTutorial(c *gin.Context) {
 	v.field("content", "sometimes", "required", "string")
 	v.field("sort", "nullable", "integer")
 	v.field("enabled", "nullable", "boolean")
+	v.field("icon", "nullable", "string", "max:512")
 	if !v.passes() {
 		h.failValidation(c, v)
 		return
@@ -124,6 +129,9 @@ func (h *Handler) updateTutorial(c *gin.Context) {
 			upd.Enabled = &b
 		}
 	}
+	if val, ok := v.valueOf("icon"); ok {
+		upd.Icon = ptrStringOrNil(val)
+	}
 
 	t, err := h.store.UpdateTutorial(ctxOf(c), id, upd)
 	if err != nil {
@@ -144,7 +152,7 @@ func (h *Handler) updateTutorial(c *gin.Context) {
 //	{"title":…,"category":…,"content":…,"sort":…,"enabled":…,"updated_at":…,"created_at":…,"id":6}
 func presentTutorialCreated(t *Tutorial, v *validator) *jsObj {
 	o := jo()
-	for _, name := range []string{"title", "category", "content", "sort", "enabled"} {
+	for _, name := range []string{"title", "category", "content", "sort", "enabled", "icon"} {
 		if _, ok := v.valueOf(name); !ok {
 			continue
 		}
@@ -159,6 +167,8 @@ func presentTutorialCreated(t *Tutorial, v *validator) *jsObj {
 			o.put("sort", t.Sort)
 		case "enabled":
 			o.put("enabled", t.Enabled)
+		case "icon":
+			o.put("icon", t.Icon)
 		}
 	}
 	o.put("updated_at", nullableEloq(t.UpdatedAt))
@@ -201,6 +211,7 @@ func presentTutorial(t *Tutorial) *jsObj {
 		"content", t.Content,
 		"sort", t.Sort,
 		"enabled", t.Enabled,
+		"icon", t.Icon,
 		"created_at", nullableEloq(t.CreatedAt),
 		"updated_at", nullableEloq(t.UpdatedAt),
 	)

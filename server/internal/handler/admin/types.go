@@ -24,6 +24,7 @@ type Tutorial struct {
 	Content   string
 	Sort      int64
 	Enabled   bool
+	Icon      string
 	CreatedAt *time.Time
 	UpdatedAt *time.Time
 }
@@ -119,6 +120,7 @@ type TutorialInput struct {
 	Content  string
 	Sort     *int64
 	Enabled  *bool
+	Icon     *string
 }
 
 // TutorialUpdate 是 PUT /tutorials/{id} 的字段（指针 = 请求里出现过）。
@@ -128,6 +130,7 @@ type TutorialUpdate struct {
 	Content  *string
 	Sort     *int64
 	Enabled  *bool
+	Icon     *string
 }
 
 // AccountCreate 是上游建号落库的字段。
