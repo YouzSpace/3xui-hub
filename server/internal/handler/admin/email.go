@@ -790,7 +790,14 @@ func (d *MailDomain) renderForUser(ctx context.Context, body string, user MailUs
 	}
 	subURL := ""
 	if user.Token != "" {
-		subURL = absoluteSubURL(d.primaryDomain(ctx), user.Token)
+		// 站点配了对外公开地址（sub_public_url）就用它；没配/读失败走主域名。
+		// pub 为空时才查 domains —— 没配时走的还是改造前那条路，输出逐字节一致。
+		pub := d.publicSubBase(ctx)
+		domain := ""
+		if pub == "" {
+			domain = d.primaryDomain(ctx)
+		}
+		subURL = absoluteSubURLFrom(pub, domain, user.Token)
 	}
 	siteTitle := d.siteTitle(ctx)
 	vars := map[string]string{
@@ -823,6 +830,54 @@ func absoluteSubURL(primaryDomain, token string) string {
 		return rel
 	}
 	return "https://" + domain + rel
+}
+
+// absoluteSubURLFrom 拼订阅绝对地址：优先站点对外公开地址，没配则走主域名（旧行为）。
+//
+// publicURL 为空（没配/读失败/归一化后不可用）时输出必须与改造前逐字节一致。
+func absoluteSubURLFrom(publicURL, primaryDomain, token string) string {
+	if base := subPublicBase(publicURL); base != "" {
+		return base + "/api/sub/" + token
+	}
+	return absoluteSubURL(primaryDomain, token)
+}
+
+// subPublicBase 归一化站点对外公开地址（site_configs.sub_public_url）。
+//
+// 规则（admin / task / openapi 三处是同一份实现，必须逐字符一致）：
+//   - 去首尾空白；
+//   - 不含 "://" 视为裸域名，先补 "https://"；
+//   - 末尾的 '/' 全部去掉；
+//   - 归一化后只剩 scheme（误配 "https://"、"/"）→ 返回空串当没配。
+//
+// 返回空串表示没配：调用方必须保持改造前的行为（主域名 / 相对路径），
+// 不能因为配了个坏值把订阅链接拼成 https:///api/sub/...
+func subPublicBase(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if !strings.Contains(s, "://") {
+		s = "https://" + s
+	}
+	s = strings.TrimRight(s, "/")
+	if s == "https:" || s == "http:" {
+		return ""
+	}
+	return s
+}
+
+// publicSubBase 读 site_configs.sub_public_url 并归一化。
+//
+// 读配置失败只记日志、返回空串：发信不能被一次配置查询失败拖垮，
+// 链接退回主域名/相对路径即可（改造前就是这么拼的）。
+func (d *MailDomain) publicSubBase(ctx context.Context) string {
+	cfg, err := d.store.MailConfigMany(ctx, []string{"sub_public_url"})
+	if err != nil {
+		d.logger.Printf("admin 读订阅公开地址失败，订阅链接按主域名处理: %v", err)
+		return ""
+	}
+	return subPublicBase(cfg["sub_public_url"])
 }
 
 // primaryDomain 取主域名（domains 表 is_primary=1 且 enabled=1 的第一行）。

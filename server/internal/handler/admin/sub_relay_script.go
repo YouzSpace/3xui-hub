@@ -1,0 +1,205 @@
+package admin
+
+// 前置机安装脚本渲染与公开下载端点（B2.3）。
+//
+// 流程：管理员在后台点「安装命令」→ 面板生成
+//
+//	curl -fsSL <panel>/sub-relay/install.sh?t=<install_token> | sudo bash
+//
+// 前置机执行时带着 token 来拉本端点的脚本；脚本里的面板地址、共享密钥、模式、
+// 上游、端口、域名都在渲染时替换好（模板 assets/sub-relay-install.sh.tmpl）。
+//
+// 安全：token 是 40 位随机 hex，只用于「拿到这份不含用户数据的安装脚本」；
+// 脚本本身不包含任何用户/订阅信息。token 不匹配一律 404，不区分「没这个 token」
+// 与「token 传错」，避免被枚举。
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+)
+
+// subRelayInstallTemplate 是脚本模板文件名（相对 AssetRoot）。
+const subRelayInstallTemplate = "sub-relay-install.sh.tmpl"
+
+// RegisterPublic 挂公开端点（不带管理端鉴权，由调用方挂在根路由上）。
+func (d *SubRelayDomain) RegisterPublic(r gin.IRouter) {
+	r.GET("/sub-relay/install.sh", d.installScript)
+}
+
+// installScript 处理 GET /sub-relay/install.sh?t=<token>。
+func (d *SubRelayDomain) installScript(c *gin.Context) {
+	token := strings.TrimSpace(c.Query("t"))
+	if token == "" {
+		d.installScriptNotFound(c)
+		return
+	}
+
+	relay, err := d.store.GetByToken(ctxOf(c), token)
+	if err != nil {
+		if NoRows(err) {
+			d.installScriptNotFound(c)
+			return
+		}
+		d.logger.Printf("admin 读取前置机安装 token 失败: %v", err)
+		d.installScriptError(c)
+		return
+	}
+	if relay == nil {
+		d.installScriptNotFound(c)
+		return
+	}
+
+	script, err := d.renderInstallScript(ctxOf(c), c, relay)
+	if err != nil {
+		d.logger.Printf("admin 渲染前置机安装脚本失败（id=%d）: %v", relay.ID, err)
+		d.installScriptError(c)
+		return
+	}
+
+	// 脚本里含共享密钥：不让 CDN/浏览器缓存（token 泄露时至少没有历史副本）。
+	c.Header("Cache-Control", "no-store")
+	c.Data(http.StatusOK, "text/x-shellscript; charset=utf-8", []byte(script))
+}
+
+// installScriptNotFound 统一 404：token 不存在 / 传错 / 为空。
+func (d *SubRelayDomain) installScriptNotFound(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.Data(http.StatusNotFound, "text/plain; charset=utf-8", []byte("[404] not found"))
+}
+
+// installScriptError 模板缺失等服务器侧问题（不含 token 信息）。
+func (d *SubRelayDomain) installScriptError(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.Data(http.StatusInternalServerError, "text/plain; charset=utf-8", []byte("[500] install script unavailable"))
+}
+
+// renderInstallScript 读模板并替换全部占位符。
+func (d *SubRelayDomain) renderInstallScript(ctx context.Context, c *gin.Context, relay *SubRelay) (string, error) {
+	root := d.assetRoot
+	if strings.TrimSpace(root) == "" {
+		// 与 routes.go 的资产根一致：server/ 工作目录上一层就是仓库根 assets/。
+		root = filepath.Join("..", "assets")
+	}
+	raw, err := os.ReadFile(filepath.Join(root, subRelayInstallTemplate))
+	if err != nil {
+		return "", fmt.Errorf("读取安装脚本模板失败: %w", err)
+	}
+
+	relayKey := d.ensureRelayKey(ctx)
+	if relayKey == "" {
+		return "", errors.New("订阅分发共享密钥未配置")
+	}
+
+	mode := relay.Mode
+	if mode == "" {
+		mode = subRelayModeDirect
+	}
+
+	host := d.upstreamHost()
+	// 直连：前置机 nginx 直接回源面板 1919；隧道：回源本机 gost:9919。
+	upstream := "http://" + net.JoinHostPort(host, strconv.Itoa(d.panelListenPort(ctx)))
+	tunnelHost, tunnelPort := "", ""
+	if mode == subRelayModeTunnel {
+		upstream = "http://" + net.JoinHostPort("127.0.0.1", "9919")
+		tunnelHost = host
+		port := 11919
+		if d.settings != nil {
+			port = d.settings.TunnelPort(ctx)
+		}
+		tunnelPort = strconv.Itoa(port)
+	}
+
+	// IP 地址没有证书可签（certbot 只认域名）：地址是 IP 时 DOMAIN 留空，
+	// 脚本走「直接 listen 对外端口」；是域名时 DOMAIN=地址，脚本走 443 + certbot。
+	domain := ""
+	if net.ParseIP(relay.Addr) == nil {
+		domain = relay.Addr
+	}
+
+	replacer := strings.NewReplacer(
+		"{{PANEL_URL}}", subRelayShellQuote(d.panelBase(c)),
+		"{{RELAY_KEY}}", subRelayShellQuote(relayKey),
+		"{{MODE}}", subRelayShellQuote(mode),
+		"{{UPSTREAM}}", subRelayShellQuote(upstream),
+		"{{LISTEN_PORT}}", subRelayShellQuote(strconv.Itoa(relay.Port)),
+		"{{DOMAIN}}", subRelayShellQuote(domain),
+		"{{CONFIG_VERSION}}", subRelayShellQuote(subRelayConfigVersion),
+		"{{TUNNEL_HOST}}", subRelayShellQuote(tunnelHost),
+		"{{TUNNEL_PORT}}", subRelayShellQuote(tunnelPort),
+	)
+	out := replacer.Replace(string(raw))
+	if strings.Contains(out, "{{") {
+		return "", errors.New("安装脚本模板存在未替换的占位符")
+	}
+	return out, nil
+}
+
+// ensureRelayKey 取共享密钥；缺失时让 RelaySettings 生成一次（与 GET 设置同口径）。
+func (d *SubRelayDomain) ensureRelayKey(ctx context.Context) string {
+	if d.settings == nil {
+		return ""
+	}
+	key, err := d.settings.EnsureRelayKey(ctx)
+	if err != nil {
+		d.logger.Printf("admin 生成订阅分发密钥失败: %v", err)
+	}
+	if key == "" {
+		key = d.settings.RelayKey(ctx)
+	}
+	return strings.TrimSpace(key)
+}
+
+// upstreamHost 返回直连模式上游主机（面板 IP/域名）。
+//
+// 优先级：SUB_RELAY_UPSTREAM_HOST（显式配置，适合面板在内网/DNAT 后）→ PanelURL 主机名
+// → 127.0.0.1（本机面板）。
+func (d *SubRelayDomain) upstreamHost() string {
+	if h := strings.TrimSpace(d.relayUpstreamHost); h != "" {
+		if strings.Contains(h, "://") {
+			if u, err := url.Parse(h); err == nil && u.Hostname() != "" {
+				return u.Hostname()
+			}
+		}
+		if host, _, err := net.SplitHostPort(h); err == nil && host != "" {
+			return host
+		}
+		return h
+	}
+	if base := strings.TrimSpace(d.panelURL); base != "" {
+		if u, err := url.Parse(base); err == nil && u.Hostname() != "" {
+			return u.Hostname()
+		}
+	}
+	return "127.0.0.1"
+}
+
+// panelListenPort 返回面板 1919 的端口（从 sub_relay_listen 解析，失败回 1919）。
+func (d *SubRelayDomain) panelListenPort(ctx context.Context) int {
+	addr := "0.0.0.0:1919"
+	if d.settings != nil {
+		addr = d.settings.ListenAddr(ctx)
+	}
+	if _, port, err := net.SplitHostPort(addr); err == nil {
+		if n, err := strconv.Atoi(port); err == nil && n > 0 && n <= 65535 {
+			return n
+		}
+	}
+	return subRelayDefaultListenPort
+}
+
+// subRelayShellQuote 转义单引号内的内容（模板里占位符都写在单引号中）。
+//
+// 单引号按 POSIX shell 的「结束-转义-重开」写法处理，避免注入把脚本截断。
+func subRelayShellQuote(s string) string {
+	return strings.ReplaceAll(s, "'", `'\''`)
+}

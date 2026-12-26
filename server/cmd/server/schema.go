@@ -294,6 +294,25 @@ func ensureSchema(db *sql.DB) error {
 			PRIMARY KEY (id),
 			KEY user_traffic_daily_archive_user_id_date_index (user_id, date)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+		// 订阅分发前置机（订阅入口容灾）：每行一台用户自己买的反向代理机。
+		// 老库升级自动补建空表；总开关默认 0、表为空时行为与升级前完全一致。
+		`CREATE TABLE IF NOT EXISTS sub_relays (
+			id bigint unsigned NOT NULL AUTO_INCREMENT,
+			addr varchar(128) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '前置机地址（IP 或域名）',
+			mode varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'direct' COMMENT 'direct=直连 / tunnel=gost 隧道',
+			port int NOT NULL DEFAULT 443 COMMENT '前置机对外端口',
+			note varchar(128) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '备注',
+			status varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'unknown' COMMENT 'unknown / online / offline',
+			config_version varchar(16) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '探测时从 X-Relay-Config 读到的配置版本',
+			install_token varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '一次性安装脚本 token',
+			last_check_at timestamp NULL DEFAULT NULL,
+			last_error varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+			created_at timestamp NULL DEFAULT NULL,
+			updated_at timestamp NULL DEFAULT NULL,
+			PRIMARY KEY (id),
+			UNIQUE KEY uk_sub_relays_addr (addr),
+			KEY idx_sub_relays_status (status)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	}
 	for _, s := range stmts {
 		if _, err := db.Exec(s); err != nil {

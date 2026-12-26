@@ -397,14 +397,77 @@ func (s *Service) buildDelivery(ctx context.Context, userID uint64, email, plain
 	}
 	if base := s.siteBaseURL(ctx); base != "" {
 		d.LoginURL = base
-		// 订阅链接：买家拿到就能直接导入客户端，这是交付里最有用的东西。
+	}
+	// 订阅链接：买家拿到就能直接导入客户端，这是交付里最有用的东西。
+	// 站点配了 sub_public_url 就用它拼（登录地址不动）；没配——包括读配置失败——
+	// 仍用 siteBaseURL，输出与改造前逐字节一致。
+	pub := s.publicSubBase(ctx)
+	if pub != "" || d.LoginURL != "" {
 		var token string
 		if err := s.db.QueryRowContext(ctx,
-			"SELECT COALESCE(token,'') FROM users WHERE id = ?", userID).Scan(&token); err == nil && token != "" {
-			d.SubscriptionURL = strings.TrimRight(base, "/") + "/api/sub/" + token
+			"SELECT COALESCE(token,'') FROM users WHERE id = ?", userID).Scan(&token); err == nil {
+			d.SubscriptionURL = subscriptionURL(pub, d.LoginURL, token)
 		}
 	}
 	return d
+}
+
+// subscriptionURL 拼交付里的订阅绝对地址：sub_public_url 优先，
+// 没配则沿用站点地址（siteBaseURL 的结果）；两者都没有或 token 为空 → 空串。
+func subscriptionURL(publicBase, siteBase, token string) string {
+	if token == "" {
+		return ""
+	}
+	if publicBase != "" {
+		return publicBase + "/api/sub/" + token
+	}
+	if siteBase == "" {
+		return ""
+	}
+	return strings.TrimRight(siteBase, "/") + "/api/sub/" + token
+}
+
+// publicSubBase 读 site_configs.sub_public_url 并归一化。
+//
+// 读配置失败只记日志、返回空串：交付不能因为一次配置查询失败而缺订阅链接，
+// 退回 siteBaseURL 拼法（改造前行为）。
+func (s *Service) publicSubBase(ctx context.Context) string {
+	var v sql.NullString
+	err := s.db.QueryRowContext(ctx,
+		"SELECT value FROM site_configs WHERE `key` = ?", "sub_public_url").Scan(&v)
+	if err != nil {
+		// sql.ErrNoRows = 没配过这个键，属于正常状态，不刷日志。
+		if !errors.Is(err, sql.ErrNoRows) {
+			s.logger.Printf("openapi: 读取订阅公开地址失败，交付按站点地址拼: %v", err)
+		}
+		return ""
+	}
+	return subPublicBase(v.String)
+}
+
+// subPublicBase 归一化站点对外公开地址（site_configs.sub_public_url）。
+//
+// 规则（admin / task / openapi 三处是同一份实现，必须逐字符一致）：
+//   - 去首尾空白；
+//   - 不含 "://" 视为裸域名，先补 "https://"；
+//   - 末尾的 '/' 全部去掉；
+//   - 归一化后只剩 scheme（误配 "https://"、"/"）→ 返回空串当没配。
+//
+// 返回空串表示没配：调用方必须保持改造前的行为（主域名 / 相对路径），
+// 不能因为配了个坏值把订阅链接拼成 https:///api/sub/...
+func subPublicBase(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if !strings.Contains(s, "://") {
+		s = "https://" + s
+	}
+	s = strings.TrimRight(s, "/")
+	if s == "https:" || s == "http:" {
+		return ""
+	}
+	return s
 }
 
 // siteBaseURL 取站点地址（交付信息里给买家直接用）。

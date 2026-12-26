@@ -6,3 +6,5 @@ node-bin/agent/
 # 例外 2：xray 内核 zip（20MB+）不入库（issue #138），面板本地缺文件时按 manifest 的 url
 # 下载并缓存（server/internal/nodeapi/assets.go 的 fetchRemoteAsset），sha256 权威仍在 manifest
 node-bin/*/*.zip
+# 例外 3：gost 二进制缓存目录（前置机隧道模式首次用到时按 manifest 的 url 现拉，18MB 不入库）
+gost/

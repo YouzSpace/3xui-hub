@@ -11,6 +11,7 @@ import AdminHub from '@/components/admin/AdminHub.vue'
 import Orders from '@/views/admin/Orders.vue'
 import Plans from '@/views/admin/Plans.vue'
 import SubscriptionSettings from '@/views/admin/SubscriptionSettings.vue'
+import SubRelay from '@/views/admin/SubRelay.vue'
 import ThirdParty from '@/views/admin/ThirdParty.vue'
 
 const tabs = [
@@ -18,6 +19,7 @@ const tabs = [
   { key: 'orders', label: '订单', comp: markRaw(Orders) },
   { key: 'third-party', label: '第三方机场', comp: markRaw(ThirdParty) },
   { key: 'settings', label: '订阅配置', comp: markRaw(SubscriptionSettings) },
+  { key: 'relay', label: '前置入口', comp: markRaw(SubRelay) },
 ]
 </script>
 

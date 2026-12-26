@@ -6,6 +6,7 @@
 import { ref, computed, onMounted, onUnmounted } from "vue";
 import { useRouter } from "vue-router";
 import { useAuthStore } from "@/stores/auth";
+import { useSiteConfigStore } from "@/stores/siteConfig";
 import { userApi } from "@/api/user";
 import { useToast } from "@/components/ui/Toast.vue";
 import UserIcon from "@/components/user/UserIcon.vue";
@@ -13,8 +14,10 @@ import SegControl from "@/components/user/SegControl.vue";
 import QrSheet from "@/components/user/QrSheet.vue";
 import BottomSheet from "@/components/user/BottomSheet.vue";
 import { beginPayWindow, gotoPay, cancelPayWindow } from "@/utils/paywindow";
+import { subUrl as buildSubUrl } from "@/composables/subPublicUrl";
 
 const auth = useAuthStore();
+const siteConfig = useSiteConfigStore();
 const toast = useToast();
 const router = useRouter();
 
@@ -210,22 +213,23 @@ const latencyColor = (ms) => {
   return "var(--lbl3)";
 };
 
-// 订阅地址
+// 订阅地址：base 读站点配置 sub_public_url（空则回退 location.origin），
+// 拼法统一走 composables/subPublicUrl.js（More / 管理端用户详情同一个函数）
 const subUrl = computed(() => {
   if (!user.value.token) return "";
-  return `${location.origin}/api/sub/${user.value.token}`;
+  return buildSubUrl(siteConfig.config.sub_public_url, location.origin, user.value.token);
 });
 const subUrlClash = computed(() => {
   if (!user.value.token) return "";
-  return `${location.origin}/api/sub/${user.value.token}?clash=1`;
+  return buildSubUrl(siteConfig.config.sub_public_url, location.origin, user.value.token, { clash: 1 });
 });
 const subUrlSingbox = computed(() => {
   if (!user.value.token) return "";
-  return `${location.origin}/api/sub/${user.value.token}?singbox=1`;
+  return buildSubUrl(siteConfig.config.sub_public_url, location.origin, user.value.token, { singbox: 1 });
 });
 const subUrlSurge = computed(() => {
   if (!user.value.token) return "";
-  return `${location.origin}/api/sub/${user.value.token}?surge=1`;
+  return buildSubUrl(siteConfig.config.sub_public_url, location.origin, user.value.token, { surge: 1 });
 });
 
 // 订阅格式开关

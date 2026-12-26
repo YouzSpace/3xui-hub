@@ -13,6 +13,7 @@ import UserIcon from '@/components/user/UserIcon.vue'
 import ListGroup from '@/components/user/ListGroup.vue'
 import ListRow from '@/components/user/ListRow.vue'
 import BottomSheet from '@/components/user/BottomSheet.vue'
+import { subUrl as buildSubUrl } from '@/composables/subPublicUrl'
 
 const auth = useAuthStore()
 const siteConfig = useSiteConfigStore()
@@ -133,14 +134,17 @@ const loadSubFormats = async () => {
 /**
  * 按格式拼订阅地址。**必须用 resetToken**（接口刚返回的新 token），
  * 不能用 auth.user.token —— 那个可能是页面加载时的旧值，复制到的是已失效的链接。
+ * base 走站点配置 sub_public_url（空则回退 location.origin），与 Dashboard 同一函数。
  */
+const subFormatQuery = { clash: { clash: 1 }, singbox: { singbox: 1 }, surge: { surge: 1 } }
 const subUrlOf = (kind) => {
   if (!resetToken.value) return ''
-  const base = `${location.origin}/api/sub/${resetToken.value}`
-  if (kind === 'clash') return `${base}?clash=1`
-  if (kind === 'singbox') return `${base}?singbox=1`
-  if (kind === 'surge') return `${base}?surge=1`
-  return base
+  return buildSubUrl(
+    siteConfig.config.sub_public_url,
+    location.origin,
+    resetToken.value,
+    subFormatQuery[kind],
+  )
 }
 
 /** 要展示/复制的那几个格式（按站点开关生成，以后加格式只在这里加一项）。 */

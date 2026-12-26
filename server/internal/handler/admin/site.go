@@ -241,6 +241,12 @@ var subscriptionSettingKeys = []string{
 	"sub_show_flag", "sub_show_userid", "sub_rename_enabled", "sub_rename_regex",
 	"sub_rename_replacement", "sub_custom_info_enabled", "sub_custom_info_text",
 	"sub_title", "sub_clash_template", "sub_singbox_template",
+	// 订阅分发（前置入口）：6 个站点级开关/参数，缺省值在读取方兜底
+	// （sub_relay_enabled=0、sub_panel_enabled=1、sub_public_url=''、
+	//  sub_relay_key 首次读取时自动生成、sub_relay_listen='0.0.0.0:1919'、
+	//  sub_relay_tunnel_port='11919'）。老用户不配置时行为与升级前一致。
+	"sub_relay_enabled", "sub_panel_enabled", "sub_public_url",
+	"sub_relay_key", "sub_relay_listen", "sub_relay_tunnel_port",
 }
 
 // showSiteSettings 对齐 GET /admin-api/site-settings（缺失键补空串）。

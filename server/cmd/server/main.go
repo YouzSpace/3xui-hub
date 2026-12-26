@@ -27,6 +27,7 @@ import (
 	"controlhub-server/internal/httpx"
 	"controlhub-server/internal/metrics"
 	"controlhub-server/internal/store"
+	"controlhub-server/internal/subscription"
 	"controlhub-server/internal/task"
 	"controlhub-server/internal/tgbot"
 	"controlhub-server/internal/ws"
@@ -92,7 +93,7 @@ func main() {
 	// 部署形态是 nginx 从本机反代到 127.0.0.1:8080，直接暴露 8080 到公网等于
 	// 给攻击者一条绕过 nginx、自己填 X-Forwarded-For 的旁路。
 	addr := envOr("LISTEN_ADDR", "127.0.0.1:8080")
-	router, wsServer, mailDomain := newRouter(app, col, tgSender, cacheClient)
+	router, wsServer, mailDomain, relaySettings, subHandler, subRelayDomain := newRouter(app, col, tgSender, cacheClient)
 	// 管理端 API 前缀重写（安全改造 · 任务 C）：必须包在 gin 外层 —— gin 的路由匹配
 	// 早于全局中间件，只在 r.Use 里改 URL.Path 不会重新匹配（详见 httpx 包注释）。
 	// 每次请求现读 GetAdminPath()，保存新路径后立即生效。
@@ -123,6 +124,16 @@ func main() {
 	// 启动节点 WS 通道（轮询/心跳节拍；握手由 /node-ws 路由 ServeHTTP 处理）
 	if wsServer != nil {
 		go wsServer.Run(ctx)
+	}
+
+	// 订阅分发前置入口（1919）：按 site_configs 的 sub_relay_enabled / sub_relay_listen
+	// 动态起停监听器。默认关闭 = 不监听任何新端口，行为与升级前完全一致；
+	// 关总开关 5 秒内停止监听。1919 只看 X-Relay-Key，不看 sub_panel_enabled。
+	go subscription.RunRelaySupervisor(ctx, relaySettings, subHandler, log.Default())
+
+	// 前置机状态探测：每 60s 探测全部前置机（/api/sub/__probe，期望 [404]），写回 status/config_version。
+	if subRelayDomain != nil {
+		go subRelayDomain.StartProbeLoop(ctx)
 	}
 
 	go func() {
@@ -209,7 +220,7 @@ func reportUnsupportedNodes(db *sql.DB) error {
 
 // newRouter 构建 gin 引擎并注册路由。单独拆出来便于单测/健康检查复用。
 // 返回 gin 引擎 + 节点 WS 服务（WS 的 Run 需由 main 用 ctx 启动）。
-func newRouter(app *httpx.App, col *collector.Collector, tgSender *tgbot.Sender, cacheClient *cache.Client) (*gin.Engine, *ws.Server, *admin.MailDomain) {
+func newRouter(app *httpx.App, col *collector.Collector, tgSender *tgbot.Sender, cacheClient *cache.Client) (*gin.Engine, *ws.Server, *admin.MailDomain, *subscription.RelaySettings, *subscription.Handler, *admin.SubRelayDomain) {
 	if app.Cfg.AppEnv == "production" {
 		gin.SetMode(gin.ReleaseMode)
 	}
@@ -223,9 +234,9 @@ func newRouter(app *httpx.App, col *collector.Collector, tgSender *tgbot.Sender,
 
 	// 路由注册随迁移阶段逐步接入（handler/api、handler/admin）。
 	// /api/ping 由 api.Handler.Register 注册（对齐 PHP 契约）。
-	wsServer, mailDomain := registerRoutes(r, app, col, tgSender, cacheClient)
+	wsServer, mailDomain, relaySettings, subHandler, subRelayDomain := registerRoutes(r, app, col, tgSender, cacheClient)
 
-	return r, wsServer, mailDomain
+	return r, wsServer, mailDomain, relaySettings, subHandler, subRelayDomain
 }
 
 // accessLogger 构造访问日志中间件。

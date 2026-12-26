@@ -310,6 +310,12 @@ func (r *commandRunner) subscriptionURL(ctx context.Context, token string) strin
 	if r.deps.DB == nil {
 		return rel
 	}
+	// 站点配了对外公开地址（sub_public_url）就优先用它 —— 面板可能挂在反代后面，
+	// 或者用户真正拿订阅的域名不是 domains 里的主域名。
+	// 没配/读失败一律走原来的主域名逻辑，输出与改造前逐字节一致。
+	if base := r.publicSubBase(ctx); base != "" {
+		return base + rel
+	}
 	var domain sql.NullString
 	err := r.deps.DB.QueryRowContext(ctx,
 		"SELECT domain FROM domains WHERE is_primary = 1 AND enabled = 1 ORDER BY id LIMIT 1").Scan(&domain)
@@ -325,6 +331,49 @@ func (r *commandRunner) subscriptionURL(ctx context.Context, token string) strin
 		return rel
 	}
 	return "https://" + domain.String + rel
+}
+
+// publicSubBase 读 site_configs.sub_public_url 并归一化。
+//
+// 读配置失败只记日志、返回空串：通知不能因为一次配置查询失败而丢掉，
+// 链接退回主域名/相对路径即可（改造前就是这么拼的）。
+func (r *commandRunner) publicSubBase(ctx context.Context) string {
+	var v sql.NullString
+	err := r.deps.DB.QueryRowContext(ctx,
+		"SELECT value FROM site_configs WHERE `key` = ?", "sub_public_url").Scan(&v)
+	if err != nil {
+		// sql.ErrNoRows = 没配过这个键，属于正常状态，不刷日志。
+		if !errors.Is(err, sql.ErrNoRows) {
+			r.logf("读取订阅公开地址失败，订阅链接按主域名处理: %v", err)
+		}
+		return ""
+	}
+	return subPublicBase(v.String)
+}
+
+// subPublicBase 归一化站点对外公开地址（site_configs.sub_public_url）。
+//
+// 规则（admin / task / openapi 三处是同一份实现，必须逐字符一致）：
+//   - 去首尾空白；
+//   - 不含 "://" 视为裸域名，先补 "https://"；
+//   - 末尾的 '/' 全部去掉；
+//   - 归一化后只剩 scheme（误配 "https://"、"/"）→ 返回空串当没配。
+//
+// 返回空串表示没配：调用方必须保持改造前的行为（主域名 / 相对路径），
+// 不能因为配了个坏值把订阅链接拼成 https:///api/sub/...
+func subPublicBase(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if !strings.Contains(s, "://") {
+		s = "https://" + s
+	}
+	s = strings.TrimRight(s, "/")
+	if s == "https:" || s == "http:" {
+		return ""
+	}
+	return s
 }
 
 // mailClaimKey 对齐 MailNotifyService::claimKey()。

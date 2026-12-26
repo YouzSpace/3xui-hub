@@ -178,6 +178,8 @@ var siteConfigKeys = []string{
 	// 入口开关：都是非敏感布尔值，各页面按自己的入口决定渲不渲染 widget
 	"captcha_on_register", "captcha_on_send_code", "captcha_on_user_email_login",
 	"captcha_on_user_token_login", "captcha_on_forgot_password",
+	// 站点对外公开地址（后端发信/交付优先拿它拼绝对订阅链接；前端也可读来展示订阅域名）
+	"sub_public_url",
 }
 
 // handleSiteConfig 对齐 SiteConfig::getMany：缺失键补空串，且只输出白名单内的键。

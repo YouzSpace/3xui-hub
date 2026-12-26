@@ -14,6 +14,9 @@ export const useSiteConfigStore = defineStore('siteConfig', () => {
     announcement: '',
     feedback_link: '',
     feedback_links: '',
+    // 订阅对外地址：空串 = 未配置，订阅链接回退 location.origin（老行为不变）。
+    // 面板挂到前置机/CF 后面时填这里，前端三处拼地址统一读它（composables/subPublicUrl.js）。
+    sub_public_url: '',
   })
   const loaded = ref(false)
 

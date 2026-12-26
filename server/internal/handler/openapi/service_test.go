@@ -210,3 +210,49 @@ func TestNewUUIDv4Format(t *testing.T) {
 		}
 	}
 }
+
+// ── 交付里的订阅链接（sub_public_url 优先）──
+
+// subscriptionURL：配了公开地址优先；没配沿用 siteBaseURL 拼法（改造前逐字节一致）；
+// 两者都没有 / token 为空 → 空串（改造前 token 为空也没有 SubscriptionURL）。
+func TestSubscriptionURLDelivery(t *testing.T) {
+	cases := []struct {
+		name                    string
+		publicBase, site, token string
+		want                    string
+	}{
+		{"配了公开地址优先", "https://sub.example.com", "https://panel.example.com", "tok", "https://sub.example.com/api/sub/tok"},
+		{"公开地址优先且不需要站点地址", "https://sub.example.com", "", "tok", "https://sub.example.com/api/sub/tok"},
+		{"没配公开地址沿用站点地址", "", "https://panel.example.com/", "tok", "https://panel.example.com/api/sub/tok"},
+		{"都没配", "", "", "tok", ""},
+		{"token 为空", "https://sub.example.com", "https://panel.example.com", "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := subscriptionURL(tc.publicBase, tc.site, tc.token); got != tc.want {
+				t.Fatalf("subscriptionURL(%q,%q,%q) = %q，期望 %q",
+					tc.publicBase, tc.site, tc.token, got, tc.want)
+			}
+		})
+	}
+}
+
+// subPublicBase：与 admin/task 包同一套归一化规则（裸域名补 https、去尾部斜杠、
+// 坏值当没配，调用方保持改造前行为）。
+func TestSubPublicBase(t *testing.T) {
+	cases := []struct{ raw, want string }{
+		{"", ""},
+		{"  ", ""},
+		{"https://sub.example.com", "https://sub.example.com"},
+		{"https://sub.example.com///", "https://sub.example.com"},
+		{"sub.example.com/", "https://sub.example.com"},
+		{"http://sub.example.com", "http://sub.example.com"},
+		{"https://", ""},
+		{"/", ""},
+	}
+	for _, tc := range cases {
+		if got := subPublicBase(tc.raw); got != tc.want {
+			t.Errorf("subPublicBase(%q) = %q，期望 %q", tc.raw, got, tc.want)
+		}
+	}
+}

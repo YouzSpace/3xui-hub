@@ -40,7 +40,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgSender *tgbot.Sender, cacheClient *cache.Client) (*ws.Server, *admin.MailDomain) {
+func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgSender *tgbot.Sender, cacheClient *cache.Client) (*ws.Server, *admin.MailDomain, *subscription.RelaySettings, *subscription.Handler, *admin.SubRelayDomain) {
 	logger := log.Default()
 	db := app.DB
 	cfg := app.Cfg
@@ -244,7 +244,12 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	// ── 订阅 /api/sub/:token ──
 	subRepo := subscription.NewSQLRepository(db, cfg.AppKey)
 	subHandler := subscription.NewHandler(subRepo)
-	subHandler.Register(r)
+	// 订阅分发（前置入口）设置：1919 监听器、8080 门禁、管理端共用同一份缓存。
+	// TTL 5 秒：开关改完最迟 5 秒生效（关总开关 → 1919 停止监听）。
+	relaySettings := subscription.NewRelaySettings(db, 5*time.Second)
+	// 8080 侧门禁：sub_panel_enabled=0 时返回 403；1919 侧只看 X-Relay-Key，不看这个开关。
+	// 与 relay_listener 共用同一个 Handler，保证两入口输出逐字节一致。
+	r.GET("/api/sub/:token", subscription.PanelGuard(relaySettings), subHandler.Show)
 
 	// ── 节点端 /api/node-api/* + 资产 ──
 	nodeRepo := nodeapi.NewRepo(db)
@@ -258,6 +263,21 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	geoRoot := envOr("NODE_GEO_ROOT", filepath.Join("..", "assets", "geo"))
 	assetHandler := nodeapi.NewAssetHandler(assetRoot, geoRoot)
 	assetHandler.RegisterRoutes(r)
+
+	// 订阅分发管理端（前置入口）：6 个管理端点 + 公开安装脚本端点。
+	// db 为 nil 的纯路由单测里不挂（依赖真库与 site_configs）。
+	var subRelayDomain *admin.SubRelayDomain
+	if db != nil {
+		subRelayDomain = admin.NewSubRelayDomain(admin.SubRelayDeps{
+			DB:                db,
+			Settings:          relaySettings,
+			AssetRoot:         assetRoot,
+			PanelURL:          os.Getenv("APP_URL"),
+			RelayUpstreamHost: os.Getenv("SUB_RELAY_UPSTREAM_HOST"),
+			Logger:            logger,
+		})
+		subRelayDomain.RegisterPublic(r)
+	}
 
 	// ── 节点 WS 长连接通道（agent 实时通道；PHP 是独立 node:ws-serve 进程监听 8091，
 	// Go 侧内置到主进程：ServeHTTP 挂 /node-ws，Run 起轮询/心跳节拍由 main 启动）──
@@ -296,6 +316,11 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 
 	// 教程 / 优惠码 / 站点配置（代理商城相关接口已下线，不再挂载）。
 	adminHandler.Register(adminGroup)
+
+	// 订阅分发（前置入口）管理端点：settings 读写 + 前置机 CRUD / 命令 / 探测。
+	if subRelayDomain != nil {
+		subRelayDomain.Register(adminGroup)
+	}
 
 	// 对外 API 的后台管理（平台列表 / 对接方 / 余额 / 订单 / 文档）
 	if openapiSvc != nil {
@@ -579,7 +604,7 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 		staticFrontend.ServeHTTP(c.Writer, c.Request)
 	})
 
-	return wsServer, mailDomain
+	return wsServer, mailDomain, relaySettings, subHandler, subRelayDomain
 }
 
 // queueJobTimeout 读 QUEUE_JOB_TIMEOUT_MINUTES（分钟，缺省 5）。

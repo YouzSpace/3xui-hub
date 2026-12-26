@@ -24,6 +24,7 @@ import (
 // 全部公开端点（节点安装/注册前无凭据可鉴权）：
 //   GET /node-bin/manifest.json         版本+架构清单（sha256 在此下发）
 //   GET /node-bin/agent/{arch}          节点 agent 二进制（白名单 + sha256 复验）
+//   GET /node-bin/gost-linux-{amd64,arm64}  gost 二进制（前置机隧道模式；manifest 的 gost 段取 default 版本）
 //   GET /node-bin/{version}/{arch}.zip  内核二进制（白名单 + sha256 复验；本地缺失按 manifest url 拉取）
 //   GET /node-bin/geo/{file}            geo 数据（geoip.dat / geosite.dat）
 //   GET /node-install.sh                节点安装脚本
@@ -33,6 +34,7 @@ import (
 //   <AssetRoot>/manifest.json
 //   <AssetRoot>/node-bin/agent/<file>
 //   <AssetRoot>/node-bin/<version>/<file>
+//   <AssetRoot>/gost/<file>             （gost 缓存目录，不入库，见 assets/.gitignore）
 //   <AssetRoot>/geo/<file>              （GeodataService::dir()）
 //   <AssetRoot>/node-install.sh / node-agent.sh
 
@@ -74,6 +76,15 @@ func NewAssetHandler(root, geoRoot string) *AssetHandler {
 // assetArchMap 是内核二进制白名单（对齐 ARCH_MAP）。
 var assetArchMap = map[string]string{
 	"linux-64": "Xray-linux-64.zip",
+}
+
+// gostArchMap 是 gost 路由短名 → manifest arch 键的映射。
+//
+// 路由对外用 `gost-linux-<arch>`（amd64/arm64，与 GitHub Release 的文件名一致），
+// manifest 的 arch 键沿用 xray 那套 linux-64 / linux-arm64，两者在这里对齐。
+var gostArchMap = map[string]string{
+	"amd64": "linux-64",
+	"arm64": "linux-arm64",
 }
 
 // geoFilePattern 复刻 PHP 路由的 `->where('file', '[a-zA-Z0-9._-]+\.dat')`。
@@ -148,6 +159,42 @@ func (h *AssetHandler) AgentBinary(c *gin.Context) {
 
 	h.serveVerified(c, p, asset, "application/octet-stream",
 		"agent asset missing on panel", "agent checksum mismatch, refusing to serve")
+}
+
+// GostBinary 分发 gost 二进制（前置机隧道模式）：
+//   - 路由段是静态的 `gost-linux-<arch>`，arch 短名由 RegisterRoutes 写回 Params；
+//   - 版本由 manifest 的 gost.default 决定（不像内核那样对外暴露版本段）；
+//   - 本地 <Root>/gost/<file> 缺失或被改且 manifest 带 url → ensureRemoteAsset 现拉 + 校验 + 缓存，
+//     缓存命中后不再联网（与 agent / 内核共用同一套下载逻辑）。
+func (h *AssetHandler) GostBinary(c *gin.Context) {
+	arch := c.Param("arch")
+	manifestArch, ok := gostArchMap[arch]
+	if !ok {
+		jsonError(c, http.StatusNotFound, "gost asset missing: "+arch)
+		return
+	}
+
+	manifest, ok := h.readManifest(c)
+	if !ok {
+		return
+	}
+
+	asset := findGostAsset(manifest, manifestArch)
+	if asset == nil {
+		// manifest 无 gost 段 / 无 default 版本 / 该 arch 不存在，对外统一 404（报请求方用的短名）。
+		jsonError(c, http.StatusNotFound, "gost asset missing: "+arch)
+		return
+	}
+
+	p := filepath.Join(h.Root, "gost", asset.File)
+
+	if !h.ensureRemoteAsset(c, p, asset) {
+		return
+	}
+
+	// gost Release 发的是 .tar.gz 打包件，安装脚本原样落盘后 tar 解开。
+	h.serveVerified(c, p, asset, "application/gzip",
+		"gost asset missing on panel", "gost checksum mismatch, refusing to serve")
 }
 
 // Binary 复刻 binary($version, $arch)：arch 兼容短名与 `Xray-linux-64` 两种写法。
@@ -301,6 +348,39 @@ func findAsset(manifest map[string]json.RawMessage, section, key, arch string) *
 	return nil
 }
 
+// gostManifestSection 是 manifest 的 gost 段：
+// {"default":"3.3.3","versions":{"3.3.3":{"assets":[…]}}}。
+//
+// 比 xray 多一层：xray 的 versions 在顶层，gost 的 versions 嵌在 gost 段里，
+// 所以不能直接复用 findAsset(manifest, "versions", …)。
+type gostManifestSection struct {
+	Default  string                     `json:"default"`
+	Versions map[string]manifestSection `json:"versions"`
+}
+
+// findGostAsset 在 gost.default 指明的那个版本里按 manifest arch 键取资产。
+// 无 gost 段 / default 指向的版本不存在 / 该 arch 没有条目 → nil（调用方统一 404）。
+func findGostAsset(manifest map[string]json.RawMessage, arch string) *manifestAsset {
+	raw, ok := manifest["gost"]
+	if !ok {
+		return nil
+	}
+	var sec gostManifestSection
+	if err := json.Unmarshal(raw, &sec); err != nil {
+		return nil
+	}
+	version, ok := sec.Versions[sec.Default]
+	if !ok {
+		return nil
+	}
+	for i := range version.Assets {
+		if version.Assets[i].Arch == arch {
+			return &version.Assets[i]
+		}
+	}
+	return nil
+}
+
 // serveVerified 复刻「文件存在 + sha256 复验」后再下发。
 func (h *AssetHandler) serveVerified(c *gin.Context, filePath string, asset *manifestAsset, contentType, missingMsg, checksumMsg string) {
 	if info, err := os.Stat(filePath); err != nil || info.IsDir() {
@@ -445,6 +525,17 @@ func (h *AssetHandler) RegisterRoutes(r gin.IRouter) {
 	r.GET("/node-agent.sh", h.NodeAgent)
 	r.GET("/node-bin/manifest.json", h.Manifest)
 	r.GET("/node-bin/agent/:arch", h.AgentBinary)
+	// gost 二进制（前置机隧道模式）：两段静态路由，与静态的 manifest.json 不冲突，
+	// 也不与下面 `:version/:arch` 两段参数路由重叠（这里是 /node-bin 后仅一段）。
+	// 静态段没有参数，按既有写法把 arch 短名写回 Params 再交给同一个 handler。
+	r.GET("/node-bin/gost-linux-amd64", func(c *gin.Context) {
+		c.Params = append(c.Params[:0], gin.Param{Key: "arch", Value: "amd64"})
+		h.GostBinary(c)
+	})
+	r.GET("/node-bin/gost-linux-arm64", func(c *gin.Context) {
+		c.Params = append(c.Params[:0], gin.Param{Key: "arch", Value: "arm64"})
+		h.GostBinary(c)
+	})
 	// PHP 侧对 geo 路由有 `->where('file', '[a-zA-Z0-9._-]+\.dat')` 约束：
 	// 非 .dat 直接不命中路由（框架级 404），不会走到「未知 geo 文件」分支。
 	r.GET("/node-bin/geo/:file", func(c *gin.Context) {

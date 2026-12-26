@@ -20,10 +20,22 @@ import Pagination from '@/components/ui/Pagination.vue'
 import { adminApi } from '@/api/admin'
 import { useToast } from '@/components/ui/Toast.vue'
 import { usePagedList } from '@/composables/usePagedList'
+import { subUrl as buildSubUrl } from '@/composables/subPublicUrl'
+import { useSiteConfigStore } from '@/stores/siteConfig'
 
 const route = useRoute()
 const router = useRouter()
 const toast = useToast()
+// 站点配置由 App.vue 全局 fetch，这里只读 config.sub_public_url，不发请求。
+// 单测直接 mount 本页时没装 pinia，拿不到实例 → 按「未配置」处理（回退 location.origin），
+// 与后端缺键同一口径，不让一个展示字段把整页 setup 打断。
+const siteConfig = (() => {
+  try {
+    return useSiteConfigStore()
+  } catch (e) {
+    return null
+  }
+})()
 const users = ref([])
 const plans = ref([])
 // 初始值取自 URL：直连 / 刷新 ?q=xxx 时搜索词直接进框并随首屏 load 生效（不能只靠下面
@@ -70,9 +82,10 @@ const viewDetail = async (u) => {
   }
 }
 
+// 详情里的订阅地址：与用户端同一口径，base 读站点配置 sub_public_url（空则 location.origin）
 const detailSubUrl = computed(() => {
   if (!detail.value?.token) return ''
-  return `${location.origin}/api/sub/${detail.value.token}`
+  return buildSubUrl(siteConfig?.config?.sub_public_url, location.origin, detail.value.token)
 })
 
 // 管理员重置用户密码（改密会作废该用户全部登录态）

@@ -353,6 +353,18 @@ export const adminApi = {
   renewDomain: (id) => client.post(`/admin-api/domains/${id}/renew`),
   deleteDomain: (id) => client.delete(`/admin-api/domains/${id}`),
 
+  // 订阅分发（前置入口）：面板域名被墙后，用户仍能从自己买的前置机拉订阅。
+  // settings 6 个键：sub_relay_enabled / sub_panel_enabled / sub_public_url /
+  // sub_relay_key / sub_relay_listen / sub_relay_tunnel_port。
+  // command 返回 {install_command, install_token}；probe 返回 {status, config_version, latency_ms, error}。
+  getSubRelaySettings: () => client.get('/admin-api/sub-relay-settings'),
+  updateSubRelaySettings: (data) => client.put('/admin-api/sub-relay-settings', data),
+  listSubRelays: () => client.get('/admin-api/sub-relays'),
+  createSubRelay: (data) => client.post('/admin-api/sub-relays', data),
+  subRelayCommand: (id) => client.get(`/admin-api/sub-relays/${id}/command`),
+  probeSubRelay: (id) => client.post(`/admin-api/sub-relays/${id}/probe`),
+  deleteSubRelay: (id) => client.delete(`/admin-api/sub-relays/${id}`),
+
   // xray 节点配置：入站
   listXrayInbounds: (nodeId) => client.get(`/admin-api/nodes/${nodeId}/xray-inbounds`),
   // 跨服务器扁平入站分页（issue #160）：「全部服务器」模式走这一条，不再逐台并发拉。

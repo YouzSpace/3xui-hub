@@ -96,3 +96,88 @@ func TestRenderNotifyUsesAbsoluteSubscribeURL(t *testing.T) {
 		t.Fatalf("正文应含绝对订阅链接，实际 %q", got.Body)
 	}
 }
+
+// ── sub_public_url 优先（站点对外公开地址）──
+
+// seedSubPublicURL 写 site_configs.sub_public_url。
+func seedSubPublicURL(t *testing.T, db *sql.DB, v string) {
+	t.Helper()
+	mustExecTask(t, db, "INSERT INTO site_configs (`key`, value) VALUES (?, ?)",
+		"sub_public_url", v)
+}
+
+// 配了公开地址 → 优先于 domains 主域名，且尾部斜杠归一化。
+func TestSubscriptionURLPrefersPublicURL(t *testing.T) {
+	db := newStd02TaskDB(t, "suburl_public")
+	r := std02Runner(t, db, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), CommandDeps{})
+	seedDomains(t, db, [3]any{"panel.example.com", 1, 1})
+	seedSubPublicURL(t, db, "https://sub.example.com/")
+
+	got := r.subscriptionURL(context.Background(), "tok")
+	if want := "https://sub.example.com/api/sub/tok"; got != want {
+		t.Fatalf("订阅链接 = %q，期望优先用公开地址 %q", got, want)
+	}
+}
+
+// 裸域名也要补 https；没有主域名也能拼出绝对链接。
+func TestSubscriptionURLPublicURLBareDomainWithoutDomain(t *testing.T) {
+	db := newStd02TaskDB(t, "suburl_public_bare")
+	r := std02Runner(t, db, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), CommandDeps{})
+	seedSubPublicURL(t, db, "  sub.example.com/  ")
+
+	got := r.subscriptionURL(context.Background(), "tok")
+	if want := "https://sub.example.com/api/sub/tok"; got != want {
+		t.Fatalf("裸域名公开地址应补 https，实际 %q，期望 %q", got, want)
+	}
+}
+
+// 配了空白值 = 没配：仍按 domains 主域名拼，与改造前逐字节一致。
+func TestSubscriptionURLBlankPublicURLKeepsPrimaryDomain(t *testing.T) {
+	db := newStd02TaskDB(t, "suburl_public_blank")
+	r := std02Runner(t, db, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), CommandDeps{})
+	seedDomains(t, db, [3]any{"panel.example.com", 1, 1})
+	seedSubPublicURL(t, db, "   ")
+
+	got := r.subscriptionURL(context.Background(), "tok")
+	if want := "https://panel.example.com/api/sub/tok"; got != want {
+		t.Fatalf("空白公开地址应按主域名拼 %q，实际 %q", want, got)
+	}
+}
+
+// 读 site_configs 失败（表没了/库抖动）：只记日志并退回主域名，通知不能因此缺链接。
+func TestSubscriptionURLFallsBackWhenPublicURLReadFails(t *testing.T) {
+	db := newStd02TaskDB(t, "suburl_public_err")
+	var logged bool
+	r := std02Runner(t, db, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), CommandDeps{
+		Logf: func(string, ...any) { logged = true },
+	})
+	seedDomains(t, db, [3]any{"panel.example.com", 1, 1})
+	mustExecTask(t, db, "DROP TABLE site_configs")
+
+	got := r.subscriptionURL(context.Background(), "tok")
+	if want := "https://panel.example.com/api/sub/tok"; got != want {
+		t.Fatalf("读配置失败应退回主域名 %q，实际 %q", want, got)
+	}
+	if !logged {
+		t.Fatal("读配置失败应记日志（不能静默吞掉）")
+	}
+}
+
+// 纯函数：与 admin/openapi 同一套归一化规则。
+func TestSubPublicBase(t *testing.T) {
+	cases := []struct{ raw, want string }{
+		{"", ""},
+		{"   ", ""},
+		{"https://sub.example.com", "https://sub.example.com"},
+		{"https://sub.example.com///", "https://sub.example.com"},
+		{"sub.example.com/", "https://sub.example.com"},
+		{"http://sub.example.com", "http://sub.example.com"},
+		{"https://", ""}, // 坏值当没配，不能拼出 https:///api/sub/...
+		{"/", ""},
+	}
+	for _, tc := range cases {
+		if got := subPublicBase(tc.raw); got != tc.want {
+			t.Errorf("subPublicBase(%q) = %q，期望 %q", tc.raw, got, tc.want)
+		}
+	}
+}

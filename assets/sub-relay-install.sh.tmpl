@@ -1,0 +1,341 @@
+#!/usr/bin/env bash
+# ControlHub 订阅前置机安装脚本（由面板按前置机配置自动生成，请勿手改）。
+#
+# 做什么：
+#   1. 校验 root / 发行版 / 架构，缺 nginx、curl、certbot 就装；
+#   2. 写 /etc/nginx/conf.d/sub-relay-<地址安全化>.conf：只反代 /api/sub/，其余路径 404；
+#   3. 隧道模式额外下载 gost 客户端并写 systemd unit sub-relay-gost.service；
+#   4. 结尾自检一次 /api/sub/__probe 并打印 HTTP 状态码。
+#
+# 幂等：重跑覆盖同一个 conf、证书已存在就跳过 certbot、gost unit 直接重启。
+# 模板占位符（面板渲染时全部替换）：{{PANEL_URL}} {{RELAY_KEY}} {{MODE}} {{UPSTREAM}}
+# {{LISTEN_PORT}} {{DOMAIN}} {{CONFIG_VERSION}} {{TUNNEL_HOST}} {{TUNNEL_PORT}}
+set -euo pipefail
+
+PANEL_URL='{{PANEL_URL}}'
+RELAY_KEY='{{RELAY_KEY}}'
+MODE='{{MODE}}'
+UPSTREAM='{{UPSTREAM}}'
+LISTEN_PORT='{{LISTEN_PORT}}'
+DOMAIN='{{DOMAIN}}'
+CONFIG_VERSION='{{CONFIG_VERSION}}'
+TUNNEL_HOST='{{TUNNEL_HOST}}'
+TUNNEL_PORT='{{TUNNEL_PORT}}'
+
+LOG_FILE='/var/log/sub-relay-install.log'
+CONF_DIR='/etc/nginx/conf.d'
+GOST_UNIT='/etc/systemd/system/sub-relay-gost.service'
+MARKER='Managed by ControlHub sub-relay installer'
+
+log() {
+  local line
+  line="[$(date '+%Y-%m-%d %H:%M:%S')] $*"
+  printf '%s\n' "$line"
+  printf '%s\n' "$line" >>"$LOG_FILE" 2>/dev/null || true
+}
+
+die() {
+  log "错误：$*"
+  exit 1
+}
+
+if [ "$(id -u)" -ne 0 ]; then
+  printf '%s\n' '请用 root 运行（curl ... | sudo bash）' >&2
+  exit 1
+fi
+mkdir -p /var/log
+: >>"$LOG_FILE" 2>/dev/null || true
+
+log "开始安装前置机（模式 ${MODE}，地址 ${DOMAIN:-${UPSTREAM}}，端口 ${LISTEN_PORT}）"
+
+# ── 1. 发行版 / 包管理器 ──
+PM=''
+if command -v apt-get >/dev/null 2>&1; then
+  PM='apt-get'
+elif command -v dnf >/dev/null 2>&1; then
+  PM='dnf'
+elif command -v yum >/dev/null 2>&1; then
+  PM='yum'
+elif command -v apk >/dev/null 2>&1; then
+  PM='apk'
+fi
+
+pkg_install() {
+  case "$PM" in
+    apt-get)
+      DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 || true
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@"
+      ;;
+    dnf) dnf install -y "$@" ;;
+    yum) yum install -y "$@" ;;
+    apk) apk add --no-cache "$@" ;;
+    *) return 1 ;;
+  esac
+}
+
+MISSING=''
+command -v nginx >/dev/null 2>&1 || MISSING="$MISSING nginx"
+command -v curl >/dev/null 2>&1 || MISSING="$MISSING curl"
+command -v certbot >/dev/null 2>&1 || MISSING="$MISSING certbot"
+if [ -n "$MISSING" ]; then
+  if [ -z "$PM" ]; then
+    die "缺少依赖:${MISSING}，且未识别到包管理器，请手动安装"
+  fi
+  log "缺少依赖:${MISSING}，使用 ${PM} 安装"
+  # shellcheck disable=SC2086
+  if ! pkg_install $MISSING; then
+    # 某些发行版的 nginx 插件包名不同：退一步只装三个主包，证书申请失败也不阻塞直连。
+    # shellcheck disable=SC2086
+    pkg_install $MISSING || die "依赖安装失败（请手动安装:${MISSING}）"
+  fi
+fi
+command -v nginx >/dev/null 2>&1 || die 'nginx 未安装'
+command -v curl >/dev/null 2>&1 || die 'curl 未安装'
+
+# ── 2. 架构（隧道模式下载 gost 用）──
+GOST_ARCH=''
+case "$(uname -m)" in
+  x86_64|amd64) GOST_ARCH='amd64' ;;
+  aarch64|arm64) GOST_ARCH='arm64' ;;
+esac
+
+# 改动前先确认现有配置是好的：坏配置下写新文件只会把问题搅在一起。
+if ! nginx -t >/dev/null 2>&1; then
+  die '现有 nginx 配置未通过 nginx -t，请先修复后再运行本脚本'
+fi
+
+# ── 3. 隧道模式：gost 客户端 + systemd unit ──
+setup_gost() {
+  [ -n "$GOST_ARCH" ] || die "不支持的 CPU 架构: $(uname -m)"
+  [ -n "$TUNNEL_HOST" ] || die '隧道模式缺少面板地址'
+  [ -n "$TUNNEL_PORT" ] || die '隧道模式缺少面板隧道端口'
+
+  local url tmp bin
+  url="${PANEL_URL%/}/node-bin/gost-linux-${GOST_ARCH}"
+  tmp="$(mktemp -d)"
+  log "下载 gost: ${url}"
+
+  if ! curl -fsSL --max-time 180 "$url" -o "$tmp/gost.pkg"; then
+    rm -rf "$tmp"
+    die "下载 gost 失败: ${url}"
+  fi
+
+  # 面板分发的是 .tar.gz（gost_<ver>_linux_<arch>.tar.gz）；解不开就按裸二进制处理。
+  if tar -xzf "$tmp/gost.pkg" -C "$tmp" >/dev/null 2>&1; then
+    bin="$(find "$tmp" -type f -name gost 2>/dev/null | head -n 1 || true)"
+    [ -n "$bin" ] || bin="$(find "$tmp" -type f -perm -u+x 2>/dev/null | head -n 1 || true)"
+    [ -n "$bin" ] || {
+      rm -rf "$tmp"
+      die 'gost 压缩包内未找到可执行文件'
+    }
+    install -m 0755 "$bin" /usr/local/bin/gost
+  else
+    install -m 0755 "$tmp/gost.pkg" /usr/local/bin/gost
+  fi
+  rm -rf "$tmp"
+
+  cat >"$GOST_UNIT" <<UNIT
+[Unit]
+Description=ControlHub sub relay gost client
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/gost -L tcp://127.0.0.1:9919/${TUNNEL_HOST}:1919 -F relay+ws://${TUNNEL_HOST}:${TUNNEL_PORT}
+Restart=always
+RestartSec=3
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+  systemctl daemon-reload
+  systemctl enable --now sub-relay-gost.service >/dev/null 2>&1 || true
+  if ! systemctl restart sub-relay-gost.service; then
+    die 'gost 服务启动失败（systemctl status sub-relay-gost.service 查看原因）'
+  fi
+  log 'gost 客户端已启动（127.0.0.1:9919 → 面板 1919）'
+}
+
+if [ "$MODE" = 'tunnel' ]; then
+  setup_gost
+fi
+
+# ── 4. nginx 配置 ──
+# 只写这一个文件：/etc/nginx/conf.d/sub-relay-<地址安全化>.conf
+emit_location() {
+  cat <<NGINX
+    location /api/sub/ {
+        proxy_pass ${UPSTREAM};
+        proxy_http_version 1.1;
+        proxy_set_header Host \$proxy_host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Relay-Key "${RELAY_KEY}";
+        proxy_set_header X-Relay-Config "${CONFIG_VERSION}";
+        proxy_read_timeout 60s;
+        proxy_send_timeout 60s;
+    }
+
+    location / {
+        return 404;
+    }
+NGINX
+}
+
+write_conf_plain() {
+  {
+    echo "# ${MARKER} — do not edit by hand."
+    echo 'server {'
+    echo "    listen ${LISTEN_PORT};"
+    echo "    listen [::]:${LISTEN_PORT};"
+    echo '    server_name _;'
+    echo ''
+    emit_location
+    echo '}'
+  } >"$CONF"
+}
+
+write_conf_http80() {
+  {
+    echo "# ${MARKER} — do not edit by hand."
+    echo 'server {'
+    echo '    listen 80;'
+    echo '    listen [::]:80;'
+    echo "    server_name ${DOMAIN};"
+    echo ''
+    echo '    location /.well-known/acme-challenge/ {'
+    echo '        root /var/www/html;'
+    echo '    }'
+    echo ''
+    emit_location
+    echo '}'
+  } >"$CONF"
+}
+
+write_conf_tls() {
+  {
+    echo "# ${MARKER} — do not edit by hand."
+    echo 'server {'
+    echo '    listen 443 ssl;'
+    echo '    listen [::]:443 ssl;'
+    echo "    server_name ${DOMAIN};"
+    echo "    ssl_certificate ${CERT_DIR}/fullchain.pem;"
+    echo "    ssl_certificate_key ${CERT_DIR}/privkey.pem;"
+    echo '    ssl_protocols TLSv1.2 TLSv1.3;'
+    echo '    ssl_session_cache shared:subrelay:10m;'
+    echo '    ssl_session_timeout 1h;'
+    echo ''
+    emit_location
+    echo '}'
+    echo ''
+    echo 'server {'
+    echo '    listen 80;'
+    echo '    listen [::]:80;'
+    echo "    server_name ${DOMAIN};"
+    echo '    location /.well-known/acme-challenge/ { root /var/www/html; }'
+    echo '    location / { return 301 https://$host$request_uri; }'
+    echo '}'
+  } >"$CONF"
+}
+
+reload_nginx() {
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl enable nginx >/dev/null 2>&1 || true
+    if systemctl is-active --quiet nginx; then
+      systemctl reload nginx || systemctl restart nginx
+    else
+      systemctl start nginx
+    fi
+  else
+    nginx -s reload 2>/dev/null || nginx
+  fi
+}
+
+# nginx -t 失败 → 删掉本次写入的 conf（隧道模式停掉本次 unit）→ 退出非 0。
+nginx_test_or_rollback() {
+  if nginx -t; then
+    reload_nginx
+    return 0
+  fi
+  log 'nginx -t 失败，回滚本次写入的配置'
+  rm -f "$CONF"
+  if [ "$MODE" = 'tunnel' ]; then
+    systemctl disable --now sub-relay-gost.service >/dev/null 2>&1 || true
+    log '已停止本次安装的 gost unit'
+  fi
+  exit 1
+}
+
+# 配置文件名里的 <地址安全化>：域名模式用域名；IP 模式用本机第一个地址（拿不到就 ip）。
+SAFE_ADDR="$DOMAIN"
+if [ -z "$SAFE_ADDR" ]; then
+  SAFE_ADDR="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+  [ -n "$SAFE_ADDR" ] || SAFE_ADDR='ip'
+fi
+SAFE_ADDR="$(printf '%s' "$SAFE_ADDR" | tr -c 'A-Za-z0-9.-' '_')"
+CONF="${CONF_DIR}/sub-relay-${SAFE_ADDR}.conf"
+mkdir -p "$CONF_DIR"
+
+# 不覆盖非本脚本生成的文件（同名但内容是别人的 → 直接拒绝）。
+if [ -f "$CONF" ] && ! grep -q "$MARKER" "$CONF" 2>/dev/null; then
+  die "拒绝覆盖非本脚本生成的文件: ${CONF}"
+fi
+
+if [ -n "$DOMAIN" ]; then
+  CERT_DIR="/etc/letsencrypt/live/${DOMAIN}"
+  if [ -f "${CERT_DIR}/fullchain.pem" ]; then
+    log "证书已存在，跳过 certbot（${CERT_DIR}）"
+  else
+    log "证书不存在，先写 80 端口配置供 certbot 验证"
+    write_conf_http80
+    nginx_test_or_rollback
+    if command -v certbot >/dev/null 2>&1; then
+      log "申请证书: ${DOMAIN}"
+      if ! certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos \
+        --register-unsafely-without-email; then
+        log 'certbot 申请失败（继续，nginx 配置保持 HTTP 80；修好解析后可重跑本脚本）'
+      fi
+    else
+      log '未安装 certbot，跳过证书申请'
+    fi
+  fi
+
+  if [ -f "${CERT_DIR}/fullchain.pem" ]; then
+    write_conf_tls
+  else
+    log '未取得证书，保持 HTTP 80 配置'
+    write_conf_http80
+  fi
+  nginx_test_or_rollback
+else
+  # 纯 IP 模式：没有域名就没有证书，直接监听配置的对外端口。
+  write_conf_plain
+  nginx_test_or_rollback
+fi
+
+# ── 5. 末尾自检 ──
+# 域名模式：证书拿到走 https://域名；没拿到保持 80。IP 模式：直接打对外端口。
+CHECK_URL="http://127.0.0.1:${LISTEN_PORT}/api/sub/__probe"
+if [ -n "$DOMAIN" ]; then
+  if [ -f "/etc/letsencrypt/live/${DOMAIN}/fullchain.pem" ]; then
+    CHECK_URL="https://${DOMAIN}/api/sub/__probe"
+  else
+    CHECK_URL="http://127.0.0.1:80/api/sub/__probe"
+  fi
+fi
+CHECK_CODE="000"
+# nginx reload / gost unit 刚起时头一两秒可能还连不上：重试几次，别把正常安装报成失败。
+for _CHECK_TRY in 1 2 3 4 5; do
+  CHECK_CODE="$(curl -s -o /dev/null -m 15 -w '%{http_code}' -H "X-Relay-Key: ${RELAY_KEY}" "$CHECK_URL" || true)"
+  if [ "$CHECK_CODE" = "200" ]; then
+    break
+  fi
+  sleep 1
+done
+log "自检：GET ${CHECK_URL} → HTTP ${CHECK_CODE}（期望 200；404 说明面板 1919 不可达或密钥不匹配）"
+
+log "安装完成：${CONF}（配置版本 ${CONFIG_VERSION}）"
