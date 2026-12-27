@@ -729,7 +729,7 @@ onMounted(() => {
                 @change="commit('sub_relay_tunnel_connect_host')"
               />
               <p class="sr-hint">
-                CNIX 规则的入口节点/地址，不带协议、端口和路径。多台前置机默认共用这一个入口、转发到面板同一个落地 gost 端口；仅特殊线路才需要在弹窗为单台覆盖。
+                CNIX 规则的入口节点/地址，不带协议、端口和路径；新增前置机默认带入，可在弹窗逐台修改。多条 CNIX 规则都转发到面板同一个落地 gost 即可。
               </p>
             </div>
 
@@ -745,7 +745,7 @@ onMounted(() => {
                 @change="commit('sub_relay_tunnel_connect_port')"
               />
               <p class="sr-hint">
-                留空 = 沿用面板本机监听端口；新增前置机默认带入该入口端口，一般不用逐台修改。
+                留空 = 沿用面板本机监听端口；每台前置机可填写自己的 CNIX 入口端口（不同规则转发到同一个面板落地端口）。
               </p>
             </div>
 
@@ -761,7 +761,7 @@ onMounted(() => {
                 @change="commit('sub_relay_tunnel_origin_host')"
               />
               <p class="sr-hint">
-                仅用于生成 CNIX 清单里的目标地址；留空时回退到面板识别出的只读地址。所有前置机共用面板同一个落地 gost。
+                仅用于生成 CNIX 清单里的目标地址；留空时回退到面板识别出的只读地址。所有 CNIX 规则都指向这一个落地 gost。
               </p>
             </div>
 
@@ -772,7 +772,7 @@ onMounted(() => {
                     <h3 class="sr-cnix-title">CNIX 控制台填写清单</h3>
                     <p class="sr-hint">
                       CNIX 官方公开 API
-                      当前不能自动创建规则；首次请在 CNIX 控制台创建/核对以下共享配置（一条 CNIX 规则转发到面板同一个端口，面板只跑一个落地 gost，多台前置机共用即可；特殊线路可在添加/编辑弹窗给单台覆盖）。规则就绪后，选择
+                      当前不能自动创建规则；首次请在 CNIX 控制台创建/核对以下配置：可以建一条或多条 CNIX 规则，每条都转发到面板同一个落地端口（面板只跑一个落地 gost）；不同前置机可在添加/编辑弹窗填写各自的入口地址与端口。规则就绪后，选择
                       CNIX 隧道的安装脚本会自动部署 gost、续期证书并每 30 秒上报健康心跳，无需再手工点「测试」。
                     </p>
                   </div>
@@ -1042,7 +1042,7 @@ onMounted(() => {
           class="sr-relay-cnix"
           data-test="relay-cnix-fields"
         >
-          <p class="sr-relay-cnix-title">CNIX 转发（默认共用全局入口）</p>
+          <p class="sr-relay-cnix-title">CNIX 转发参数（可多条规则指向同一落地）</p>
           <div class="sr-field">
             <label class="sr-field-label" for="sr-add-cnix-host">CNIX 入口地址</label>
             <Input
@@ -1063,7 +1063,7 @@ onMounted(() => {
               data-test="add-cnix-port"
               placeholder="如 26162，留空沿用全局"
             />
-            <p class="sr-hint">默认已带入全局入口，多台前置机共用面板同一个落地 gost；仅特殊线路才需修改。</p>
+            <p class="sr-hint">每台前置机可填自己的 CNIX 入口端口；不同 CNIX 规则都转发到面板同一个落地 gost 即可。</p>
           </div>
           <div class="sr-field">
             <label class="sr-field-label" for="sr-add-cnix-origin">CNIX 回源目标地址</label>
@@ -1082,7 +1082,7 @@ onMounted(() => {
             当前入口 {{ relayForm.tunnel_connect_host || '待填写' }}:{{
               relayForm.tunnel_connect_port || '待填写'
             }}
-            → 回源 {{ relayCnixTarget }}
+            → 回源目的地 {{ relayCnixTarget }}（关键：必须指向面板的落地 gost 端口）
           </p>
         </div>
 
