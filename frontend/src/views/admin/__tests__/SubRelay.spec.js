@@ -565,6 +565,9 @@ describe('SubRelay.vue — 新增与编辑前置机', () => {
       mode: 'tunnel',
       port: 3999,
       cert_mode: 'acme',
+      tunnel_connect_host: '',
+      tunnel_connect_port: '11919',
+      tunnel_origin_host: 'panel.example.com',
       note: '新机器',
     })
     const ta = dom('[data-test="install-command"]')
@@ -598,7 +601,14 @@ describe('SubRelay.vue — 新增与编辑前置机', () => {
     footerButton('添加').click()
     await flushPromises()
     expect(adminApi.createSubRelay).toHaveBeenCalledWith(
-      expect.objectContaining({ mode: 'direct', port: 8443, cert_mode: 'acme' }),
+      expect.objectContaining({
+        mode: 'direct',
+        port: 8443,
+        cert_mode: 'acme',
+        tunnel_connect_host: '',
+        tunnel_connect_port: '',
+        tunnel_origin_host: '',
+      }),
     )
   })
 
@@ -645,6 +655,9 @@ describe('SubRelay.vue — 新增与编辑前置机', () => {
 
     await clickEl('[data-test="mode-tunnel"]')
     await typeInto('[data-test="add-port"]', '8443')
+    await typeInto('[data-test="add-cnix-host"]', 'cnix-edit.example.com')
+    await typeInto('[data-test="add-cnix-port"]', '26162')
+    await typeInto('[data-test="add-cnix-origin"]', 'origin-edit.example.com')
     await typeInto('[data-test="add-note"]', '新备注')
     footerButton('保存').click()
     await flushPromises()
@@ -654,6 +667,9 @@ describe('SubRelay.vue — 新增与编辑前置机', () => {
       mode: 'tunnel',
       port: 8443,
       cert_mode: 'selfsigned',
+      tunnel_connect_host: 'cnix-edit.example.com',
+      tunnel_connect_port: '26162',
+      tunnel_origin_host: 'origin-edit.example.com',
       note: '新备注',
     })
     expect(adminApi.subRelayCommand).toHaveBeenCalledWith(1)
@@ -684,6 +700,9 @@ describe('SubRelay.vue — 新增与编辑前置机', () => {
       mode: 'tunnel',
       port: 8081,
       cert_mode: 'acme',
+      tunnel_connect_host: '',
+      tunnel_connect_port: '11919',
+      tunnel_origin_host: 'panel.example.com',
       note: '',
     })
     expect(toast.error).toHaveBeenCalledWith('update down')
@@ -703,6 +722,45 @@ describe('SubRelay.vue — 新增与编辑前置机', () => {
 
     expect(adminApi.createSubRelay).not.toHaveBeenCalled()
     expect(document.body.textContent).toContain('地址要填 IP 或域名')
+  })
+
+  it('全局 CNIX 默认值自动带入弹窗，可分别修改本机端口与 CNIX 入口端口', async () => {
+    adminApi.getSubRelaySettings = vi.fn(() =>
+      Promise.resolve({
+        ...SETTINGS,
+        sub_relay_tunnel_connect_host: '163.223.125.8',
+        sub_relay_tunnel_connect_port: '26162',
+        sub_relay_tunnel_origin_host: '64.90.17.200',
+      }),
+    )
+    const wrapper = await mountPage()
+
+    await wrapper.find('[data-test="add-relay"]').trigger('click')
+    await flushPromises()
+    expect(dom('[data-test="add-cnix-host"]').value).toBe('163.223.125.8')
+    expect(dom('[data-test="add-cnix-port"]').value).toBe('26162')
+    expect(dom('[data-test="add-cnix-origin"]').value).toBe('64.90.17.200')
+
+    await typeInto('[data-test="add-addr"]', 'sub2.qdian.sbs')
+    await typeInto('[data-test="add-port"]', '3998')
+    await typeInto('[data-test="add-cnix-port"]', '26262')
+    expect(dom('[data-test="relay-cnix-summary"]').textContent).toContain(
+      '163.223.125.8:26262',
+    )
+    expect(dom('[data-test="relay-cnix-summary"]').textContent).toContain('64.90.17.200:11919')
+
+    footerButton('添加').click()
+    await flushPromises()
+    expect(adminApi.createSubRelay).toHaveBeenCalledWith({
+      addr: 'sub2.qdian.sbs',
+      mode: 'tunnel',
+      port: 3998,
+      cert_mode: 'acme',
+      tunnel_connect_host: '163.223.125.8',
+      tunnel_connect_port: '26262',
+      tunnel_origin_host: '64.90.17.200',
+      note: '',
+    })
   })
 })
 

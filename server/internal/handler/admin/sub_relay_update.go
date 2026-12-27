@@ -74,6 +74,35 @@ func subRelayRequiredPortInput(raw any) (int, bool) {
 	return port, true
 }
 
+func subRelayOptionalPortInput(raw any) (int, bool) {
+	s, ok := subRelayPortInput(raw)
+	if !ok {
+		return 0, false
+	}
+	if s == "" {
+		return 0, true
+	}
+	port, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, false
+	}
+	return port, true
+}
+
+func subRelayOptionalConnectHost(raw any) (string, bool) {
+	if raw == nil {
+		return "", true
+	}
+	host, ok := subRelayConnectHostInput(raw)
+	if !ok {
+		return "", false
+	}
+	if host == "" {
+		return "", true
+	}
+	return strings.TrimSpace(host), true
+}
+
 func subRelayBareHostValid(host string) bool {
 	if host == "" || len(host) > 253 || strings.ContainsAny(host, " \t\r\n/?#@[]") {
 		return false
@@ -195,6 +224,31 @@ func (d *SubRelayDomain) updateRelay(c *gin.Context) {
 	if updated.Port < 1 || updated.Port > 65535 {
 		d.fail(c, "端口必须在 1 ~ 65535 之间", 400)
 		return
+	}
+
+	if raw, present := input["tunnel_connect_host"]; present {
+		host, ok := subRelayOptionalConnectHost(raw)
+		if !ok {
+			d.fail(c, "CNIX 入口地址只接受裸域名或 IP（不要带协议、路径或端口）", 400)
+			return
+		}
+		updated.TunnelConnectHost = host
+	}
+	if raw, present := input["tunnel_connect_port"]; present {
+		port, ok := subRelayOptionalPortInput(raw)
+		if !ok {
+			d.fail(c, "CNIX 入口端口必须在 1 ~ 65535 之间，或留空沿用全局", 400)
+			return
+		}
+		updated.TunnelConnectPort = port
+	}
+	if raw, present := input["tunnel_origin_host"]; present {
+		host, ok := subRelayOptionalConnectHost(raw)
+		if !ok {
+			d.fail(c, "回源目标地址只接受裸域名或 IP（不要带协议、路径或端口）", 400)
+			return
+		}
+		updated.TunnelOriginHost = host
 	}
 
 	if raw, present := input["cert_mode"]; present {

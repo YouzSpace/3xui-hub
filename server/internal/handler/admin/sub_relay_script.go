@@ -135,10 +135,17 @@ func (d *SubRelayDomain) renderInstallScript(ctx context.Context, c *gin.Context
 	tunnelScheme, tunnelTLSQuery := "ws", ""
 	if mode == subRelayModeTunnel {
 		upstream = "http://" + net.JoinHostPort("127.0.0.1", "9919")
-		tunnelHost = subRelayTunnelAuthorityHost(d.effectiveTunnelConnectHost(ctx))
-		port := 11919
-		if d.settings != nil {
-			port = d.settings.TunnelConnectPort(ctx)
+		connectHost := strings.TrimSpace(relay.TunnelConnectHost)
+		if connectHost == "" {
+			connectHost = d.effectiveTunnelConnectHost(ctx)
+		}
+		tunnelHost = subRelayTunnelAuthorityHost(connectHost)
+		port := relay.TunnelConnectPort
+		if port < 1 || port > 65535 {
+			port = 11919
+			if d.settings != nil {
+				port = d.settings.TunnelConnectPort(ctx)
+			}
 		}
 		tunnelPort = strconv.Itoa(port)
 		if _, _, ok := subscription.ResolveTunnelTLS(host); ok {

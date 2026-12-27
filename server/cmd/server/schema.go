@@ -302,6 +302,9 @@ func ensureSchema(db *sql.DB) error {
 			mode varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'direct' COMMENT 'direct=直连 / tunnel=gost 隧道',
 			cert_mode varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'acme' COMMENT 'acme=自动证书 / selfsigned=自签证书',
 			port int NOT NULL DEFAULT 443 COMMENT '前置机对外端口',
+			tunnel_connect_host varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '该前置机的 CNIX 入口地址；空=沿用全局',
+			tunnel_connect_port int unsigned DEFAULT NULL COMMENT '该前置机的 CNIX 入口端口；NULL=沿用全局',
+			tunnel_origin_host varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '该前置机的 CNIX 清单回源目标地址；空=沿用全局',
 			note varchar(128) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '备注',
 			status varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'unknown' COMMENT 'unknown / online / offline',
 			config_version varchar(16) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '探测时从 X-Relay-Config 读到的配置版本',
@@ -445,6 +448,10 @@ func ensureSchema(db *sql.DB) error {
 		{"sub_relays", "cert_mode", "varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'acme' COMMENT 'acme=自动证书 / selfsigned=自签证书'"},
 		// 隧道前置机主动心跳：老数据为 NULL，首次收到探针心跳后自然转 online。
 		{"sub_relays", "last_heartbeat_at", "timestamp NULL DEFAULT NULL COMMENT '最近一次通过来源和密钥校验的隧道心跳时间'"},
+		// 逐台前置机的 CNIX 参数：空/NULL 回退全局设置，兼容已有前置机。
+		{"sub_relays", "tunnel_connect_host", "varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '该前置机的 CNIX 入口地址；空=沿用全局'"},
+		{"sub_relays", "tunnel_connect_port", "int unsigned DEFAULT NULL COMMENT '该前置机的 CNIX 入口端口；NULL=沿用全局'"},
+		{"sub_relays", "tunnel_origin_host", "varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '该前置机的 CNIX 清单回源目标地址；空=沿用全局'"},
 	}
 	for _, c := range columns {
 		if err := ensureColumn(db, c.table, c.column, c.definition); err != nil {

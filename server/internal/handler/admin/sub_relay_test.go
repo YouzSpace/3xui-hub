@@ -935,6 +935,111 @@ func TestSubRelayUpdate(t *testing.T) {
 	}
 }
 
+func TestSubRelayPerRelayCNIXConfig(t *testing.T) {
+	assets := subRelayRepoAssets(t)
+	cfg := subRelayCfgWithKey()
+	cfg.kv["sub_relay_tunnel_port"] = "11919"
+	cfg.kv["sub_relay_tunnel_connect_host"] = "global-cnix.example.com"
+	cfg.kv["sub_relay_tunnel_connect_port"] = "11111"
+	cfg.kv["sub_relay_tunnel_origin_host"] = "global-origin.example.com"
+	d, store := newSubRelayTestDomain(t, cfg, assets)
+	r := subRelayTestRouter(d)
+
+	w, env := subRelayCall(t, r, http.MethodPost, "/admin-api/sub-relays", map[string]any{
+		"addr":                "relay.example.com",
+		"mode":                "tunnel",
+		"port":                3999,
+		"cert_mode":           "acme",
+		"tunnel_connect_host": "cnix.relay.example.com",
+		"tunnel_connect_port": 26162,
+		"tunnel_origin_host":  "origin.relay.example.com",
+	})
+	if w.Code != http.StatusOK || env.Code != 0 {
+		t.Fatalf("新增带 CNIX 覆盖的前置机失败: http=%d code=%d msg=%s", w.Code, env.Code, env.Msg)
+	}
+	var created struct {
+		ID           int64  `json:"id"`
+		InstallToken string `json:"install_token"`
+	}
+	subRelayData(t, env, &created)
+
+	row, err := store.Get(context.Background(), created.ID)
+	if err != nil {
+		t.Fatalf("读取新增前置机失败: %v", err)
+	}
+	if row.TunnelConnectHost != "cnix.relay.example.com" || row.TunnelConnectPort != 26162 ||
+		row.TunnelOriginHost != "origin.relay.example.com" {
+		t.Fatalf("逐台 CNIX 参数未落库: %+v", row)
+	}
+
+	_, env = subRelayCall(t, r, http.MethodGet, "/admin-api/sub-relays", nil)
+	var list struct {
+		Items []struct {
+			ID                int64  `json:"id"`
+			TunnelConnectHost string `json:"tunnel_connect_host"`
+			TunnelConnectPort *int   `json:"tunnel_connect_port"`
+			TunnelOriginHost  string `json:"tunnel_origin_host"`
+		} `json:"items"`
+	}
+	subRelayData(t, env, &list)
+	if len(list.Items) != 1 || list.Items[0].TunnelConnectHost != "cnix.relay.example.com" ||
+		list.Items[0].TunnelConnectPort == nil || *list.Items[0].TunnelConnectPort != 26162 ||
+		list.Items[0].TunnelOriginHost != "origin.relay.example.com" {
+		t.Fatalf("列表未返回逐台 CNIX 参数: %+v", list.Items)
+	}
+
+	script := subRelayRawCall(t, r, http.MethodGet, "/sub-relay/install.sh?t="+created.InstallToken).Body.String()
+	for _, want := range []string{
+		"TUNNEL_HOST='cnix.relay.example.com'",
+		"TUNNEL_PORT='26162'",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("逐台 CNIX 覆盖未进入安装脚本，缺少 %q", want)
+		}
+	}
+	if strings.Contains(script, "TUNNEL_HOST='global-cnix.example.com'") ||
+		strings.Contains(script, "TUNNEL_PORT='11111'") || strings.Contains(script, "origin.relay.example.com") {
+		t.Fatal("安装脚本不应继续使用全局 CNIX 值或写入回源目标地址")
+	}
+
+	path := fmt.Sprintf("/admin-api/sub-relays/%d", created.ID)
+	w, env = subRelayCall(t, r, http.MethodPut, path, map[string]any{
+		"tunnel_connect_host": "",
+		"tunnel_connect_port": "",
+		"tunnel_origin_host":  "",
+	})
+	if w.Code != http.StatusOK || env.Code != 0 {
+		t.Fatalf("清空逐台 CNIX 覆盖失败: http=%d code=%d msg=%s", w.Code, env.Code, env.Msg)
+	}
+	row, err = store.Get(context.Background(), created.ID)
+	if err != nil {
+		t.Fatalf("读取清空后的前置机失败: %v", err)
+	}
+	if row.TunnelConnectHost != "" || row.TunnelConnectPort != 0 || row.TunnelOriginHost != "" {
+		t.Fatalf("逐台 CNIX 覆盖应清空: %+v", row)
+	}
+	script = subRelayRawCall(t, r, http.MethodGet, "/sub-relay/install.sh?t="+created.InstallToken).Body.String()
+	for _, want := range []string{
+		"TUNNEL_HOST='global-cnix.example.com'",
+		"TUNNEL_PORT='11111'",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("清空覆盖后应回退全局 CNIX 设置，缺少 %q", want)
+		}
+	}
+
+	for name, body := range map[string]map[string]any{
+		"入口地址带协议": {"addr": "bad1.example.com", "tunnel_connect_host": "https://cnix.example.com"},
+		"入口端口越界":  {"addr": "bad2.example.com", "tunnel_connect_port": 70000},
+		"回源地址带路径": {"addr": "bad3.example.com", "tunnel_origin_host": "origin.example.com/path"},
+	} {
+		w, _ = subRelayCall(t, r, http.MethodPost, "/admin-api/sub-relays", body)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("%s：应 400，实际 %d", name, w.Code)
+		}
+	}
+}
+
 func TestSubRelayCommandInfersPanelBaseFromRequest(t *testing.T) {
 	cfg := newFakeSubRelayCfg()
 	cfg.kv["sub_relay_key"] = subRelayTestKey

@@ -51,6 +51,11 @@ const form = ref({
 })
 const SETTING_KEYS = Object.keys(form.value)
 const panelHost = ref('')
+const globalCnixHost = () => String(form.value.sub_relay_tunnel_connect_host ?? '').trim()
+const globalCnixPort = () =>
+  String(form.value.sub_relay_tunnel_connect_port || form.value.sub_relay_tunnel_port || '').trim()
+const globalCnixOrigin = () =>
+  String(form.value.sub_relay_tunnel_origin_host ?? '').trim() || panelHost.value
 let persistedSettings = { ...form.value }
 const tunnelConnectMode = ref('direct')
 const tunnelModeSaving = ref(false)
@@ -417,6 +422,9 @@ const relayForm = ref({
   mode: 'tunnel',
   port: '3999',
   cert_mode: 'acme',
+  tunnel_connect_host: '',
+  tunnel_connect_port: '',
+  tunnel_origin_host: '',
   note: '',
 })
 const addrError = ref('')
@@ -438,6 +446,29 @@ const isDomain = (raw) => DOMAIN_RE.test(String(raw || '').trim())
 const defaultPortFor = (addr) => (isIp(addr) ? '8081' : '3999')
 const canUseSelfSigned = computed(() => isDomain(relayForm.value.addr))
 
+const relayCnixTarget = computed(() => {
+  const host =
+    String(relayForm.value.tunnel_origin_host ?? '').trim() ||
+    panelHost.value ||
+    '面板地址未提供'
+  const port = form.value.sub_relay_tunnel_port || '—'
+  return `${host}:${port}`
+})
+
+const rowCnixPort = (row) => {
+  const raw = row?.tunnel_connect_port
+  if (raw == null || raw === '') return ''
+  const port = Number(raw)
+  return Number.isInteger(port) && port > 0 && port <= 65535 ? String(port) : ''
+}
+
+const rowCnixEntry = (row) => {
+  const host = String(row?.tunnel_connect_host ?? '').trim() || globalCnixHost()
+  const port = rowCnixPort(row) || globalCnixPort()
+  if (!host && !port) return '未配置入口'
+  return `${host || '面板地址'}:${port || '—'}`
+}
+
 // 地址一改就跟着调默认端口；用户自己改过端口就别覆盖了。IP 不可选自签名证书。
 watch(
   () => relayForm.value.addr,
@@ -457,6 +488,9 @@ function openAdd() {
     mode: 'tunnel',
     port: '3999',
     cert_mode: 'acme',
+    tunnel_connect_host: globalCnixHost(),
+    tunnel_connect_port: globalCnixPort(),
+    tunnel_origin_host: globalCnixOrigin(),
     note: '',
   }
   addrError.value = ''
@@ -474,6 +508,9 @@ function openEdit(row) {
     mode: row?.mode === 'tunnel' ? 'tunnel' : 'direct',
     port: row?.port == null || row.port === '' ? defaultPortFor(addr) : String(row.port),
     cert_mode: row?.cert_mode === 'selfsigned' && isDomain(addr) ? 'selfsigned' : 'acme',
+    tunnel_connect_host: String(row?.tunnel_connect_host ?? '').trim() || globalCnixHost(),
+    tunnel_connect_port: rowCnixPort(row) || globalCnixPort(),
+    tunnel_origin_host: String(row?.tunnel_origin_host ?? '').trim() || globalCnixOrigin(),
     note: String(row?.note ?? ''),
   }
   addrError.value = ''
@@ -506,11 +543,21 @@ async function submitRelay() {
   const certMode =
     canUseSelfSigned.value && relayForm.value.cert_mode === 'selfsigned' ? 'selfsigned' : 'acme'
   if (relayForm.value.cert_mode !== certMode) relayForm.value.cert_mode = certMode
+  const isTunnel = relayForm.value.mode === 'tunnel'
   const payload = {
     addr,
     mode: relayForm.value.mode === 'tunnel' ? 'tunnel' : 'direct',
     port,
     cert_mode: certMode,
+    tunnel_connect_host: isTunnel
+      ? String(relayForm.value.tunnel_connect_host ?? '').trim().toLowerCase()
+      : '',
+    tunnel_connect_port: isTunnel
+      ? String(relayForm.value.tunnel_connect_port ?? '').trim()
+      : '',
+    tunnel_origin_host: isTunnel
+      ? String(relayForm.value.tunnel_origin_host ?? '').trim().toLowerCase()
+      : '',
     note: String(relayForm.value.note || '').trim(),
   }
   const isEdit = editingId.value != null
@@ -671,7 +718,7 @@ onMounted(() => {
 
           <template v-if="tunnelConnectMode === 'cnix'">
             <div class="sr-field">
-              <label class="sr-field-label" for="sr-connect-host">CNIX 入口地址</label>
+              <label class="sr-field-label" for="sr-connect-host">默认 CNIX 入口地址</label>
               <Input
                 id="sr-connect-host"
                 v-model="form.sub_relay_tunnel_connect_host"
@@ -681,11 +728,13 @@ onMounted(() => {
                 placeholder="cnix.example.com 或 1.2.3.4"
                 @change="commit('sub_relay_tunnel_connect_host')"
               />
-              <p class="sr-hint">CNIX 规则的入口节点/地址，不带协议、端口和路径。</p>
+              <p class="sr-hint">
+                CNIX 规则的入口节点/地址，不带协议、端口和路径；新增前置机时默认带入，可在弹窗逐台修改。
+              </p>
             </div>
 
             <div class="sr-field">
-              <label class="sr-field-label" for="sr-connect-port">CNIX 入口端口</label>
+              <label class="sr-field-label" for="sr-connect-port">默认 CNIX 入口端口</label>
               <Input
                 id="sr-connect-port"
                 v-model="form.sub_relay_tunnel_connect_port"
@@ -695,11 +744,13 @@ onMounted(() => {
                 placeholder="18443"
                 @change="commit('sub_relay_tunnel_connect_port')"
               />
-              <p class="sr-hint">留空 = 沿用面板本机监听端口。</p>
+              <p class="sr-hint">
+                留空 = 沿用面板本机监听端口；每台前置机可在弹窗填写不同的 CNIX 入口端口。
+              </p>
             </div>
 
             <div class="sr-field sr-field--full">
-              <label class="sr-field-label" for="sr-origin-host">CNIX 回源目标地址</label>
+              <label class="sr-field-label" for="sr-origin-host">默认 CNIX 回源目标地址</label>
               <Input
                 id="sr-origin-host"
                 v-model="form.sub_relay_tunnel_origin_host"
@@ -710,7 +761,7 @@ onMounted(() => {
                 @change="commit('sub_relay_tunnel_origin_host')"
               />
               <p class="sr-hint">
-                仅用于生成 CNIX 清单里的目标地址；留空时回退到面板识别出的只读地址。
+                仅用于生成 CNIX 清单里的目标地址；留空时回退到面板识别出的只读地址，新增前置机可在弹窗逐台覆盖。
               </p>
             </div>
 
@@ -721,7 +772,7 @@ onMounted(() => {
                     <h3 class="sr-cnix-title">CNIX 控制台填写清单</h3>
                     <p class="sr-hint">
                       CNIX 官方公开 API
-                      当前不能自动创建规则；首次请在 CNIX 控制台创建/核对以下配置。规则就绪后，选择
+                      当前不能自动创建规则；首次请在 CNIX 控制台创建/核对以下默认配置，具体到某台前置机可在添加/编辑弹窗里填写它自己的入口地址与端口。规则就绪后，选择
                       CNIX 隧道的安装脚本会自动部署 gost、续期证书并每 30 秒上报健康心跳，无需再手工点「测试」。
                     </p>
                   </div>
@@ -858,6 +909,9 @@ onMounted(() => {
               <td>
                 <div class="sr-addr">{{ row.addr }}:{{ row.port }}</div>
                 <div v-if="row.note" class="sr-sub">{{ row.note }}</div>
+                <div v-if="row.mode === 'tunnel'" class="sr-sub" data-test="row-cnix">
+                  CNIX {{ rowCnixEntry(row) }}
+                </div>
               </td>
               <td>
                 <div>{{ modeText(row.mode) }}</div>
@@ -983,8 +1037,57 @@ onMounted(() => {
           </div>
         </div>
 
+        <div
+          v-if="relayForm.mode === 'tunnel'"
+          class="sr-relay-cnix"
+          data-test="relay-cnix-fields"
+        >
+          <p class="sr-relay-cnix-title">CNIX 转发参数</p>
+          <div class="sr-field">
+            <label class="sr-field-label" for="sr-add-cnix-host">CNIX 入口地址</label>
+            <Input
+              id="sr-add-cnix-host"
+              v-model="relayForm.tunnel_connect_host"
+              mono
+              data-test="add-cnix-host"
+              placeholder="如 163.223.125.8，留空沿用全局"
+            />
+            <p class="sr-hint">CNIX 规则的入口节点 / 地址，不带协议、路径或端口。</p>
+          </div>
+          <div class="sr-field">
+            <label class="sr-field-label" for="sr-add-cnix-port">CNIX 入口端口</label>
+            <Input
+              id="sr-add-cnix-port"
+              v-model="relayForm.tunnel_connect_port"
+              type="number"
+              data-test="add-cnix-port"
+              placeholder="如 26162，留空沿用全局"
+            />
+            <p class="sr-hint">每台前置机可填写不同的 CNIX 入口端口。</p>
+          </div>
+          <div class="sr-field">
+            <label class="sr-field-label" for="sr-add-cnix-origin">CNIX 回源目标地址</label>
+            <Input
+              id="sr-add-cnix-origin"
+              v-model="relayForm.tunnel_origin_host"
+              mono
+              data-test="add-cnix-origin"
+              placeholder="面板源站公网 IP/域名（不带协议端口）"
+            />
+            <p class="sr-hint">
+              用于生成这台前置机的 CNIX 清单目标：{{ relayCnixTarget }}（面板 gost 隧道端口，不是本机端口）。
+            </p>
+          </div>
+          <p class="sr-hint" data-test="relay-cnix-summary">
+            当前入口 {{ relayForm.tunnel_connect_host || '待填写' }}:{{
+              relayForm.tunnel_connect_port || '待填写'
+            }}
+            → 回源 {{ relayCnixTarget }}
+          </p>
+        </div>
+
         <div class="sr-field">
-          <label class="sr-field-label" for="sr-add-port">端口</label>
+          <label class="sr-field-label" for="sr-add-port">对外服务端口</label>
           <Input
             id="sr-add-port"
             v-model="relayForm.port"
@@ -992,7 +1095,9 @@ onMounted(() => {
             data-test="add-port"
             @update:model-value="portTouched = true"
           />
-          <p class="sr-hint">纯 IP 默认 8081，域名默认 3999（CNIX 常用端口，可直接修改）。</p>
+          <p class="sr-hint">
+            前置机 nginx 对外监听端口：纯 IP 默认 8081，域名默认 3999，可直接修改；不是 CNIX 入口端口。
+          </p>
         </div>
 
         <div class="sr-field">
@@ -1277,6 +1382,23 @@ onMounted(() => {
 
 .sr-cnix-foot {
   padding-top: var(--space-1);
+}
+
+.sr-relay-cnix {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+}
+
+.sr-relay-cnix-title {
+  margin: 0;
+  font-size: var(--text-xs);
+  font-weight: var(--font-semibold);
+  color: var(--text-secondary);
 }
 
 /* ===== 中段：前置机列表 ===== */

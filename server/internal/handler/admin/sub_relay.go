@@ -75,20 +75,23 @@ var errSubRelayAddrExists = errors.New("该地址已存在")
 
 // SubRelay 是 sub_relays 表的一行。
 type SubRelay struct {
-	ID              int64
-	Addr            string
-	Mode            string
-	CertMode        string
-	Port            int
-	Note            string
-	Status          string
-	ConfigVersion   string
-	InstallToken    string
-	LastCheckAt     *time.Time
-	LastHeartbeatAt *time.Time
-	LastError       string
-	CreatedAt       *time.Time
-	UpdatedAt       *time.Time
+	ID                int64
+	Addr              string
+	Mode              string
+	CertMode          string
+	Port              int
+	TunnelConnectHost string
+	TunnelConnectPort int
+	TunnelOriginHost  string
+	Note              string
+	Status            string
+	ConfigVersion     string
+	InstallToken      string
+	LastCheckAt       *time.Time
+	LastHeartbeatAt   *time.Time
+	LastError         string
+	CreatedAt         *time.Time
+	UpdatedAt         *time.Time
 }
 
 // SubRelayStore 是本域对 sub_relays 的全部数据库依赖。
@@ -609,6 +612,9 @@ func subRelayPresent(row *SubRelay) *jsObj {
 		"mode", row.Mode,
 		"cert_mode", subRelayEffectiveCertMode(row.CertMode),
 		"port", row.Port,
+		"tunnel_connect_host", row.TunnelConnectHost,
+		"tunnel_connect_port", subRelayOptionalPortJSON(row.TunnelConnectPort),
+		"tunnel_origin_host", row.TunnelOriginHost,
 		"note", row.Note,
 		"status", status,
 		"config_version", row.ConfigVersion,
@@ -623,6 +629,13 @@ func subRelayTimeISO(t *time.Time) any {
 		return nil
 	}
 	return t.UTC().Format(time.RFC3339)
+}
+
+func subRelayOptionalPortJSON(port int) any {
+	if port < 1 || port > 65535 {
+		return nil
+	}
+	return port
 }
 
 // createRelay 对齐 POST /sub-relays。
@@ -678,6 +691,22 @@ func (d *SubRelayDomain) createRelay(c *gin.Context) {
 		port = n
 	}
 
+	tunnelConnectHost, ok := subRelayOptionalConnectHost(input["tunnel_connect_host"])
+	if !ok {
+		d.fail(c, "CNIX 入口地址只接受裸域名或 IP（不要带协议、路径或端口）", 400)
+		return
+	}
+	tunnelConnectPort, ok := subRelayOptionalPortInput(input["tunnel_connect_port"])
+	if !ok {
+		d.fail(c, "CNIX 入口端口必须在 1 ~ 65535 之间，或留空沿用全局", 400)
+		return
+	}
+	tunnelOriginHost, ok := subRelayOptionalConnectHost(input["tunnel_origin_host"])
+	if !ok {
+		d.fail(c, "回源目标地址只接受裸域名或 IP（不要带协议、路径或端口）", 400)
+		return
+	}
+
 	note := ""
 	if raw, present := input["note"]; present && raw != nil {
 		s, ok := inputString(raw)
@@ -699,13 +728,16 @@ func (d *SubRelayDomain) createRelay(c *gin.Context) {
 	}
 
 	row := SubRelay{
-		Addr:         addr,
-		Mode:         mode,
-		CertMode:     certMode,
-		Port:         port,
-		Note:         note,
-		Status:       subRelayStatusNew,
-		InstallToken: token,
+		Addr:              addr,
+		Mode:              mode,
+		CertMode:          certMode,
+		Port:              port,
+		TunnelConnectHost: tunnelConnectHost,
+		TunnelConnectPort: tunnelConnectPort,
+		TunnelOriginHost:  tunnelOriginHost,
+		Note:              note,
+		Status:            subRelayStatusNew,
+		InstallToken:      token,
 	}
 	id, err := d.store.Create(ctxOf(c), row, d.clock())
 	if err != nil {

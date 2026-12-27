@@ -18,26 +18,36 @@ type subRelaySQLStore struct {
 	db *sql.DB
 }
 
-const subRelaySelectColumns = `id, addr, mode, cert_mode, port, note, status, config_version, install_token, ` +
+const subRelaySelectColumns = `id, addr, mode, cert_mode, port, tunnel_connect_host, tunnel_connect_port, ` +
+	`tunnel_origin_host, note, status, config_version, install_token, ` +
 	`last_check_at, last_heartbeat_at, last_error, created_at, updated_at`
 
 func scanSubRelayRow(row interface{ Scan(...any) error }) (*SubRelay, error) {
 	var (
-		r         SubRelay
-		note      sql.NullString
-		cfgVer    sql.NullString
-		token     sql.NullString
-		lastErr   sql.NullString
-		lastCheck sql.NullTime
-		lastBeat  sql.NullTime
-		createdAt sql.NullTime
-		updatedAt sql.NullTime
+		r           SubRelay
+		connectHost sql.NullString
+		connectPort sql.NullInt64
+		originHost  sql.NullString
+		note        sql.NullString
+		cfgVer      sql.NullString
+		token       sql.NullString
+		lastErr     sql.NullString
+		lastCheck   sql.NullTime
+		lastBeat    sql.NullTime
+		createdAt   sql.NullTime
+		updatedAt   sql.NullTime
 	)
-	if err := row.Scan(&r.ID, &r.Addr, &r.Mode, &r.CertMode, &r.Port, &note, &r.Status,
+	if err := row.Scan(&r.ID, &r.Addr, &r.Mode, &r.CertMode, &r.Port,
+		&connectHost, &connectPort, &originHost, &note, &r.Status,
 		&cfgVer, &token, &lastCheck, &lastBeat, &lastErr, &createdAt, &updatedAt); err != nil {
 		return nil, err
 	}
 	r.CertMode = subRelayEffectiveCertMode(r.CertMode)
+	r.TunnelConnectHost = connectHost.String
+	if connectPort.Valid && connectPort.Int64 > 0 && connectPort.Int64 <= 65535 {
+		r.TunnelConnectPort = int(connectPort.Int64)
+	}
+	r.TunnelOriginHost = originHost.String
 	r.Note = note.String
 	r.ConfigVersion = cfgVer.String
 	r.InstallToken = token.String
@@ -85,9 +95,11 @@ func (s *subRelaySQLStore) Create(ctx context.Context, row SubRelay, now time.Ti
 	}
 	certMode := subRelayEffectiveCertMode(row.CertMode)
 	res, err := s.db.ExecContext(ctx,
-		"INSERT INTO sub_relays (addr, mode, cert_mode, port, note, status, config_version, install_token, created_at, updated_at) "+
-			"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		row.Addr, row.Mode, certMode, row.Port, subRelayNullString(row.Note), status,
+		"INSERT INTO sub_relays (addr, mode, cert_mode, port, tunnel_connect_host, tunnel_connect_port, tunnel_origin_host, note, status, config_version, install_token, created_at, updated_at) "+
+			"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		row.Addr, row.Mode, certMode, row.Port,
+		subRelayNullString(row.TunnelConnectHost), subRelayNullPort(row.TunnelConnectPort),
+		subRelayNullString(row.TunnelOriginHost), subRelayNullString(row.Note), status,
 		subRelayNullString(row.ConfigVersion), subRelayNullString(row.InstallToken),
 		now.UTC().Truncate(time.Second), now.UTC().Truncate(time.Second))
 	if err != nil {
@@ -103,10 +115,13 @@ func (s *subRelaySQLStore) Create(ctx context.Context, row SubRelay, now time.Ti
 func (s *subRelaySQLStore) Update(ctx context.Context, row SubRelay, now time.Time) error {
 	ts := now.UTC().Truncate(time.Second)
 	_, err := s.db.ExecContext(ctx,
-		"UPDATE sub_relays SET addr = ?, mode = ?, cert_mode = ?, port = ?, note = ?, "+
+		"UPDATE sub_relays SET addr = ?, mode = ?, cert_mode = ?, port = ?, "+
+			"tunnel_connect_host = ?, tunnel_connect_port = ?, tunnel_origin_host = ?, note = ?, "+
 			"status = ?, config_version = NULL, last_error = NULL, last_check_at = NULL, last_heartbeat_at = NULL, "+
 			"updated_at = ? WHERE id = ?",
-		row.Addr, row.Mode, subRelayEffectiveCertMode(row.CertMode), row.Port, subRelayNullString(row.Note),
+		row.Addr, row.Mode, subRelayEffectiveCertMode(row.CertMode), row.Port,
+		subRelayNullString(row.TunnelConnectHost), subRelayNullPort(row.TunnelConnectPort),
+		subRelayNullString(row.TunnelOriginHost), subRelayNullString(row.Note),
 		subRelayStatusNew, ts, row.ID)
 	if err != nil {
 		if subRelayDuplicateKey(err) {
@@ -157,6 +172,13 @@ func subRelayNullString(v string) any {
 		return nil
 	}
 	return v
+}
+
+func subRelayNullPort(port int) any {
+	if port < 1 || port > 65535 {
+		return nil
+	}
+	return port
 }
 
 // subRelayDuplicateKey 判定 MySQL 唯一键冲突（error 1062）。
