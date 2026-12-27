@@ -248,7 +248,7 @@ func (l *RelayListener) heartbeatGuard() gin.HandlerFunc {
 			return
 		}
 		if err := l.heartbeat(c.Request.Context(), host, configVersion); err != nil && l.logger != nil {
-			l.logger.Printf("订阅中继心跳处理失败（host=%s）: %v", host, err)
+			l.logger.Printf("订阅中继心跳处理失败: %v", err)
 		}
 		c.Next()
 	}

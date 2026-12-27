@@ -5,6 +5,7 @@ package subscription
 // 复用包内既有 fakeRepo（sub_hardening_test.go）与 newTestHandler。
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -264,6 +265,40 @@ func TestRelayListenerHeartbeatOnlyAfterGuards(t *testing.T) {
 	got := callsSnapshot()
 	if len(got) != 1 || got[0].host != "Sub.Qdian.Sbs." || got[0].configVersion != "v2" {
 		t.Fatalf("心跳参数不符: %+v", got)
+	}
+}
+
+func TestRelayListenerHeartbeatErrorLogDoesNotContainUserHost(t *testing.T) {
+	settings := newStaticRelaySettings(t, map[string]string{relayCfgKey: relayTestKey})
+	h := newTestHandler(&fakeRepo{users: map[string]*User{}}, 0, 0, time.Now)
+	var logs bytes.Buffer
+	l := NewRelayListener("127.0.0.1:0", settings, h, log.New(&logs, "", 0))
+	l.sources = newRelaySourceGuard(func(context.Context) ([]string, error) {
+		return nil, nil
+	}, func(context.Context, string) ([]string, error) {
+		return nil, fmt.Errorf("test should not resolve host")
+	}, log.New(io.Discard, "", 0))
+	l.heartbeat = func(context.Context, string, string) error {
+		return fmt.Errorf("simulated db failure")
+	}
+
+	const injected = "evil.example\r\nFAKE LOG LINE"
+	req := httptest.NewRequest(http.MethodGet, "/api/sub/__probe", nil)
+	req.RemoteAddr = "127.0.0.1:5555"
+	req.Header.Set("X-Relay-Key", relayTestKey)
+	req.Header.Set("X-Relay-Host", injected)
+	req.Header.Set("X-Relay-Config", "v2")
+	rec := httptest.NewRecorder()
+	l.engine().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "[404] 用户不存在") {
+		t.Fatalf("心跳回调失败不应改变探针响应，实际 %d %q", rec.Code, rec.Body.String())
+	}
+	got := logs.String()
+	if !strings.Contains(got, "订阅中继心跳处理失败") || !strings.Contains(got, "simulated db failure") {
+		t.Fatalf("心跳失败应写入日志，实际 %q", got)
+	}
+	if strings.Contains(got, "evil.example") || strings.Contains(got, "FAKE LOG LINE") {
+		t.Fatalf("日志不应包含用户可控的 X-Relay-Host，实际 %q", got)
 	}
 }
 
