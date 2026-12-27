@@ -13,6 +13,7 @@ package admin
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -159,6 +160,10 @@ func (d *SubRelayDomain) probeRow(ctx context.Context, row *SubRelay) (SubRelayP
 		Status:        subRelayStatusOffline,
 		ConfigVersion: row.ConfigVersion,
 	}
+	if subRelayHeartbeatFresh(row, d.clock()) {
+		probe.Status = subRelayStatusOnline
+		return probe, d.recordProbe(ctx, row.ID, probe)
+	}
 	started := time.Now()
 
 	reqCtx, cancel := context.WithTimeout(ctx, subRelayProbeTimeout)
@@ -178,7 +183,9 @@ func (d *SubRelayDomain) probeRow(ctx context.Context, row *SubRelay) (SubRelayP
 		}
 	}
 
-	resp, err := d.httpClient.Do(req)
+	client, cleanup := d.subRelayProbeClient(row)
+	defer cleanup()
+	resp, err := client.Do(req)
 	if err != nil {
 		probe.LatencyMS = time.Since(started).Milliseconds()
 		probe.Error = subRelayTruncateError(err.Error())
@@ -208,6 +215,43 @@ func (d *SubRelayDomain) probeRow(ctx context.Context, row *SubRelay) (SubRelayP
 	}
 
 	return probe, d.recordProbe(ctx, row.ID, probe)
+}
+
+// subRelayProbeClient 为 selfsigned 行走独立 HTTPS transport：只跳过本次自签证书校验，
+// 不修改共享 client，也不改变 acme 行走的默认证书校验。其它客户端配置（超时、重定向、
+// Cookie Jar）通过浅拷贝保留。
+func (d *SubRelayDomain) subRelayProbeClient(row *SubRelay) (*http.Client, func()) {
+	base := d.httpClient
+	if base == nil {
+		base = &http.Client{}
+	}
+	if row == nil || subRelayEffectiveCertMode(row.CertMode) != subRelayCertModeSelfSigned {
+		return base, func() {}
+	}
+
+	clone := *base
+	var oneShot *http.Transport
+	switch tr := base.Transport.(type) {
+	case nil:
+		if def, ok := http.DefaultTransport.(*http.Transport); ok {
+			oneShot = def.Clone()
+		} else {
+			oneShot = &http.Transport{}
+		}
+	case *http.Transport:
+		oneShot = tr.Clone()
+	default:
+		// 自定义 RoundTripper 无法通用注入 TLS 配置，保留其行为并仅隔离 Client 外壳。
+		return &clone, func() {}
+	}
+	tlsCfg := &tls.Config{}
+	if oneShot.TLSClientConfig != nil {
+		tlsCfg = oneShot.TLSClientConfig.Clone()
+	}
+	tlsCfg.InsecureSkipVerify = true //nolint:gosec // 仅用于用户明确选择 selfsigned 的探测请求
+	oneShot.TLSClientConfig = tlsCfg
+	clone.Transport = oneShot
+	return &clone, oneShot.CloseIdleConnections
 }
 
 // recordProbe 把结果写回 sub_relays（成功时 Error 为空 → last_error 置 NULL）。

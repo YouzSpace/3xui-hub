@@ -241,12 +241,15 @@ var subscriptionSettingKeys = []string{
 	"sub_show_flag", "sub_show_userid", "sub_rename_enabled", "sub_rename_regex",
 	"sub_rename_replacement", "sub_custom_info_enabled", "sub_custom_info_text",
 	"sub_title", "sub_clash_template", "sub_singbox_template",
-	// 订阅分发（前置入口）：6 个站点级开关/参数，缺省值在读取方兜底
+	// 订阅分发（前置入口）：9 个站点级开关/参数，缺省值在读取方兜底
 	// （sub_relay_enabled=0、sub_panel_enabled=1、sub_public_url=''、
 	//  sub_relay_key 首次读取时自动生成、sub_relay_listen='0.0.0.0:1919'、
-	//  sub_relay_tunnel_port='11919'）。老用户不配置时行为与升级前一致。
+	//  sub_relay_tunnel_port='11919'、回连地址/端口和回源目标地址留空）。
+	//  老用户不配置时行为与升级前一致。
 	"sub_relay_enabled", "sub_panel_enabled", "sub_public_url",
 	"sub_relay_key", "sub_relay_listen", "sub_relay_tunnel_port",
+	"sub_relay_tunnel_connect_host", "sub_relay_tunnel_connect_port",
+	"sub_relay_tunnel_origin_host",
 }
 
 // showSiteSettings 对齐 GET /admin-api/site-settings（缺失键补空串）。
@@ -289,6 +292,30 @@ func (h *Handler) updateSubscriptionSettings(c *gin.Context) {
 				return
 			}
 		}
+	}
+	if v, ok := input["sub_relay_tunnel_connect_host"]; ok {
+		norm, valid := subRelayConnectHostInput(v)
+		if !valid {
+			h.fail(c, "公网回连地址只接受裸域名或 IP（不要带协议、路径或端口）", 400)
+			return
+		}
+		input["sub_relay_tunnel_connect_host"] = norm
+	}
+	if v, ok := input["sub_relay_tunnel_connect_port"]; ok {
+		norm, valid := subRelayPortInput(v)
+		if !valid {
+			h.fail(c, "公网回连端口必须在 1 ~ 65535 之间，或留空回退面板监听端口", 400)
+			return
+		}
+		input["sub_relay_tunnel_connect_port"] = norm
+	}
+	if v, ok := input["sub_relay_tunnel_origin_host"]; ok {
+		norm, valid := subRelayConnectHostInput(v)
+		if !valid {
+			h.fail(c, "回源目标地址只接受裸域名或 IP（不要带协议、路径或端口）", 400)
+			return
+		}
+		input["sub_relay_tunnel_origin_host"] = norm
 	}
 	h.saveKeyValuesFrom(c, input, subscriptionSettingKeys, "保存订阅格式配置")
 }

@@ -300,12 +300,14 @@ func ensureSchema(db *sql.DB) error {
 			id bigint unsigned NOT NULL AUTO_INCREMENT,
 			addr varchar(128) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '前置机地址（IP 或域名）',
 			mode varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'direct' COMMENT 'direct=直连 / tunnel=gost 隧道',
+			cert_mode varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'acme' COMMENT 'acme=自动证书 / selfsigned=自签证书',
 			port int NOT NULL DEFAULT 443 COMMENT '前置机对外端口',
 			note varchar(128) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '备注',
 			status varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'unknown' COMMENT 'unknown / online / offline',
 			config_version varchar(16) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '探测时从 X-Relay-Config 读到的配置版本',
 			install_token varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '一次性安装脚本 token',
 			last_check_at timestamp NULL DEFAULT NULL,
+			last_heartbeat_at timestamp NULL DEFAULT NULL,
 			last_error varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
 			created_at timestamp NULL DEFAULT NULL,
 			updated_at timestamp NULL DEFAULT NULL,
@@ -439,6 +441,10 @@ func ensureSchema(db *sql.DB) error {
 		{"orders", "reset_traffic_applied", "int NOT NULL DEFAULT 0 COMMENT '重置流量已加次数（仅0时允许加，幂等）'"},
 		// 单篇文档自定义图标：内置图标名或图片链接，空值继续按标题/分类自动匹配。
 		{"tutorials", "icon", "varchar(512) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '文档图标：内置名称或图片链接，空=自动匹配'"},
+		// 前置机证书模式：老数据补 acme，保持升级前 certbot 行为；selfsigned 仅允许域名。
+		{"sub_relays", "cert_mode", "varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'acme' COMMENT 'acme=自动证书 / selfsigned=自签证书'"},
+		// 隧道前置机主动心跳：老数据为 NULL，首次收到探针心跳后自然转 online。
+		{"sub_relays", "last_heartbeat_at", "timestamp NULL DEFAULT NULL COMMENT '最近一次通过来源和密钥校验的隧道心跳时间'"},
 	}
 	for _, c := range columns {
 		if err := ensureColumn(db, c.table, c.column, c.definition); err != nil {
@@ -574,7 +580,7 @@ func ensureSchema(db *sql.DB) error {
 //
 // 只在「结构又变了」时改：由负责该次变更的人把它调成当天的 yyyymmdd，
 // 老版本的行保留在 schema_version 里作为升级历史。
-const schemaVersion = "20261216"
+const schemaVersion = "20261227"
 
 // ensureIndex 幂等加索引。
 //

@@ -2,16 +2,24 @@
 # ControlHub 订阅前置机安装脚本（由面板按前置机配置自动生成，请勿手改）。
 #
 # 做什么：
-#   1. 校验 root / 发行版 / 架构，缺 nginx、curl、certbot 就装；
+#   1. 校验 root / 发行版 / 架构，缺 nginx、curl、certbot（自签模式为 openssl）就装；
 #   2. 写 /etc/nginx/conf.d/sub-relay-<地址安全化>.conf：只反代 /api/sub/，其余路径 404；
 #   3. 隧道模式额外下载 gost 客户端并写 systemd unit sub-relay-gost.service；
-#   4. 结尾自检一次 /api/sub/__probe 并打印 HTTP 状态码。
+#      本地 127.0.0.1:9919 固定回连 127.0.0.1:1919，经 -F 走 CNIX 公网入口；
+#   4. 域名模式按 CERT_MODE 签发证书：acme 优先 DNS-01（检测到 Cloudflare 凭据与插件时），
+#      否则走 HTTP-01 webroot；selfsigned 在 /etc/ssl/sub-relay/<域名>/ 生成证书；
+#   5. CNIX 隧道额外安装 30 秒健康检查 timer，经本机 nginx → gost → CNIX → 面板 1919
+#      持续上报在线心跳；直连模式不安装该 timer，保持旧直连回源逻辑。
 #
-# 幂等：重跑覆盖同一个 conf、证书已存在就跳过 certbot、gost unit 直接重启。
+# 幂等：重跑覆盖同一个 conf；ACME 证书已存在则复用并确认 certbot.timer；
+#       自签证书有效则复用并校验；gost/健康检查 unit 直接重建；续期 timer 直接 enable --now。
+# 安全：禁止启用 shell 调试跟踪（xtrace）；运行时日志、错误与自检输出不得打印 TUNNEL_SECRET，
+#       也不得输出 Cloudflare 凭据文件内容或包含隧道认证凭据的 systemd unit 文件。
 # 模板占位符（面板渲染时全部替换）：{{PANEL_URL}} {{RELAY_KEY}} {{MODE}} {{UPSTREAM}}
-# {{LISTEN_PORT}} {{DOMAIN}} {{CONFIG_VERSION}} {{TUNNEL_HOST}} {{TUNNEL_PORT}} {{TUNNEL_SECRET}}
-# {{TUNNEL_SCHEME}} {{TUNNEL_TLS_QUERY}}
+# {{LISTEN_PORT}} {{DOMAIN}} {{RELAY_ADDR}} {{CERT_MODE}} {{CONFIG_VERSION}} {{TUNNEL_HOST}}
+# {{TUNNEL_PORT}} {{TUNNEL_SECRET}} {{TUNNEL_SCHEME}} {{TUNNEL_TLS_QUERY}} {{DNS_CF_TOKEN}}
 set -euo pipefail
+umask 077
 
 PANEL_URL='{{PANEL_URL}}'
 RELAY_KEY='{{RELAY_KEY}}'
@@ -19,6 +27,8 @@ MODE='{{MODE}}'
 UPSTREAM='{{UPSTREAM}}'
 LISTEN_PORT='{{LISTEN_PORT}}'
 DOMAIN='{{DOMAIN}}'
+RELAY_ADDR='{{RELAY_ADDR}}'
+CERT_MODE='{{CERT_MODE}}'
 CONFIG_VERSION='{{CONFIG_VERSION}}'
 TUNNEL_HOST='{{TUNNEL_HOST}}'
 TUNNEL_PORT='{{TUNNEL_PORT}}'
@@ -28,10 +38,28 @@ TUNNEL_SECRET='{{TUNNEL_SECRET}}'
 # 并带 ?secure=true 校验证书；无证书（IP / 证书未签发）回退 relay+ws://。
 TUNNEL_SCHEME='{{TUNNEL_SCHEME}}'
 TUNNEL_TLS_QUERY='{{TUNNEL_TLS_QUERY}}'
+# Cloudflare DNS-01 Token：非空时原子写入现网兼容凭据文件（0600）；空串则复用已存在文件。
+DNS_CF_TOKEN='{{DNS_CF_TOKEN}}'
+
+SAFE_DOMAIN="$(printf '%s' "$DOMAIN" | tr -c 'A-Za-z0-9.-' '_')"
+SAFE_ADDR="$SAFE_DOMAIN"
+if [ -z "$SAFE_ADDR" ]; then
+  SAFE_ADDR="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+  [ -n "$SAFE_ADDR" ] || SAFE_ADDR='ip'
+  SAFE_ADDR="$(printf '%s' "$SAFE_ADDR" | tr -c 'A-Za-z0-9.-' '_')"
+fi
 
 LOG_FILE='/var/log/sub-relay-install.log'
 CONF_DIR='/etc/nginx/conf.d'
 GOST_UNIT='/etc/systemd/system/sub-relay-gost.service'
+DNS_CREDENTIALS_FILE='/etc/letsencrypt/cloudflare-sub.ini'
+CONF="${CONF_DIR}/sub-relay-${SAFE_ADDR}.conf"
+SELF_SIGNED_SCRIPT="/usr/local/sbin/sub-relay-selfsigned-${SAFE_DOMAIN}.sh"
+SELF_SIGNED_SERVICE="/etc/systemd/system/sub-relay-selfsigned-${SAFE_DOMAIN}.service"
+SELF_SIGNED_TIMER="/etc/systemd/system/sub-relay-selfsigned-${SAFE_DOMAIN}.timer"
+HEALTH_SCRIPT="/usr/local/sbin/sub-relay-health-${SAFE_ADDR}.sh"
+HEALTH_SERVICE="/etc/systemd/system/sub-relay-health-${SAFE_ADDR}.service"
+HEALTH_TIMER="/etc/systemd/system/sub-relay-health-${SAFE_ADDR}.timer"
 MARKER='Managed by ControlHub sub-relay installer'
 
 log() {
@@ -46,6 +74,90 @@ die() {
   exit 1
 }
 
+cleanup_health_timer() {
+  local existed=0
+  local timer_unit="sub-relay-health-${SAFE_ADDR}.timer"
+  local service_unit="sub-relay-health-${SAFE_ADDR}.service"
+  if [ -e "$HEALTH_TIMER" ] || [ -e "$HEALTH_SERVICE" ] || [ -e "$HEALTH_SCRIPT" ]; then
+    existed=1
+  fi
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl disable --now "$timer_unit" >/dev/null 2>&1 || true
+    systemctl disable --now "$service_unit" >/dev/null 2>&1 || true
+  fi
+  rm -f "$HEALTH_TIMER" "$HEALTH_SERVICE" "$HEALTH_SCRIPT"
+  if [ "$existed" -eq 1 ]; then
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+    log "已停用并清理旧的 CNIX 健康检查单元（${SAFE_ADDR}）"
+  fi
+}
+
+cleanup_gost_service() {
+  local existed=0
+  if [ -e "$GOST_UNIT" ]; then
+    existed=1
+  fi
+  if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet sub-relay-gost.service; then
+    existed=1
+  fi
+  [ "$existed" -eq 1 ] || return 0
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl disable --now sub-relay-gost.service >/dev/null 2>&1 || true
+    systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
+  rm -f "$GOST_UNIT"
+  log '直连模式已停用旧 CNIX gost 客户端'
+}
+
+find_dns_credentials() {
+  local candidate
+  local candidates=()
+  candidates+=("$DNS_CREDENTIALS_FILE")
+  [ -n "${RELAY_DNS_CREDENTIALS:-}" ] && candidates+=("$RELAY_DNS_CREDENTIALS")
+  candidates+=(
+    '/etc/letsencrypt/cloudflare-sub-relay.ini'
+  )
+  [ -n "$SAFE_DOMAIN" ] && candidates+=("/etc/letsencrypt/cloudflare-${SAFE_DOMAIN}.ini")
+  for candidate in "${candidates[@]}"; do
+    if [ -f "$candidate" ] && [ -s "$candidate" ]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+materialize_dns_token() {
+  [ -n "$DNS_CF_TOKEN" ] || return 0
+  case "$DNS_CF_TOKEN" in
+    *[[:space:]]*) die 'Cloudflare DNS-01 Token 格式非法（不能包含空白或控制字符）' ;;
+  esac
+  install -d -m 0755 /etc/letsencrypt
+  local tmp
+  tmp="$(mktemp /etc/letsencrypt/.cloudflare-sub.ini.XXXXXX)" || \
+    die '创建 Cloudflare DNS-01 凭据临时文件失败'
+  if ! printf 'dns_cloudflare_api_token = %s\n' "$DNS_CF_TOKEN" >"$tmp"; then
+    rm -f "$tmp"
+    die '写入 Cloudflare DNS-01 凭据失败'
+  fi
+  if ! chmod 0600 "$tmp" || ! mv -f "$tmp" "$DNS_CREDENTIALS_FILE"; then
+    rm -f "$tmp"
+    die '安装 Cloudflare DNS-01 凭据失败'
+  fi
+  DNS_CF_TOKEN=''
+  DNS_TOKEN_CONFIGURED=1
+  log "Cloudflare DNS-01 Token 已写入 ${DNS_CREDENTIALS_FILE}（权限 0600）"
+}
+
+certbot_dns_plugin_available() {
+  local plugins
+  command -v certbot >/dev/null 2>&1 || return 1
+  plugins="$(certbot plugins --non-interactive 2>/dev/null || true)"
+  printf '%s\n' "$plugins" | grep -qi 'dns-cloudflare'
+}
+
 if [ "$(id -u)" -ne 0 ]; then
   printf '%s\n' '请用 root 运行（curl ... | sudo bash）' >&2
   exit 1
@@ -53,7 +165,37 @@ fi
 mkdir -p /var/log
 : >>"$LOG_FILE" 2>/dev/null || true
 
-log "开始安装前置机（模式 ${MODE}，地址 ${DOMAIN:-${UPSTREAM}}，端口 ${LISTEN_PORT}）"
+log "开始安装前置机（模式 ${MODE}，证书模式 ${CERT_MODE:-acme}，地址 ${DOMAIN:-${UPSTREAM}}，端口 ${LISTEN_PORT}）"
+
+if [ "$CERT_MODE" = 'selfsigned' ]; then
+  [ -n "$DOMAIN" ] || die '自签证书模式仅支持域名（DOMAIN 为空；IP 地址请使用直连 HTTP 模式）'
+  case "$DOMAIN" in
+    *[!A-Za-z0-9.-]*|.*|*.|*..*) die "自签证书模式域名非法: ${DOMAIN}" ;;
+  esac
+  if printf '%s' "$DOMAIN" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'; then
+    die "自签证书模式仅支持域名，不支持 IP 地址: ${DOMAIN}"
+  fi
+fi
+
+# 直连模式先停旧健康检查与 gost，避免继续按旧 CNIX 隧道上报；
+# 隧道重装保留旧 timer 到新脚本就绪，安装中途失败时仍可继续自动恢复。
+if [ "$MODE" != 'tunnel' ]; then
+  cleanup_health_timer
+  cleanup_gost_service
+fi
+
+DNS_TOKEN_CONFIGURED=0
+ACME_DNS_CREDENTIALS=''
+# 只有 CNIX 隧道自动走 DNS-01；直连模式保留原来的 HTTP-01 路径，不因前置机
+# 本机残留的 Cloudflare 凭据改变证书验证方式。
+if [ "$MODE" = 'tunnel' ] && [ -n "$DOMAIN" ] && [ "$CERT_MODE" != 'selfsigned' ]; then
+  materialize_dns_token
+  if [ "$DNS_TOKEN_CONFIGURED" -eq 1 ]; then
+    ACME_DNS_CREDENTIALS="$DNS_CREDENTIALS_FILE"
+  else
+    ACME_DNS_CREDENTIALS="$(find_dns_credentials || true)"
+  fi
+fi
 
 # ── 1. 发行版 / 包管理器 ──
 PM=''
@@ -83,7 +225,11 @@ pkg_install() {
 MISSING=''
 command -v nginx >/dev/null 2>&1 || MISSING="$MISSING nginx"
 command -v curl >/dev/null 2>&1 || MISSING="$MISSING curl"
-command -v certbot >/dev/null 2>&1 || MISSING="$MISSING certbot"
+if [ "$CERT_MODE" = 'selfsigned' ]; then
+  command -v openssl >/dev/null 2>&1 || MISSING="$MISSING openssl"
+else
+  command -v certbot >/dev/null 2>&1 || MISSING="$MISSING certbot"
+fi
 if [ -n "$MISSING" ]; then
   if [ -z "$PM" ]; then
     die "缺少依赖:${MISSING}，且未识别到包管理器，请手动安装"
@@ -98,6 +244,29 @@ if [ -n "$MISSING" ]; then
 fi
 command -v nginx >/dev/null 2>&1 || die 'nginx 未安装'
 command -v curl >/dev/null 2>&1 || die 'curl 未安装'
+if [ "$CERT_MODE" = 'selfsigned' ]; then
+  command -v openssl >/dev/null 2>&1 || die 'openssl 未安装'
+fi
+
+# 已有 Cloudflare 凭据时尽量补齐 DNS-01 插件；装不上就回退 HTTP-01，不阻塞一键安装。
+DNS_PLUGIN_PKG=''
+case "$PM" in
+  apt-get) DNS_PLUGIN_PKG='python3-certbot-dns-cloudflare' ;;
+  dnf|yum) DNS_PLUGIN_PKG='python3-certbot-dns-cloudflare' ;;
+  apk) DNS_PLUGIN_PKG='certbot-dns-cloudflare' ;;
+esac
+if [ -n "$ACME_DNS_CREDENTIALS" ] && ! certbot_dns_plugin_available; then
+  if [ -n "$PM" ] && [ -n "$DNS_PLUGIN_PKG" ]; then
+    log "检测到 Cloudflare DNS-01 凭据，安装 certbot 插件: ${DNS_PLUGIN_PKG}"
+    if ! pkg_install "$DNS_PLUGIN_PKG"; then
+      log 'certbot DNS-01 插件安装失败（不会输出凭据内容）'
+    fi
+  fi
+fi
+if [ -n "$ACME_DNS_CREDENTIALS" ] && ! certbot_dns_plugin_available; then
+  log 'Cloudflare DNS-01 插件不可用，证书申请回退 HTTP-01 webroot'
+  ACME_DNS_CREDENTIALS=''
+fi
 
 # ── 2. 架构（隧道模式下载 gost 用）──
 GOST_ARCH=''
@@ -114,32 +283,69 @@ fi
 # ── 3. 隧道模式：gost 客户端 + systemd unit ──
 setup_gost() {
   [ -n "$GOST_ARCH" ] || die "不支持的 CPU 架构: $(uname -m)"
-  [ -n "$TUNNEL_HOST" ] || die '隧道模式缺少面板地址'
-  [ -n "$TUNNEL_PORT" ] || die '隧道模式缺少面板隧道端口'
+  [ -n "$TUNNEL_HOST" ] || die '隧道模式缺少面板公网回连地址（TUNNEL_HOST 为空，疑似安装脚本渲染异常）'
+  [ -n "$TUNNEL_PORT" ] || die '隧道模式缺少面板公网回连端口（TUNNEL_PORT 为空，疑似安装脚本渲染异常）'
   [ -n "$TUNNEL_SECRET" ] || die '隧道模式缺少订阅分发密钥（面板侧未配置订阅分发密钥）'
   [ -n "$TUNNEL_SCHEME" ] || die '隧道模式缺少连接协议（TUNNEL_SCHEME 为空，疑似安装脚本渲染异常）'
 
-  local url tmp bin
-  url="${PANEL_URL%/}/node-bin/gost-linux-${GOST_ARCH}"
+  local primary_url fallback_url expected_sha actual_sha url downloaded tmp bin
+  primary_url="${PANEL_URL%/}/node-bin/gost-linux-${GOST_ARCH}"
+  fallback_url="https://github.com/go-gost/gost/releases/download/v3.3.3/gost_3.3.3_linux_${GOST_ARCH}.tar.gz"
+  case "$GOST_ARCH" in
+    amd64) expected_sha='f4c1255dc892a7014c0ad6e5f1c3573108f7bea4403f04f21873406ab58aa666' ;;
+    arm64) expected_sha='4c704c92df6eeea8a3b08d0de4fd3c44343095a20136b3b6cf334f98d2f174ab' ;;
+    *) die "不支持的 CPU 架构: $(uname -m)" ;;
+  esac
   tmp="$(mktemp -d)"
-  log "下载 gost: ${url}"
-
-  if ! curl -fsSL --max-time 180 "$url" -o "$tmp/gost.pkg"; then
-    rm -rf "$tmp"
-    die "下载 gost 失败: ${url}"
+  if [ -x /usr/local/bin/gost ] && /usr/local/bin/gost -V 2>&1 | grep -q '3.3.3'; then
+    log '复用已安装的 gost 3.3.3'
+  else
+    downloaded=0
+    for url in \
+      "$primary_url" \
+      "https://gh-proxy.com/${fallback_url}" \
+      "https://ghproxy.net/${fallback_url}" \
+      "$fallback_url"; do
+      log "下载 gost: ${url}"
+      if curl -fsSL --connect-timeout 10 --max-time 180 "$url" -o "$tmp/gost.pkg"; then
+        if command -v sha256sum >/dev/null 2>&1; then
+          actual_sha="$(sha256sum "$tmp/gost.pkg" | awk '{print $1}')"
+        elif command -v shasum >/dev/null 2>&1; then
+          actual_sha="$(shasum -a 256 "$tmp/gost.pkg" | awk '{print $1}')"
+        else
+          actual_sha="$(openssl dgst -sha256 "$tmp/gost.pkg" | awk '{print $NF}')"
+        fi
+        actual_sha="$(printf '%s' "$actual_sha" | tr 'A-F' 'a-f')"
+        if [ "$actual_sha" = "$expected_sha" ]; then
+          downloaded=1
+          break
+        fi
+        log '下载文件 SHA-256 校验失败，尝试下一个地址'
+      fi
+      log '下载失败，尝试下一个地址'
+    done
+    [ "$downloaded" -eq 1 ] || {
+      rm -rf "$tmp"
+      die '下载 gost 失败（面板地址与 GitHub 回退地址均不可达）'
+    }
   fi
 
-  # 面板分发的是 .tar.gz（gost_<ver>_linux_<arch>.tar.gz）；解不开就按裸二进制处理。
-  if tar -xzf "$tmp/gost.pkg" -C "$tmp" >/dev/null 2>&1; then
-    bin="$(find "$tmp" -type f -name gost 2>/dev/null | head -n 1 || true)"
-    [ -n "$bin" ] || bin="$(find "$tmp" -type f -perm -u+x 2>/dev/null | head -n 1 || true)"
-    [ -n "$bin" ] || {
-      rm -rf "$tmp"
-      die 'gost 压缩包内未找到可执行文件'
-    }
-    install -m 0755 "$bin" /usr/local/bin/gost
-  else
-    install -m 0755 "$tmp/gost.pkg" /usr/local/bin/gost
+  if [ -s "$tmp/gost.pkg" ]; then
+    # 面板分发的是 .tar.gz（gost_<ver>_linux_<arch>.tar.gz）；解不开就按裸二进制处理。
+    if tar -xzf "$tmp/gost.pkg" -C "$tmp" >/dev/null 2>&1; then
+      bin="$(find "$tmp" -type f -name gost 2>/dev/null | head -n 1 || true)"
+      [ -n "$bin" ] || bin="$(find "$tmp" -type f -perm -u+x 2>/dev/null | head -n 1 || true)"
+      [ -n "$bin" ] || {
+        rm -rf "$tmp"
+        die 'gost 压缩包内未找到可执行文件'
+      }
+      install -m 0755 "$bin" /usr/local/bin/gost
+    else
+      install -m 0755 "$tmp/gost.pkg" /usr/local/bin/gost
+    fi
+  elif [ ! -x /usr/local/bin/gost ]; then
+    rm -rf "$tmp"
+    die '未找到可用的 gost 可执行文件'
   fi
   rm -rf "$tmp"
 
@@ -151,7 +357,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/gost -L tcp://127.0.0.1:9919/${TUNNEL_HOST}:1919 -F "relay+${TUNNEL_SCHEME}://relay:${TUNNEL_SECRET}@${TUNNEL_HOST}:${TUNNEL_PORT}${TUNNEL_TLS_QUERY}"
+ExecStart=/usr/local/bin/gost -L tcp://127.0.0.1:9919/127.0.0.1:1919 -F "relay+${TUNNEL_SCHEME}://relay:${TUNNEL_SECRET}@${TUNNEL_HOST}:${TUNNEL_PORT}${TUNNEL_TLS_QUERY}"
 Restart=always
 RestartSec=3
 LimitNOFILE=1048576
@@ -159,13 +365,14 @@ LimitNOFILE=1048576
 [Install]
 WantedBy=multi-user.target
 UNIT
+  chmod 0600 "$GOST_UNIT"
 
   systemctl daemon-reload
   systemctl enable --now sub-relay-gost.service >/dev/null 2>&1 || true
   if ! systemctl restart sub-relay-gost.service; then
-    die 'gost 服务启动失败（systemctl status sub-relay-gost.service 查看原因）'
+    die 'gost 服务启动失败（请查看 journalctl -u sub-relay-gost.service；勿输出 unit 文件内容以免泄露认证凭据）'
   fi
-  log 'gost 客户端已启动（127.0.0.1:9919 → 面板 1919）'
+  log "gost 客户端已启动（127.0.0.1:9919 → 面板 127.0.0.1:1919，公网回连 ${TUNNEL_HOST}:${TUNNEL_PORT}）"
 }
 
 if [ "$MODE" = 'tunnel' ]; then
@@ -185,8 +392,21 @@ emit_location() {
         proxy_set_header X-Forwarded-Proto \$scheme;
         proxy_set_header X-Relay-Key "${RELAY_KEY}";
         proxy_set_header X-Relay-Config "${CONFIG_VERSION}";
+        proxy_set_header X-Relay-Host "${RELAY_ADDR}";
+        add_header X-Relay-Config "${CONFIG_VERSION}" always;
         proxy_read_timeout 60s;
         proxy_send_timeout 60s;
+    }
+
+    location = /sub-relay/install.sh {
+        proxy_pass ${UPSTREAM};
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Forwarded-Host \$host;
+        proxy_set_header X-Forwarded-Port \$server_port;
+        proxy_read_timeout 20s;
+        proxy_send_timeout 20s;
     }
 
     location / {
@@ -206,6 +426,7 @@ write_conf_plain() {
     emit_location
     echo '}'
   } >"$CONF"
+  chmod 0600 "$CONF"
 }
 
 write_conf_http80() {
@@ -223,14 +444,19 @@ write_conf_http80() {
     emit_location
     echo '}'
   } >"$CONF"
+  chmod 0600 "$CONF"
 }
 
 write_conf_tls() {
+  local redirect_url='https://$host$request_uri'
+  if [ "$LISTEN_PORT" != '443' ]; then
+    redirect_url="https://\$host:${LISTEN_PORT}\$request_uri"
+  fi
   {
     echo "# ${MARKER} — do not edit by hand."
     echo 'server {'
-    echo '    listen 443 ssl;'
-    echo '    listen [::]:443 ssl;'
+    echo "    listen ${LISTEN_PORT} ssl;"
+    echo "    listen [::]:${LISTEN_PORT} ssl;"
     echo "    server_name ${DOMAIN};"
     echo "    ssl_certificate ${CERT_DIR}/fullchain.pem;"
     echo "    ssl_certificate_key ${CERT_DIR}/privkey.pem;"
@@ -246,9 +472,10 @@ write_conf_tls() {
     echo '    listen [::]:80;'
     echo "    server_name ${DOMAIN};"
     echo '    location /.well-known/acme-challenge/ { root /var/www/html; }'
-    echo '    location / { return 301 https://$host$request_uri; }'
+    echo "    location / { return 301 ${redirect_url}; }"
     echo '}'
   } >"$CONF"
+  chmod 0600 "$CONF"
 }
 
 reload_nginx() {
@@ -264,14 +491,15 @@ reload_nginx() {
   fi
 }
 
-# nginx -t 失败 → 删掉本次写入的 conf（隧道模式停掉本次 unit）→ 退出非 0。
+# nginx -t 失败 → 恢复安装前 conf（隧道模式停掉本次 unit）→ 退出非 0。
 nginx_test_or_rollback() {
   if nginx -t; then
     reload_nginx
     return 0
   fi
   log 'nginx -t 失败，回滚本次写入的配置'
-  rm -f "$CONF"
+  restore_previous_conf
+  cleanup_health_timer
   if [ "$MODE" = 'tunnel' ]; then
     systemctl disable --now sub-relay-gost.service >/dev/null 2>&1 || true
     log '已停止本次安装的 gost unit'
@@ -279,14 +507,6 @@ nginx_test_or_rollback() {
   exit 1
 }
 
-# 配置文件名里的 <地址安全化>：域名模式用域名；IP 模式用本机第一个地址（拿不到就 ip）。
-SAFE_ADDR="$DOMAIN"
-if [ -z "$SAFE_ADDR" ]; then
-  SAFE_ADDR="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
-  [ -n "$SAFE_ADDR" ] || SAFE_ADDR='ip'
-fi
-SAFE_ADDR="$(printf '%s' "$SAFE_ADDR" | tr -c 'A-Za-z0-9.-' '_')"
-CONF="${CONF_DIR}/sub-relay-${SAFE_ADDR}.conf"
 mkdir -p "$CONF_DIR"
 
 # 不覆盖非本脚本生成的文件（同名但内容是别人的 → 直接拒绝）。
@@ -294,57 +514,566 @@ if [ -f "$CONF" ] && ! grep -q "$MARKER" "$CONF" 2>/dev/null; then
   die "拒绝覆盖非本脚本生成的文件: ${CONF}"
 fi
 
-if [ -n "$DOMAIN" ]; then
-  CERT_DIR="/etc/letsencrypt/live/${DOMAIN}"
-  if [ -f "${CERT_DIR}/fullchain.pem" ]; then
-    log "证书已存在，跳过 certbot（${CERT_DIR}）"
+CONF_BACKUP=''
+CONF_BACKUP_EXISTED=0
+CONF_ROLLBACK_ARMED=0
+
+restore_previous_conf() {
+  if [ "$CONF_ROLLBACK_ARMED" -ne 1 ]; then
+    return 0
+  fi
+  if [ "$CONF_BACKUP_EXISTED" -eq 1 ] && [ -s "$CONF_BACKUP" ]; then
+    cp -p "$CONF_BACKUP" "$CONF" || true
   else
-    log "证书不存在，先写 80 端口配置供 certbot 验证"
-    write_conf_http80
-    nginx_test_or_rollback
-    if command -v certbot >/dev/null 2>&1; then
-      log "申请证书: ${DOMAIN}"
-      if ! certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos \
-        --register-unsafely-without-email; then
-        log 'certbot 申请失败（继续，nginx 配置保持 HTTP 80；修好解析后可重跑本脚本）'
-      fi
+    rm -f "$CONF" || true
+  fi
+  CONF_ROLLBACK_ARMED=0
+  if nginx -t >/dev/null 2>&1 && reload_nginx; then
+    log '已恢复安装前的 nginx 配置'
+  else
+    log '恢复安装前 nginx 配置失败，请立即检查 nginx -t 与定时任务'
+  fi
+}
+
+cleanup_install_backup() {
+  if [ -n "$CONF_BACKUP" ]; then
+    rm -f "$CONF_BACKUP" 2>/dev/null || true
+  fi
+}
+
+on_install_exit() {
+  local status=$?
+  if [ "$status" -ne 0 ] && [ "$CONF_ROLLBACK_ARMED" -eq 1 ]; then
+    log "安装中止（退出码 ${status}），回滚本次 nginx 配置"
+    restore_previous_conf
+  fi
+  cleanup_install_backup
+}
+trap on_install_exit EXIT
+
+# 从第一次写 nginx 配置开始启用事务回滚；备份含共享密钥，目录与文件均仅 root 可读。
+install -d -m 0700 /var/backups/sub-relay
+if [ -f "$CONF" ]; then
+  CONF_BACKUP="$(mktemp /var/backups/sub-relay/nginx-conf.XXXXXX)"
+  cp -p "$CONF" "$CONF_BACKUP"
+  CONF_BACKUP_EXISTED=1
+fi
+CONF_ROLLBACK_ARMED=1
+
+write_selfsigned_renewal_script() {
+  {
+    echo '#!/usr/bin/env bash'
+    echo '# ControlHub 订阅前置机自签证书续期脚本（由安装脚本生成，勿手改）。'
+    echo 'set -euo pipefail'
+    echo "DOMAIN='${DOMAIN}'"
+    echo "CERT_DIR='${CERT_DIR}'"
+    echo "LOG_FILE='${LOG_FILE}'"
+    cat <<'SCRIPT'
+
+NO_RELOAD=0
+if [ "$#" -gt 0 ]; then
+  case "$1" in
+    --no-reload) NO_RELOAD=1 ;;
+    *) printf '%s\n' "未知参数: $1" >&2; exit 2 ;;
+  esac
+fi
+
+CERT_FILE="${CERT_DIR}/fullchain.pem"
+KEY_FILE="${CERT_DIR}/privkey.pem"
+CERT_DAYS=365
+RENEW_BEFORE_SECONDS=$((30 * 86400))
+
+log() {
+  local line
+  line="[$(date '+%Y-%m-%d %H:%M:%S')] $*"
+  printf '%s\n' "$line"
+  printf '%s\n' "$line" >>"$LOG_FILE" 2>/dev/null || true
+}
+
+die() {
+  log "错误：$*"
+  exit 1
+}
+
+validate_cert() {
+  local cert="$1" key="$2" san_lines cert_pub key_pub
+  [ -s "$cert" ] && [ -s "$key" ] || return 1
+  openssl x509 -in "$cert" -noout -checkend 0 >/dev/null 2>&1 || return 1
+  san_lines="$(openssl x509 -in "$cert" -noout -text 2>/dev/null | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' || true)"
+  printf '%s\n' "$san_lines" | grep -Fx "DNS:${DOMAIN}" >/dev/null 2>&1 || return 1
+  cert_pub="$(openssl x509 -in "$cert" -noout -pubkey 2>/dev/null | openssl pkey -pubin -outform PEM 2>/dev/null || true)"
+  key_pub="$(openssl pkey -in "$key" -pubout -outform PEM 2>/dev/null || true)"
+  [ -n "$cert_pub" ] && [ "$cert_pub" = "$key_pub" ]
+}
+
+generate_cert() {
+  local tmp_cert="$1" tmp_key="$2" tmp_cnf
+  tmp_cnf="$(mktemp "${CERT_DIR}/.openssl-cnf.XXXXXX")"
+  cat >"$tmp_cnf" <<EOF
+[req]
+prompt = no
+distinguished_name = dn
+x509_extensions = v3_req
+
+[dn]
+CN = ${DOMAIN}
+
+[v3_req]
+subjectAltName=DNS:${DOMAIN}
+basicConstraints = CA:FALSE
+keyUsage = digitalSignature, keyEncipherment
+extendedKeyUsage = serverAuth
+EOF
+  if ! openssl req -x509 -nodes -newkey rsa:2048 -sha256 -days 365 \
+    -keyout "$tmp_key" -out "$tmp_cert" -config "$tmp_cnf" >/dev/null 2>&1; then
+    rm -f "$tmp_cnf"
+    return 1
+  fi
+  rm -f "$tmp_cnf"
+  chmod 0600 "$tmp_key"
+  chmod 0644 "$tmp_cert"
+}
+
+reload_nginx() {
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl enable nginx >/dev/null 2>&1 || true
+    if systemctl is-active --quiet nginx; then
+      systemctl reload nginx || systemctl restart nginx
     else
-      log '未安装 certbot，跳过证书申请'
+      systemctl start nginx
     fi
+  else
+    nginx -s reload 2>/dev/null || nginx
+  fi
+}
+
+mkdir -p "$CERT_DIR"
+chmod 0755 "$CERT_DIR" 2>/dev/null || true
+
+need_renew=0
+if [ -s "$CERT_FILE" ] && [ -s "$KEY_FILE" ]; then
+  if validate_cert "$CERT_FILE" "$KEY_FILE"; then
+    if ! openssl x509 -in "$CERT_FILE" -noout -checkend "$RENEW_BEFORE_SECONDS" >/dev/null 2>&1; then
+      log "自签证书剩余有效期不足 30 天，准备续期（${DOMAIN}）"
+      need_renew=1
+    else
+      log "自签证书有效且剩余有效期不少于 30 天，无需续期（${DOMAIN}）"
+    fi
+  else
+    log "现有自签证书校验失败（SAN/域名或证书私钥不匹配），准备重建（${DOMAIN}）"
+    need_renew=1
+  fi
+else
+  log "自签证书不存在，开始生成（${DOMAIN}）"
+  need_renew=1
+fi
+
+if [ "$need_renew" -eq 0 ]; then
+  exit 0
+fi
+
+tmp_cert=""
+tmp_key=""
+old_cert=""
+old_key=""
+
+cleanup_tmp() {
+  if [ -n "$tmp_cert" ]; then rm -f "$tmp_cert" 2>/dev/null || true; fi
+  if [ -n "$tmp_key" ]; then rm -f "$tmp_key" 2>/dev/null || true; fi
+}
+
+rollback_cert() {
+  if [ -n "$old_cert" ] && [ -f "$old_cert" ]; then
+    mv -f "$old_cert" "$CERT_FILE"
+  else
+    rm -f "$CERT_FILE"
+  fi
+  if [ -n "$old_key" ] && [ -f "$old_key" ]; then
+    mv -f "$old_key" "$KEY_FILE"
+    chmod 0600 "$KEY_FILE" 2>/dev/null || true
+  else
+    rm -f "$KEY_FILE"
+  fi
+  rm -f "$old_cert" "$old_key" 2>/dev/null || true
+  old_cert=""
+  old_key=""
+  cleanup_tmp
+}
+
+tmp_cert="$(mktemp "${CERT_DIR}/.fullchain.pem.tmp.XXXXXX")"
+tmp_key="$(mktemp "${CERT_DIR}/.privkey.pem.tmp.XXXXXX")"
+chmod 0600 "$tmp_key"
+if ! generate_cert "$tmp_cert" "$tmp_key"; then
+  cleanup_tmp
+  die "生成自签证书失败（请检查 openssl 与域名: ${DOMAIN}）"
+fi
+if ! validate_cert "$tmp_cert" "$tmp_key"; then
+  cleanup_tmp
+  die '新生成的自签证书校验失败（SAN/域名或证书私钥不匹配）'
+fi
+
+if [ -f "$CERT_FILE" ]; then
+  old_cert="$(mktemp "${CERT_DIR}/.fullchain.pem.bak.XXXXXX")"
+  cp -p "$CERT_FILE" "$old_cert"
+fi
+if [ -f "$KEY_FILE" ]; then
+  old_key="$(mktemp "${CERT_DIR}/.privkey.pem.bak.XXXXXX")"
+  cp -p "$KEY_FILE" "$old_key"
+  chmod 0600 "$old_key"
+fi
+
+if ! mv -f "$tmp_key" "$KEY_FILE" || ! chmod 0600 "$KEY_FILE" || ! mv -f "$tmp_cert" "$CERT_FILE" || ! chmod 0644 "$CERT_FILE"; then
+  rollback_cert
+  die '替换自签证书文件失败，已回滚旧证书'
+fi
+tmp_cert=""
+tmp_key=""
+
+if ! validate_cert "$CERT_FILE" "$KEY_FILE"; then
+  rollback_cert
+  die '自签证书替换后校验失败，已回滚旧证书'
+fi
+
+if [ "$NO_RELOAD" -eq 1 ]; then
+  rm -f "$old_cert" "$old_key" 2>/dev/null || true
+  log "自签证书已生成/更新（安装期跳过 nginx reload，域名 ${DOMAIN}）"
+  exit 0
+fi
+
+if ! nginx -t >/dev/null 2>&1; then
+  rollback_cert
+  die '自签证书更新后 nginx -t 失败，已回滚旧证书'
+fi
+if ! reload_nginx; then
+  rollback_cert
+  die '自签证书更新后 nginx reload 失败，已回滚旧证书'
+fi
+rm -f "$old_cert" "$old_key" 2>/dev/null || true
+log "自签证书已更新并生效（${DOMAIN}，有效期 ${CERT_DAYS} 天）"
+SCRIPT
+  } >"$SELF_SIGNED_SCRIPT"
+  chmod 0755 "$SELF_SIGNED_SCRIPT"
+}
+
+setup_selfsigned() {
+  install -d -m 0755 /usr/local/sbin /etc/ssl/sub-relay
+  write_selfsigned_renewal_script
+
+  cat >"$SELF_SIGNED_SERVICE" <<UNIT
+[Unit]
+Description=ControlHub sub relay self-signed certificate renewal (${DOMAIN})
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=${SELF_SIGNED_SCRIPT}
+UNIT
+
+  cat >"$SELF_SIGNED_TIMER" <<UNIT
+[Unit]
+Description=Daily ControlHub sub relay self-signed certificate renewal (${DOMAIN})
+
+[Timer]
+OnBootSec=1min
+OnCalendar=daily
+Persistent=true
+Unit=sub-relay-selfsigned-${SAFE_DOMAIN}.service
+
+[Install]
+WantedBy=timers.target
+UNIT
+
+  systemctl daemon-reload
+  if ! "$SELF_SIGNED_SCRIPT" --no-reload; then
+    die '自签证书首次生成/校验失败，中止安装'
+  fi
+  if ! systemctl enable --now "sub-relay-selfsigned-${SAFE_DOMAIN}.timer"; then
+    die '自签证书续期 timer 启用失败'
+  fi
+  log "自签证书与续期 timer 已就绪（${CERT_DIR}，sub-relay-selfsigned-${SAFE_DOMAIN}.timer）"
+}
+
+cleanup_selfsigned_renewal() {
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl disable --now "sub-relay-selfsigned-${SAFE_DOMAIN}.timer" >/dev/null 2>&1 || true
+    systemctl disable --now "sub-relay-selfsigned-${SAFE_DOMAIN}.service" >/dev/null 2>&1 || true
+  fi
+  rm -f "$SELF_SIGNED_TIMER" "$SELF_SIGNED_SERVICE" "$SELF_SIGNED_SCRIPT"
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
+  log "已停用并清理旧自签续期单元（${SAFE_DOMAIN}）"
+}
+
+ensure_acme_renewal() {
+  if command -v systemctl >/dev/null 2>&1 && systemctl cat certbot.timer >/dev/null 2>&1; then
+    if ! systemctl enable --now certbot.timer >/dev/null 2>&1; then
+      die 'certbot.timer 启用失败'
+    fi
+    log 'certbot.timer 已启用（复用系统自动续期）'
+  else
+    log '未发现 certbot.timer，请确认系统自带 certbot 定时续期已启用'
+  fi
+}
+
+acme_renewal_uses_dns01() {
+  local renewal="/etc/letsencrypt/renewal/${DOMAIN}.conf"
+  [ -r "$renewal" ] || return 1
+  grep -Eq '^[[:space:]]*authenticator[[:space:]]*=[[:space:]]*dns-cloudflare[[:space:]]*$' "$renewal" || return 1
+  grep -Fq "dns_cloudflare_credentials = ${ACME_DNS_CREDENTIALS}" "$renewal" || return 1
+}
+
+migrate_acme_renewal_to_dns01() {
+  [ -n "$ACME_DNS_CREDENTIALS" ] && certbot_dns_plugin_available || return 0
+  if acme_renewal_uses_dns01; then
+    log '现有证书续期已配置为 Cloudflare DNS-01'
+    return 0
+  fi
+  log "现有证书续期尚未使用当前 Cloudflare DNS-01 凭据，重新签发以迁移续期配置（${DOMAIN}）"
+  certbot certonly \
+    --dns-cloudflare \
+    --dns-cloudflare-credentials "$ACME_DNS_CREDENTIALS" \
+    --dns-cloudflare-propagation-seconds 30 \
+    --cert-name "$DOMAIN" \
+    -d "$DOMAIN" \
+    --force-renewal \
+    --non-interactive --agree-tos --register-unsafely-without-email \
+    --deploy-hook 'nginx -s reload'
+}
+
+issue_acme_certificate() {
+  if [ -n "$ACME_DNS_CREDENTIALS" ] && certbot_dns_plugin_available; then
+    # DNS-01 不需要先写 80 端口配置；但先确保 nginx 在跑，避免签发成功后的 deploy hook 失败。
+    reload_nginx || log 'nginx 预启动失败，证书签发后仍会重新加载 TLS 配置'
+    log "申请证书（DNS-01 / Cloudflare）: ${DOMAIN}（凭据路径 ${ACME_DNS_CREDENTIALS}）"
+    if certbot certonly \
+      --dns-cloudflare \
+      --dns-cloudflare-credentials "$ACME_DNS_CREDENTIALS" \
+      --dns-cloudflare-propagation-seconds 30 \
+      --cert-name "$DOMAIN" \
+      -d "$DOMAIN" \
+      --non-interactive --agree-tos --register-unsafely-without-email \
+      --deploy-hook 'nginx -s reload'; then
+      return 0
+    fi
+    if [ "$DNS_TOKEN_CONFIGURED" -eq 1 ]; then
+      log 'DNS-01 申请失败（面板 Token 已配置；请检查 Token 的 Zone:DNS:Edit 权限、域名 Zone 与解析）'
+    else
+      log 'DNS-01 申请失败（本机已有 Cloudflare 凭据不可用；请在面板配置 DNS Token 后重跑）'
+    fi
+    return 1
   fi
 
-  if [ -f "${CERT_DIR}/fullchain.pem" ]; then
-    write_conf_tls
-  else
-    log '未取得证书，保持 HTTP 80 配置'
-    write_conf_http80
-  fi
+  log "证书不存在，先写 80 端口配置供 HTTP-01 webroot 验证"
+  write_conf_http80
   nginx_test_or_rollback
+  if ! command -v certbot >/dev/null 2>&1; then
+    log '未安装 certbot，跳过证书申请'
+    return 1
+  fi
+  log "申请证书（HTTP-01 / webroot）: ${DOMAIN}"
+  install -d -m 0755 /var/www/html
+  if ! certbot certonly --webroot -w /var/www/html -d "$DOMAIN" \
+    --non-interactive --agree-tos --register-unsafely-without-email \
+    --deploy-hook 'nginx -s reload'; then
+    log 'certbot 申请失败（继续，nginx 配置保持 HTTP 80；修好解析后可重跑本脚本）'
+    return 1
+  fi
+  return 0
+}
+
+if [ -n "$DOMAIN" ]; then
+  if [ "$CERT_MODE" = 'selfsigned' ]; then
+    CERT_DIR="/etc/ssl/sub-relay/${DOMAIN}"
+    setup_selfsigned
+    write_conf_tls
+    nginx_test_or_rollback
+  else
+    CERT_DIR="/etc/letsencrypt/live/${DOMAIN}"
+    if [ -s "${CERT_DIR}/fullchain.pem" ] && [ -s "${CERT_DIR}/privkey.pem" ]; then
+      if [ "$MODE" = 'tunnel' ]; then
+        migrate_acme_renewal_to_dns01 || \
+          die '现有证书迁移到 DNS-01 续期失败；请检查 Cloudflare Token 与 DNS 权限后重跑安装命令'
+      fi
+      log "证书已存在，跳过 certbot（${CERT_DIR}）"
+    else
+      issue_acme_certificate || true
+    fi
+
+    if [ -s "${CERT_DIR}/fullchain.pem" ] && [ -s "${CERT_DIR}/privkey.pem" ]; then
+      cleanup_selfsigned_renewal
+      ensure_acme_renewal
+      write_conf_tls
+    else
+      if [ "$MODE" = 'tunnel' ]; then
+        die '未取得证书，CNIX 隧道安装中止；修复 DNS-01/HTTP-01 后重跑安装命令'
+      fi
+      log '未取得证书，保持 HTTP 80 配置'
+      write_conf_http80
+    fi
+    nginx_test_or_rollback
+  fi
 else
   # 纯 IP 模式：没有域名就没有证书，直接监听配置的对外端口。
   write_conf_plain
   nginx_test_or_rollback
 fi
 
-# ── 5. 末尾自检 ──
-# 域名模式：证书拿到走 https://域名；没拿到保持 80。IP 模式：直接打对外端口。
+# ── 5. CNIX 自动健康检查与末尾自检 ──
+# 域名模式：selfsigned 用 curl -k 并 --resolve 命中实际端口；ACME 有证书也走实际 LISTEN_PORT。
+# ACME 未取得证书保持 80；IP 模式直接打对外端口。
 CHECK_URL="http://127.0.0.1:${LISTEN_PORT}/api/sub/__probe"
+CHECK_RESOLVE=0
+CHECK_INSECURE=0
 if [ -n "$DOMAIN" ]; then
-  if [ -f "/etc/letsencrypt/live/${DOMAIN}/fullchain.pem" ]; then
-    CHECK_URL="https://${DOMAIN}/api/sub/__probe"
+  if [ "$CERT_MODE" = 'selfsigned' ]; then
+    CHECK_URL="https://${DOMAIN}:${LISTEN_PORT}/api/sub/__probe"
+    CHECK_RESOLVE=1
+    CHECK_INSECURE=1
+  elif [ -s "/etc/letsencrypt/live/${DOMAIN}/fullchain.pem" ] && [ -s "/etc/letsencrypt/live/${DOMAIN}/privkey.pem" ]; then
+    CHECK_URL="https://${DOMAIN}:${LISTEN_PORT}/api/sub/__probe"
+    CHECK_RESOLVE=1
   else
     CHECK_URL="http://127.0.0.1:80/api/sub/__probe"
   fi
 fi
-CHECK_CODE="000"
-# nginx reload / gost unit 刚起时头一两秒可能还连不上：重试几次，别把正常安装报成失败。
-for _CHECK_TRY in 1 2 3 4 5; do
-  CHECK_CODE="$(curl -s -o /dev/null -m 15 -w '%{http_code}' -H "X-Relay-Key: ${RELAY_KEY}" "$CHECK_URL" || true)"
-  if [ "$CHECK_CODE" = "200" ]; then
-    break
-  fi
-  sleep 1
-done
-log "自检：GET ${CHECK_URL} → HTTP ${CHECK_CODE}（期望 200；404 说明面板 1919 不可达或密钥不匹配）"
 
+write_health_check_script() {
+  {
+    echo '#!/usr/bin/env bash'
+    echo '# ControlHub CNIX 前置机健康检查（由安装脚本生成，勿手改）。'
+    echo 'set -uo pipefail'
+    echo "RELAY_ADDR='${RELAY_ADDR}'"
+    echo "RELAY_KEY='${RELAY_KEY}'"
+    echo "DOMAIN='${DOMAIN}'"
+    echo "LISTEN_PORT='${LISTEN_PORT}'"
+    echo "CHECK_URL='${CHECK_URL}'"
+    echo "CHECK_RESOLVE='${CHECK_RESOLVE}'"
+    echo "CHECK_INSECURE='${CHECK_INSECURE}'"
+    cat <<'SCRIPT'
+
+QUIET=0
+if [ "${1:-}" = '--quiet' ]; then
+  QUIET=1
+elif [ "$#" -gt 0 ]; then
+  printf '%s\n' "未知参数: $1" >&2
+  exit 2
+fi
+
+BODY_FILE="$(mktemp)" || exit 1
+trap 'rm -f "$BODY_FILE"' EXIT
+CURL_ARGS=(-sS --connect-timeout 5 --max-time 15)
+if [ "$CHECK_INSECURE" = '1' ]; then
+  CURL_ARGS+=(-k)
+fi
+
+# 用 curl 配置经 stdin 传密钥，避免 X-Relay-Key 出现在本机进程命令行里。
+HTTP_CODE="$({
+  printf 'header = "X-Relay-Key: %s"\n' "$RELAY_KEY"
+  if [ "$CHECK_RESOLVE" = '1' ]; then
+    printf 'resolve = "%s:%s:127.0.0.1"\n' "$DOMAIN" "$LISTEN_PORT"
+  fi
+  printf 'url = "%s"\n' "$CHECK_URL"
+  printf 'output = "%s"\n' "$BODY_FILE"
+  printf 'write-out = "%%{http_code}"\n'
+} | curl -K - "${CURL_ARGS[@]}" 2>/dev/null || true)"
+
+if [ "$HTTP_CODE" = '200' ] && grep -Fq '[404]' "$BODY_FILE"; then
+  exit 0
+fi
+
+if [ "$QUIET" -eq 0 ]; then
+  if [ "$HTTP_CODE" = '200' ]; then
+    REASON='响应缺少 [404] 标记'
+  else
+    REASON="HTTP ${HTTP_CODE:-000}"
+  fi
+  printf '[%s] CNIX 健康检查失败：GET %s → %s\n' \
+    "$(date '+%Y-%m-%d %H:%M:%S')" "$CHECK_URL" "$REASON" >&2
+fi
+exit 1
+SCRIPT
+  } >"$HEALTH_SCRIPT"
+  chmod 0700 "$HEALTH_SCRIPT"
+}
+
+setup_health_timer() {
+  install -d -m 0755 /usr/local/sbin
+  write_health_check_script
+
+  cat >"$HEALTH_SERVICE" <<UNIT
+[Unit]
+Description=ControlHub CNIX sub relay health check (${RELAY_ADDR})
+After=network-online.target nginx.service sub-relay-gost.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=${HEALTH_SCRIPT} --quiet
+UNIT
+
+  cat >"$HEALTH_TIMER" <<UNIT
+[Unit]
+Description=Run ControlHub CNIX sub relay health check every 30 seconds (${RELAY_ADDR})
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=30s
+AccuracySec=5s
+Unit=sub-relay-health-${SAFE_ADDR}.service
+
+[Install]
+WantedBy=timers.target
+UNIT
+
+  systemctl daemon-reload
+  if ! systemctl enable --now "sub-relay-health-${SAFE_ADDR}.timer"; then
+    cleanup_health_timer
+    die 'CNIX 健康检查 timer 启用失败'
+  fi
+  log "CNIX 健康检查 timer 已启用（每 30 秒，sub-relay-health-${SAFE_ADDR}.timer）"
+}
+
+if [ "$MODE" = 'tunnel' ]; then
+  setup_health_timer
+  HEALTH_OK=0
+  # 首次立即跑一遍，穿过 nginx → gost → CNIX → 面板 1919，立即上报在线心跳。
+  for _CHECK_TRY in 1 2 3 4 5; do
+    if "$HEALTH_SCRIPT" --quiet; then
+      HEALTH_OK=1
+      break
+    fi
+    sleep 1
+  done
+  if [ "$HEALTH_OK" -eq 1 ]; then
+    log "CNIX 健康自检通过：GET ${CHECK_URL} → HTTP 200（含 [404] 标记，已触发心跳）"
+  else
+    log "CNIX 健康自检暂未通过：GET ${CHECK_URL}；timer 将每 30 秒自动重试"
+  fi
+else
+  probe_once() {
+    if [ "$CHECK_RESOLVE" -eq 1 ]; then
+      if [ "$CHECK_INSECURE" -eq 1 ]; then
+        curl -k -s --resolve "${DOMAIN}:${LISTEN_PORT}:127.0.0.1" -o /dev/null -m 15 -w '%{http_code}' -H "X-Relay-Key: ${RELAY_KEY}" "$CHECK_URL" || true
+      else
+        curl -s --resolve "${DOMAIN}:${LISTEN_PORT}:127.0.0.1" -o /dev/null -m 15 -w '%{http_code}' -H "X-Relay-Key: ${RELAY_KEY}" "$CHECK_URL" || true
+      fi
+    else
+      curl -s -o /dev/null -m 15 -w '%{http_code}' -H "X-Relay-Key: ${RELAY_KEY}" "$CHECK_URL" || true
+    fi
+  }
+  CHECK_CODE="000"
+  # 直连模式保持旧行为：不走 CNIX 健康 timer，只做一次安装末尾自检。
+  for _CHECK_TRY in 1 2 3 4 5; do
+    CHECK_CODE="$(probe_once)"
+    if [ "$CHECK_CODE" = "200" ]; then
+      break
+    fi
+    sleep 1
+  done
+  log "自检：GET ${CHECK_URL} → HTTP ${CHECK_CODE}（期望 200；404 说明面板 1919 不可达或密钥不匹配）"
+fi
+
+CONF_ROLLBACK_ARMED=0
 log "安装完成：${CONF}（配置版本 ${CONFIG_VERSION}）"

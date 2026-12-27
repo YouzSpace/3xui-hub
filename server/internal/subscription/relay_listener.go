@@ -2,8 +2,9 @@ package subscription
 
 // 订阅分发（前置入口）的 1919 监听器与监督器。
 //
-// 1919 是给前置机 nginx 回源用的入口：只放 GET /api/sub/:token，先校验 X-Relay-Key，
-// 再交给现有 subscription.Handler（保证与 8080 的输出逐字节一致）。
+// 1919 是给前置机 nginx 回源用的入口：GET /api/sub/:token 先校验 X-Relay-Key，
+// 再交给现有 subscription.Handler（保证与 8080 的输出逐字节一致）；
+// GET /sub-relay/install.sh 复用面板的 token 鉴权安装脚本端点。
 // 其余路径/方法一律 404 —— 用独立 gin 引擎天然不经过 8080 的 404 探测限流，
 // 也不暴露管理端路由。
 //
@@ -47,6 +48,10 @@ type RelayListener struct {
 	logger   *log.Logger
 	// sources 是来源 IP 白名单判定器；nil = 不做来源限制（旧行为）。
 	sources *relaySourceGuard
+	// heartbeat 在来源和密钥校验都通过后接收前置机心跳；nil = 不记录心跳。
+	heartbeat func(ctx context.Context, host, configVersion string) error
+	// installHandler 是面板注入的安装脚本站点处理器；nil = 不开放该路由。
+	installHandler gin.HandlerFunc
 
 	mu     sync.Mutex
 	ln     net.Listener
@@ -164,12 +169,24 @@ func (l *RelayListener) engine() http.Handler {
 
 	// 中间件顺序固定：先来源 IP 白名单，再 X-Relay-Key —— 被来源拒的请求
 	// 不会走到 key 校验，响应只暴露来源错误，不泄露 key 是否正确。
-	r.GET("/api/sub/:token", l.sourceGuard(), l.keyGuard(), l.showSubscription)
+	r.GET("/api/sub/:token", l.sourceGuard(), l.keyGuard(), l.heartbeatGuard(), l.showSubscription)
+	r.GET("/sub-relay/install.sh", l.sourceGuard(), l.installGuard())
 	r.NoRoute(func(c *gin.Context) {
 		c.Header("Content-Type", "text/plain; charset=UTF-8")
 		c.String(http.StatusNotFound, "[404] not found\n")
 	})
 	return r
+}
+
+func (l *RelayListener) installGuard() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if l.installHandler == nil {
+			c.Header("Content-Type", "text/plain; charset=UTF-8")
+			c.String(http.StatusNotFound, "[404] not found\n")
+			return
+		}
+		l.installHandler(c)
+	}
 }
 
 // sourceGuard 校验请求来源 IP 白名单（在 keyGuard 之前）。
@@ -213,6 +230,30 @@ func (l *RelayListener) keyGuard() gin.HandlerFunc {
 	}
 }
 
+// heartbeatGuard 接收前置机固定探针请求的心跳。
+//
+// 它必须排在 sourceGuard / keyGuard 之后：只有来源和密钥都通过才读取 nginx
+// 注入的 X-Relay-Host / X-Relay-Config。普通订阅流量不更新心跳，避免用户请求
+// 掩盖前置机探针/隧道已经失效。回调失败不改变订阅响应。
+func (l *RelayListener) heartbeatGuard() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.Param("token") != "__probe" || l.heartbeat == nil {
+			c.Next()
+			return
+		}
+		host := strings.TrimSpace(c.GetHeader("X-Relay-Host"))
+		configVersion := strings.TrimSpace(c.GetHeader("X-Relay-Config"))
+		if host == "" || configVersion == "" {
+			c.Next()
+			return
+		}
+		if err := l.heartbeat(c.Request.Context(), host, configVersion); err != nil && l.logger != nil {
+			l.logger.Printf("订阅中继心跳处理失败（host=%s）: %v", host, err)
+		}
+		c.Next()
+	}
+}
+
 // showSubscription 复用 8080 的订阅 Handler（输出逐字节一致）。
 func (l *RelayListener) showSubscription(c *gin.Context) {
 	if l.handler == nil {
@@ -236,6 +277,11 @@ type RelaySupervisorOptions struct {
 	// 为 nil 时不做来源 IP 限制（未接线/测试兼容，保持旧行为）；
 	// 返回空列表时只放行回环；返回错误时 fail-closed（非回环一律拒）。
 	SourceAllowlist RelaySourceAllowlistFunc
+	// Heartbeat 在 tunnel 前置机的固定探针通过来源与密钥校验后调用。
+	// 由 main 注入，subscription 包不 import admin。
+	Heartbeat func(ctx context.Context, host, configVersion string) error
+	// InstallHandler 让已经安装好的前置机代理安装脚本，供后续一键安装复用。
+	InstallHandler gin.HandlerFunc
 	// LookupHost 解析白名单里的域名（测试注入用）；nil 用 net.DefaultResolver.LookupHost。
 	LookupHost func(ctx context.Context, host string) ([]string, error)
 }
@@ -265,11 +311,13 @@ func RunRelaySupervisorWithOptions(ctx context.Context, opts RelaySupervisorOpti
 		return
 	}
 	sup := &relaySupervisor{
-		settings: opts.Settings,
-		handler:  opts.Handler,
-		logger:   logger,
-		interval: relayRecheckInterval(),
-		sources:  newRelaySourceGuard(opts.SourceAllowlist, opts.LookupHost, logger),
+		settings:       opts.Settings,
+		handler:        opts.Handler,
+		logger:         logger,
+		interval:       relayRecheckInterval(),
+		sources:        newRelaySourceGuard(opts.SourceAllowlist, opts.LookupHost, logger),
+		heartbeat:      opts.Heartbeat,
+		installHandler: opts.InstallHandler,
 	}
 	sup.run(ctx)
 }
@@ -281,7 +329,9 @@ type relaySupervisor struct {
 	logger   *log.Logger
 	interval time.Duration
 	// sources 是来源 IP 白名单判定器；nil = 不启用来源限制。监听器重启时沿用同一份缓存。
-	sources *relaySourceGuard
+	sources        *relaySourceGuard
+	heartbeat      func(ctx context.Context, host, configVersion string) error
+	installHandler gin.HandlerFunc
 
 	current *RelayListener
 	curAddr string
@@ -322,6 +372,8 @@ func (s *relaySupervisor) reconcile(ctx context.Context) {
 	}
 
 	listener := newRelayListenerWithGuard(addr, s.settings, s.handler, s.logger, s.sources)
+	listener.heartbeat = s.heartbeat
+	listener.installHandler = s.installHandler
 	if err := listener.Start(); err != nil {
 		s.logger.Printf("订阅中继监听 %s 失败: %v（%s 后重试）", addr, err, s.interval)
 		return

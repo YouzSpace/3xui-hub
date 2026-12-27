@@ -11,10 +11,13 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
 )
 
 // relayTestKey 是测试用 X-Relay-Key（40 位 hex，与生成规格同形）。
@@ -178,6 +181,167 @@ func TestRelayListenerEmptyKeyAlwaysRejects(t *testing.T) {
 		if status != http.StatusForbidden || body != "[403] relay key invalid\n" {
 			t.Fatalf("未配置密钥时应一律 403，实际 %d %q", status, body)
 		}
+	}
+}
+
+func TestRelayListenerHeartbeatOnlyAfterGuards(t *testing.T) {
+	settings := newStaticRelaySettings(t, map[string]string{relayCfgKey: relayTestKey})
+	repo := &fakeRepo{users: map[string]*User{}}
+	h := newTestHandler(repo, 0, 0, func() time.Time {
+		return time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	})
+	l := NewRelayListener("127.0.0.1:0", settings, h, log.New(io.Discard, "", 0))
+	l.sources = newRelaySourceGuard(func(context.Context) ([]string, error) {
+		return []string{"203.0.113.7"}, nil
+	}, func(context.Context, string) ([]string, error) {
+		return nil, fmt.Errorf("test should not resolve host")
+	}, log.New(io.Discard, "", 0))
+
+	type heartbeatCall struct {
+		host, configVersion string
+	}
+	var (
+		mu    sync.Mutex
+		calls []heartbeatCall
+	)
+	l.heartbeat = func(_ context.Context, host, configVersion string) error {
+		mu.Lock()
+		calls = append(calls, heartbeatCall{host: host, configVersion: configVersion})
+		mu.Unlock()
+		return fmt.Errorf("simulated db failure")
+	}
+	callsSnapshot := func() []heartbeatCall {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]heartbeatCall(nil), calls...)
+	}
+	do := func(path, remote, key, host, version string) (int, string) {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.RemoteAddr = remote
+		if key != "" {
+			req.Header.Set("X-Relay-Key", key)
+		}
+		if host != "" {
+			req.Header.Set("X-Relay-Host", host)
+		}
+		if version != "" {
+			req.Header.Set("X-Relay-Config", version)
+		}
+		rec := httptest.NewRecorder()
+		l.engine().ServeHTTP(rec, req)
+		return rec.Code, rec.Body.String()
+	}
+
+	if code, body := do("/api/sub/__probe", "203.0.113.8:5555", relayTestKey,
+		"Relay.Example.com", "v2"); code != http.StatusForbidden || body != "[403] source not allowed\n" {
+		t.Fatalf("非白名单来源应被来源门禁拒绝，实际 %d %q", code, body)
+	}
+	if code, body := do("/api/sub/__probe", "203.0.113.7:5555", "wrong-key",
+		"Relay.Example.com", "v2"); code != http.StatusForbidden || body != "[403] relay key invalid\n" {
+		t.Fatalf("错 key 应被密钥门禁拒绝，实际 %d %q", code, body)
+	}
+	if code, body := do("/api/sub/__probe", "203.0.113.7:5555", relayTestKey,
+		"", "v2"); code != http.StatusOK || !strings.Contains(body, "[404] 用户不存在") {
+		t.Fatalf("缺 X-Relay-Host 时探针仍需正常响应，实际 %d %q", code, body)
+	}
+	if code, body := do("/api/sub/__probe", "203.0.113.7:5555", relayTestKey,
+		"Relay.Example.com", ""); code != http.StatusOK || !strings.Contains(body, "[404] 用户不存在") {
+		t.Fatalf("缺 X-Relay-Config 时探针仍需正常响应，实际 %d %q", code, body)
+	}
+	if code, body := do("/api/sub/real-token", "203.0.113.7:5555", relayTestKey,
+		"Relay.Example.com", "v2"); code != http.StatusOK || !strings.Contains(body, "[404] 用户不存在") {
+		t.Fatalf("普通订阅请求仍需正常响应，实际 %d %q", code, body)
+	}
+	if got := callsSnapshot(); len(got) != 0 {
+		t.Fatalf("门禁失败/缺头/普通订阅均不应触发心跳，实际 %+v", got)
+	}
+
+	// 双重门禁通过且为固定探针：触发一次心跳；回调失败不改变探针响应。
+	if code, body := do("/api/sub/__probe", "203.0.113.7:5555", relayTestKey,
+		"  Sub.Qdian.Sbs.  ", " v2 "); code != http.StatusOK || !strings.Contains(body, "[404] 用户不存在") {
+		t.Fatalf("合法探针仍应返回 200 + [404]，实际 %d %q", code, body)
+	}
+	got := callsSnapshot()
+	if len(got) != 1 || got[0].host != "Sub.Qdian.Sbs." || got[0].configVersion != "v2" {
+		t.Fatalf("心跳参数不符: %+v", got)
+	}
+}
+
+func TestRelaySupervisorWiresHeartbeat(t *testing.T) {
+	settings := newStaticRelaySettings(t, map[string]string{
+		relayCfgEnabled: "1",
+		relayCfgListen:  "127.0.0.1:0",
+		relayCfgKey:     relayTestKey,
+	})
+	h := newTestHandler(&fakeRepo{users: map[string]*User{}},
+		0, 0, func() time.Time { return time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC) })
+	called := make(chan string, 1)
+	sup := &relaySupervisor{
+		settings: settings,
+		handler:  h,
+		logger:   log.New(io.Discard, "", 0),
+		interval: time.Second,
+		heartbeat: func(_ context.Context, host, configVersion string) error {
+			called <- host + "|" + configVersion
+			return nil
+		},
+	}
+	sup.reconcile(context.Background())
+	defer sup.stopCurrent("测试结束", context.Background())
+	if sup.current == nil {
+		t.Fatal("总开关打开时应启动监听器")
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/sub/__probe", nil)
+	req.RemoteAddr = "127.0.0.1:5555"
+	req.Header.Set("X-Relay-Key", relayTestKey)
+	req.Header.Set("X-Relay-Host", "Sub.Qdian.Sbs")
+	req.Header.Set("X-Relay-Config", "v2")
+	rec := httptest.NewRecorder()
+	sup.current.engine().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("合法探针应 200，实际 %d %q", rec.Code, rec.Body.String())
+	}
+	select {
+	case got := <-called:
+		if got != "Sub.Qdian.Sbs|v2" {
+			t.Fatalf("监督器未装配心跳回调，实际参数 %q", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("监督器未把心跳回调装配到监听器")
+	}
+}
+
+func TestRelayListenerInstallRoute(t *testing.T) {
+	settings := newStaticRelaySettings(t, map[string]string{relayCfgKey: relayTestKey})
+	l := NewRelayListener("127.0.0.1:0", settings,
+		newTestHandler(&fakeRepo{users: map[string]*User{}}, 0, 0, time.Now),
+		log.New(io.Discard, "", 0))
+	req := httptest.NewRequest(http.MethodGet, "/sub-relay/install.sh?t=token", nil)
+	req.RemoteAddr = "127.0.0.1:5555"
+	rec := httptest.NewRecorder()
+	l.engine().ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("未注入安装处理器时应 404，实际 %d", rec.Code)
+	}
+
+	var gotHost, gotPort string
+	l.installHandler = func(c *gin.Context) {
+		gotHost = c.GetHeader("X-Forwarded-Host")
+		gotPort = c.GetHeader("X-Forwarded-Port")
+		c.String(http.StatusOK, "script")
+	}
+	req = httptest.NewRequest(http.MethodGet, "/sub-relay/install.sh?t=token", nil)
+	req.RemoteAddr = "127.0.0.1:5555"
+	req.Header.Set("X-Forwarded-Host", "sub.qdian.sbs")
+	req.Header.Set("X-Forwarded-Port", "3999")
+	rec = httptest.NewRecorder()
+	l.engine().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != "script" {
+		t.Fatalf("安装脚本代理路由应返回处理器响应，实际 %d %q", rec.Code, rec.Body.String())
+	}
+	if gotHost != "sub.qdian.sbs" || gotPort != "3999" {
+		t.Fatalf("转发头丢失: host=%q port=%q", gotHost, gotPort)
 	}
 }
 

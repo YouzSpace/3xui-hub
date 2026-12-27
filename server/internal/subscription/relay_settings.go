@@ -2,7 +2,7 @@ package subscription
 
 // 订阅分发（前置入口）设置的进程内缓存。
 //
-// 1919 中继监听器与 8080 的 PanelGuard 共用同一份设置：读 site_configs 的 6 个键，
+// 1919 中继监听器与 8080 的 PanelGuard 共用同一份设置：读 site_configs 的 9 个键，
 // ttl 内走内存缓存，避免每个订阅请求都查一次库（1919 可能面对大量前置机回源）。
 //
 // 读失败（表不存在 / 查询出错）时按空表处理、只缓存 relaySettingsErrorTTL 这么短：
@@ -24,14 +24,17 @@ import (
 	"time"
 )
 
-// site_configs 里与订阅分发相关的 6 个键（与 admin site.go 的 subscriptionSettingKeys 一致）。
+// site_configs 里与订阅分发相关的 9 个键（与 admin site.go 的 subscriptionSettingKeys 一致）。
 const (
-	relayCfgEnabled    = "sub_relay_enabled"
-	relayCfgPanel      = "sub_panel_enabled"
-	relayCfgPublicURL  = "sub_public_url"
-	relayCfgKey        = "sub_relay_key"
-	relayCfgListen     = "sub_relay_listen"
-	relayCfgTunnelPort = "sub_relay_tunnel_port"
+	relayCfgEnabled     = "sub_relay_enabled"
+	relayCfgPanel       = "sub_panel_enabled"
+	relayCfgPublicURL   = "sub_public_url"
+	relayCfgKey         = "sub_relay_key"
+	relayCfgListen      = "sub_relay_listen"
+	relayCfgTunnelPort  = "sub_relay_tunnel_port"
+	relayCfgConnectHost = "sub_relay_tunnel_connect_host"
+	relayCfgConnectPort = "sub_relay_tunnel_connect_port"
+	relayCfgOriginHost  = "sub_relay_tunnel_origin_host"
 )
 
 const (
@@ -204,15 +207,41 @@ func (s *RelaySettings) RelayKey(ctx context.Context) string {
 	return strings.TrimSpace(s.Get(ctx, relayCfgKey, ""))
 }
 
-// TunnelPort 返回 gost 隧道服务端端口（缺省 11919；非法值回落默认）。
+// TunnelPort 返回面板本机 gost 服务端监听端口（缺省 11919；非法值回落默认）。
 func (s *RelaySettings) TunnelPort(ctx context.Context) int {
 	raw := strings.TrimSpace(s.Get(ctx, relayCfgTunnelPort, strconv.Itoa(defaultRelayTunnelPort)))
+	return relayTunnelPort(raw, defaultRelayTunnelPort)
+}
+
+// TunnelConnectHost 返回前置机回连面板的公网主机（空 = 回退面板 upstreamHost）。
+func (s *RelaySettings) TunnelConnectHost(ctx context.Context) string {
+	return strings.TrimSpace(s.Get(ctx, relayCfgConnectHost, ""))
+}
+
+// TunnelConnectPortRaw 返回前置机回连公网端口的原始配置（空 = 未配置）。
+func (s *RelaySettings) TunnelConnectPortRaw(ctx context.Context) string {
+	return strings.TrimSpace(s.Get(ctx, relayCfgConnectPort, ""))
+}
+
+// TunnelConnectPort 返回前置机回连面板的公网端口（空/非法值回退面板监听端口）。
+func (s *RelaySettings) TunnelConnectPort(ctx context.Context) int {
+	raw := s.TunnelConnectPortRaw(ctx)
 	if raw == "" {
-		return defaultRelayTunnelPort
+		return s.TunnelPort(ctx)
 	}
+	port := relayTunnelPort(raw, s.TunnelPort(ctx))
+	return port
+}
+
+// TunnelOriginHost 返回 CNIX 清单展示用的回源主机（空 = 回退面板 upstreamHost）。
+func (s *RelaySettings) TunnelOriginHost(ctx context.Context) string {
+	return strings.TrimSpace(s.Get(ctx, relayCfgOriginHost, ""))
+}
+
+func relayTunnelPort(raw string, fallback int) int {
 	port, err := strconv.Atoi(raw)
 	if err != nil || port <= 0 || port > 65535 {
-		return defaultRelayTunnelPort
+		return fallback
 	}
 	return port
 }
@@ -257,7 +286,7 @@ func (s *RelaySettings) EnsureRelayKey(ctx context.Context) (string, error) {
 	return key, nil
 }
 
-// relaySettingsLoader 返回生产读函数：一次读全 6 个键（NULL 值视为缺失 → 走默认）。
+// relaySettingsLoader 返回生产读函数：一次读全 9 个键（NULL 值视为缺失 → 走默认）。
 func relaySettingsLoader(db *sql.DB) func(context.Context) (map[string]string, error) {
 	return func(ctx context.Context) (map[string]string, error) {
 		if db == nil {
@@ -267,9 +296,10 @@ func relaySettingsLoader(db *sql.DB) func(context.Context) (map[string]string, e
 		defer cancel()
 
 		rows, err := db.QueryContext(ctx,
-			"SELECT `key`, `value` FROM site_configs WHERE `key` IN (?,?,?,?,?,?)",
+			"SELECT `key`, `value` FROM site_configs WHERE `key` IN (?,?,?,?,?,?,?,?,?)",
 			relayCfgEnabled, relayCfgPanel, relayCfgPublicURL,
-			relayCfgKey, relayCfgListen, relayCfgTunnelPort)
+			relayCfgKey, relayCfgListen, relayCfgTunnelPort,
+			relayCfgConnectHost, relayCfgConnectPort, relayCfgOriginHost)
 		if err != nil {
 			return nil, fmt.Errorf("查询 site_configs 失败: %w", err)
 		}

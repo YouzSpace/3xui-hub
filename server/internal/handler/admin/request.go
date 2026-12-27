@@ -40,7 +40,7 @@ func (n jsonNumber) phpValue() any {
 
 // jsonInput 读取 JSON 请求体并模拟 Laravel 的全局输入处理：
 //
-//	TrimStrings               → 字符串去首尾空白（password 系字段除外）
+//	TrimStrings               → 字符串去首尾空白（password / 只写 Token 系字段除外）
 //	ConvertEmptyStringsToNull → 去空白后为空的字符串变成 null
 //
 // 这两步在 PHP 里发生在所有路由之前，控制器看到的输入永远是「已整理」的形态。
@@ -98,7 +98,7 @@ func normalizeInputValue(key string, v any) any {
 	switch t := v.(type) {
 	case string:
 		if neverTrimKey(key) {
-			// password 系字段不 trim，但空串仍转 null（ConvertEmptyStringsToNull 不看 except）。
+			// password / 只写 Token 系字段不 trim，但空串仍转 null（ConvertEmptyStringsToNull 不看 except）。
 			if t == "" {
 				return nil
 			}
@@ -125,14 +125,14 @@ func normalizeInputValue(key string, v any) any {
 	return v
 }
 
-// neverTrimKey 对齐 TrimStrings::$except（按最后一段匹配）。
+// neverTrimKey 对齐 TrimStrings::$except（按最后一段匹配；只写 Token 也保留原值交给处理器校验）。
 func neverTrimKey(key string) bool {
 	last := key
 	if i := strings.LastIndexByte(key, '.'); i >= 0 {
 		last = key[i+1:]
 	}
 	switch last {
-	case "current_password", "password", "password_confirmation":
+	case "current_password", "password", "password_confirmation", "dns_cf_token":
 		return true
 	}
 	return false

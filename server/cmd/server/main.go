@@ -135,6 +135,17 @@ func main() {
 		Handler:         subHandler,
 		Logger:          log.Default(),
 		SourceAllowlist: subRelaySourceAllowlist(db),
+		Heartbeat: func(ctx context.Context, host, configVersion string) error {
+			if subRelayDomain == nil {
+				return nil
+			}
+			return subRelayDomain.RecordHeartbeat(ctx, host, configVersion)
+		},
+		InstallHandler: func(c *gin.Context) {
+			if subRelayDomain != nil {
+				subRelayDomain.ServeInstallThroughRelay(c)
+			}
+		},
 	})
 
 	// 面板侧 gost 服务端（前置机隧道模式）：总开关打开且存在 mode='tunnel' 的前置机时，

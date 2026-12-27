@@ -7,7 +7,11 @@ package subscription
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
+	"fmt"
+	"io"
 	"regexp"
 	"sync"
 	"sync/atomic"
@@ -52,6 +56,18 @@ func TestRelaySettingsDefaults(t *testing.T) {
 	}
 	if got := s.TunnelPort(ctx); got != 11919 {
 		t.Fatalf("TunnelPort 缺省应为 11919，实际 %d", got)
+	}
+	if got := s.TunnelConnectHost(ctx); got != "" {
+		t.Fatalf("TunnelConnectHost 缺省应为空，实际 %q", got)
+	}
+	if got := s.TunnelConnectPortRaw(ctx); got != "" {
+		t.Fatalf("TunnelConnectPortRaw 缺省应为空，实际 %q", got)
+	}
+	if got := s.TunnelConnectPort(ctx); got != 11919 {
+		t.Fatalf("TunnelConnectPort 缺省应回退 TunnelPort=11919，实际 %d", got)
+	}
+	if got := s.TunnelOriginHost(ctx); got != "" {
+		t.Fatalf("TunnelOriginHost 缺省应为空，实际 %q", got)
 	}
 	if got := s.PublicURL(ctx); got != "" {
 		t.Fatalf("PublicURL 缺省应为空，实际 %q", got)
@@ -164,6 +180,15 @@ func TestRelaySettingsErrorFallsBackToDefaults(t *testing.T) {
 	}
 	if got := s.TunnelPort(ctx); got != defaultRelayTunnelPort {
 		t.Fatalf("读库失败时应回默认端口，实际 %d", got)
+	}
+	if got := s.TunnelConnectHost(ctx); got != "" {
+		t.Fatalf("读库失败时回连主机应为空，实际 %q", got)
+	}
+	if got := s.TunnelConnectPort(ctx); got != defaultRelayTunnelPort {
+		t.Fatalf("读库失败时回连端口应回退默认监听端口，实际 %d", got)
+	}
+	if got := s.TunnelOriginHost(ctx); got != "" {
+		t.Fatalf("读库失败时回源目标主机应为空，实际 %q", got)
 	}
 
 	// 读失败时的缓存必须短（5s），不能跟着配置 ttl 走一小时：否则库恢复后开关迟迟不生效。
@@ -302,12 +327,15 @@ func TestRelaySettingsConcurrentLoadsOnce(t *testing.T) {
 
 func TestRelaySettingsAccessors(t *testing.T) {
 	s := newStaticRelaySettings(t, map[string]string{
-		relayCfgEnabled:    "1",
-		relayCfgPanel:      "0",
-		relayCfgPublicURL:  " https://sub.example.com ",
-		relayCfgKey:        " abc ",
-		relayCfgListen:     "127.0.0.1:11919",
-		relayCfgTunnelPort: "20000",
+		relayCfgEnabled:     "1",
+		relayCfgPanel:       "0",
+		relayCfgPublicURL:   " https://sub.example.com ",
+		relayCfgKey:         " abc ",
+		relayCfgListen:      "127.0.0.1:11919",
+		relayCfgTunnelPort:  "20000",
+		relayCfgConnectHost: " cnix.example.com ",
+		relayCfgConnectPort: " 24443 ",
+		relayCfgOriginHost:  " origin.example.com ",
 	})
 	ctx := context.Background()
 
@@ -329,6 +357,18 @@ func TestRelaySettingsAccessors(t *testing.T) {
 	if got := s.TunnelPort(ctx); got != 20000 {
 		t.Fatalf("TunnelPort 不对：%d", got)
 	}
+	if got := s.TunnelConnectHost(ctx); got != "cnix.example.com" {
+		t.Fatalf("TunnelConnectHost 应去掉两侧空白，实际 %q", got)
+	}
+	if got := s.TunnelConnectPortRaw(ctx); got != "24443" {
+		t.Fatalf("TunnelConnectPortRaw 不对：%q", got)
+	}
+	if got := s.TunnelConnectPort(ctx); got != 24443 {
+		t.Fatalf("TunnelConnectPort 不对：%d", got)
+	}
+	if got := s.TunnelOriginHost(ctx); got != "origin.example.com" {
+		t.Fatalf("TunnelOriginHost 应去掉两侧空白，实际 %q", got)
+	}
 }
 
 func TestRelaySettingsTunnelPortInvalidFallsBack(t *testing.T) {
@@ -341,4 +381,165 @@ func TestRelaySettingsTunnelPortInvalidFallsBack(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRelaySettingsConnectPortFallback(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  map[string]string
+		want int
+	}{
+		{
+			name: "空端口回退旧隧道端口",
+			cfg:  map[string]string{relayCfgTunnelPort: "22000"},
+			want: 22000,
+		},
+		{
+			name: "非法端口回退旧隧道端口",
+			cfg: map[string]string{
+				relayCfgTunnelPort:  "22000",
+				relayCfgConnectPort: "70000",
+			},
+			want: 22000,
+		},
+		{
+			name: "空端口且监听端口非法回默认",
+			cfg: map[string]string{
+				relayCfgTunnelPort:  "bad",
+				relayCfgConnectPort: "",
+			},
+			want: defaultRelayTunnelPort,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newStaticRelaySettings(t, tc.cfg)
+			if got := s.TunnelConnectPort(context.Background()); got != tc.want {
+				t.Fatalf("TunnelConnectPort = %d，期望 %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRelaySettingsLoaderReadsAllNineKeys(t *testing.T) {
+	db, capture := openRelayLoaderTestDB(t)
+
+	got, err := relaySettingsLoader(db)(context.Background())
+	if err != nil {
+		t.Fatalf("加载设置失败: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("空结果集应返回空 map，实际 %v", got)
+	}
+
+	query, args := capture.snapshot()
+	wantQuery := "SELECT `key`, `value` FROM site_configs WHERE `key` IN (?,?,?,?,?,?,?,?,?)"
+	if query != wantQuery {
+		t.Fatalf("查询语句 = %q，期望 %q", query, wantQuery)
+	}
+	wantArgs := []string{
+		relayCfgEnabled,
+		relayCfgPanel,
+		relayCfgPublicURL,
+		relayCfgKey,
+		relayCfgListen,
+		relayCfgTunnelPort,
+		relayCfgConnectHost,
+		relayCfgConnectPort,
+		relayCfgOriginHost,
+	}
+	if len(args) != len(wantArgs) {
+		t.Fatalf("查询参数数量 = %d，期望 %d：%v", len(args), len(wantArgs), args)
+	}
+	for i := range wantArgs {
+		if args[i] != wantArgs[i] {
+			t.Fatalf("第 %d 个查询参数 = %q，期望 %q", i+1, args[i], wantArgs[i])
+		}
+	}
+}
+
+type relayLoaderCapture struct {
+	mu    sync.Mutex
+	query string
+	args  []string
+}
+
+func (c *relayLoaderCapture) snapshot() (string, []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.query, append([]string(nil), c.args...)
+}
+
+var (
+	relayLoaderDriverOnce sync.Once
+	relayLoaderDBMu       sync.Mutex
+	relayLoaderDBSeq      int
+	relayLoaderDBs        = map[string]*relayLoaderCapture{}
+)
+
+func openRelayLoaderTestDB(t *testing.T) (*sql.DB, *relayLoaderCapture) {
+	t.Helper()
+	relayLoaderDriverOnce.Do(func() {
+		sql.Register("relayloadertest", relayLoaderDriver{})
+	})
+	capture := &relayLoaderCapture{}
+	relayLoaderDBMu.Lock()
+	relayLoaderDBSeq++
+	dsn := fmt.Sprint(relayLoaderDBSeq)
+	relayLoaderDBs[dsn] = capture
+	relayLoaderDBMu.Unlock()
+
+	db, err := sql.Open("relayloadertest", dsn)
+	if err != nil {
+		t.Fatalf("打开测试库失败: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = db.Close()
+		relayLoaderDBMu.Lock()
+		delete(relayLoaderDBs, dsn)
+		relayLoaderDBMu.Unlock()
+	})
+	return db, capture
+}
+
+type relayLoaderDriver struct{}
+
+func (relayLoaderDriver) Open(dsn string) (driver.Conn, error) {
+	relayLoaderDBMu.Lock()
+	capture := relayLoaderDBs[dsn]
+	relayLoaderDBMu.Unlock()
+	if capture == nil {
+		return nil, fmt.Errorf("未知测试库 dsn=%s", dsn)
+	}
+	return &relayLoaderConn{capture: capture}, nil
+}
+
+type relayLoaderConn struct {
+	capture *relayLoaderCapture
+}
+
+func (c *relayLoaderConn) Prepare(string) (driver.Stmt, error) { return nil, driver.ErrSkip }
+func (c *relayLoaderConn) Close() error                        { return nil }
+func (c *relayLoaderConn) Begin() (driver.Tx, error) {
+	return nil, errors.New("不支持事务")
+}
+
+func (c *relayLoaderConn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	values := make([]string, 0, len(args))
+	for _, arg := range args {
+		values = append(values, fmt.Sprint(arg.Value))
+	}
+	c.capture.mu.Lock()
+	c.capture.query = query
+	c.capture.args = values
+	c.capture.mu.Unlock()
+	return relayLoaderEmptyRows{}, nil
+}
+
+type relayLoaderEmptyRows struct{}
+
+func (relayLoaderEmptyRows) Columns() []string { return []string{"key", "value"} }
+func (relayLoaderEmptyRows) Close() error      { return nil }
+func (relayLoaderEmptyRows) Next([]driver.Value) error {
+	return io.EOF
 }

@@ -3,7 +3,7 @@ package admin
 // 订阅分发管理端 B2 的单测：不连数据库。
 //
 // 覆盖：
-//   - 设置 GET 的 6 个缺省值 + PUT 校验（非法 listen / 非法开关 / 非法地址 / 非法端口）；
+//   - 设置 GET 的 9 个配置缺省值与只读回源主机 + PUT 校验/保存/清空；
 //   - 新增 → 取安装命令（token 40 位 hex、命令串可复制即用）、重复地址、非法模式；
 //   - 列表字段、删除（第二次 404）；
 //   - ProbeOnce 三态（200+[404] online / 200 无标记 offline / 连接失败 offline+error）；
@@ -114,12 +114,45 @@ func (f *fakeSubRelayStore) Create(_ context.Context, row SubRelay, now time.Tim
 	}
 	id := f.nextID
 	f.nextID++
+	if row.CertMode == "" {
+		row.CertMode = subRelayCertModeACME
+	}
 	row.ID = id
 	row.CreatedAt = &now
 	row.UpdatedAt = &now
+	row.LastHeartbeatAt = nil
 	cp := row
 	f.rows[id] = &cp
 	return id, nil
+}
+
+func (f *fakeSubRelayStore) Update(_ context.Context, row SubRelay, now time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	existing, ok := f.rows[row.ID]
+	if !ok {
+		return sql.ErrNoRows
+	}
+	for id, other := range f.rows {
+		if id != row.ID && other.Addr == row.Addr {
+			return errSubRelayAddrExists
+		}
+	}
+	if row.CertMode == "" {
+		row.CertMode = subRelayCertModeACME
+	}
+	row.CreatedAt = existing.CreatedAt
+	row.InstallToken = existing.InstallToken
+	row.Status = subRelayStatusNew
+	row.ConfigVersion = ""
+	row.LastError = ""
+	row.LastCheckAt = nil
+	row.LastHeartbeatAt = nil
+	row.UpdatedAt = &now
+	cp := row
+	f.rows[row.ID] = &cp
+	f.updates = append(f.updates, cp)
+	return nil
 }
 
 func (f *fakeSubRelayStore) UpdateInstallToken(_ context.Context, id int64, token string, now time.Time) error {
@@ -147,6 +180,33 @@ func (f *fakeSubRelayStore) UpdateProbe(_ context.Context, id int64, status, con
 	row.LastCheckAt = &checkedAt
 	row.UpdatedAt = &checkedAt
 	f.updates = append(f.updates, *row)
+	return nil
+}
+
+func (f *fakeSubRelayStore) RecordHeartbeat(_ context.Context, addr, configVersion string, heartbeatAt time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	host := normalizeSubRelayHost(addr)
+	beat := heartbeatAt.UTC().Truncate(time.Second)
+	cutoff := beat.Add(-subRelayHeartbeatThrottle)
+	for _, row := range f.rows {
+		if row.Mode != subRelayModeTunnel || normalizeSubRelayHost(row.Addr) != host {
+			continue
+		}
+		throttled := row.LastHeartbeatAt != nil && row.LastHeartbeatAt.After(cutoff) &&
+			row.Status == subRelayStatusOnline && row.ConfigVersion == configVersion
+		if throttled {
+			return nil
+		}
+		row.Status = subRelayStatusOnline
+		row.ConfigVersion = configVersion
+		row.LastError = ""
+		row.LastCheckAt = &beat
+		row.LastHeartbeatAt = &beat
+		row.UpdatedAt = &beat
+		f.updates = append(f.updates, *row)
+		return nil
+	}
 	return nil
 }
 
@@ -293,6 +353,21 @@ func subRelayRepoAssets(t *testing.T) string {
 	return dir
 }
 
+func subRelaySetPanelCert(t *testing.T, host string) {
+	t.Helper()
+	noBT := filepath.Join(t.TempDir(), "no-bt")
+	t.Setenv("BT_PANEL_MARKER", noBT)
+	t.Setenv("BT_NGINX_MARKER", noBT)
+	certDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(certDir, host+".pem"), []byte("dummy-cert\n"), 0o600); err != nil {
+		t.Fatalf("写测试证书失败: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(certDir, host+".key"), []byte("dummy-key\n"), 0o600); err != nil {
+		t.Fatalf("写测试私钥失败: %v", err)
+	}
+	t.Setenv("CERT_DIR", certDir)
+}
+
 // ---- 设置 ----
 
 func TestSubRelaySettingsDefaults(t *testing.T) {
@@ -309,20 +384,27 @@ func TestSubRelaySettingsDefaults(t *testing.T) {
 	subRelayData(t, env, &data)
 
 	want := map[string]string{
-		"sub_relay_enabled":     "0",
-		"sub_panel_enabled":     "1",
-		"sub_public_url":        "",
-		"sub_relay_key":         subRelayTestKey,
-		"sub_relay_listen":      "0.0.0.0:1919",
-		"sub_relay_tunnel_port": "11919",
+		"sub_relay_enabled":             "0",
+		"sub_panel_enabled":             "1",
+		"sub_public_url":                "",
+		"sub_relay_key":                 subRelayTestKey,
+		"sub_relay_listen":              "0.0.0.0:1919",
+		"sub_relay_tunnel_port":         "11919",
+		"sub_relay_tunnel_connect_host": "",
+		"sub_relay_tunnel_connect_port": "",
+		"sub_relay_tunnel_origin_host":  "",
+		"sub_relay_panel_host":          "203.0.113.10",
 	}
-	if len(data) != len(want) {
-		t.Fatalf("设置应返回 6 个键，实际 %d: %v", len(data), data)
+	if len(data) != len(want)+1 {
+		t.Fatalf("设置应返回 %d 个键（9 配置 + 1 只读面板主机 + 1 Token 状态），实际 %d: %v", len(want)+1, len(data), data)
 	}
 	for k, v := range want {
 		if got, _ := data[k].(string); got != v {
 			t.Errorf("%s = %q，期望 %q", k, got, v)
 		}
+	}
+	if got, ok := data["dns_cf_token_configured"].(bool); !ok || got {
+		t.Errorf("dns_cf_token_configured = %#v，期望 false", data["dns_cf_token_configured"])
 	}
 }
 
@@ -336,6 +418,25 @@ func TestSubRelaySettingsValidation(t *testing.T) {
 		{"非法开关", map[string]any{"sub_relay_enabled": "maybe"}},
 		{"非法订阅地址", map[string]any{"sub_public_url": "ftp://sub.example.com"}},
 		{"非法隧道端口", map[string]any{"sub_relay_tunnel_port": 70000}},
+		{"非法隧道端口小数", map[string]any{"sub_relay_tunnel_port": 11919.5}},
+		{"非法隧道端口布尔", map[string]any{"sub_relay_tunnel_port": true}},
+		{"非法回连地址 scheme", map[string]any{"sub_relay_tunnel_connect_host": "https://cnix.example.com"}},
+		{"非法回连地址带端口", map[string]any{"sub_relay_tunnel_connect_host": "cnix.example.com:443"}},
+		{"非法回连地址带路径", map[string]any{"sub_relay_tunnel_connect_host": "cnix.example.com/path"}},
+		{"非法回连地址空格", map[string]any{"sub_relay_tunnel_connect_host": "cnix example.com"}},
+		{"非法回连地址伪 IP", map[string]any{"sub_relay_tunnel_connect_host": "999.999.999.999"}},
+		{"非法回连地址布尔", map[string]any{"sub_relay_tunnel_connect_host": false}},
+		{"非法回连端口 0", map[string]any{"sub_relay_tunnel_connect_port": 0}},
+		{"非法回连端口越界", map[string]any{"sub_relay_tunnel_connect_port": 65536}},
+		{"非法回连端口小数", map[string]any{"sub_relay_tunnel_connect_port": 24443.5}},
+		{"非法回连端口文案", map[string]any{"sub_relay_tunnel_connect_port": "abc"}},
+		{"非法回连端口布尔", map[string]any{"sub_relay_tunnel_connect_port": true}},
+		{"非法回源目标 scheme", map[string]any{"sub_relay_tunnel_origin_host": "https://origin.example.com"}},
+		{"非法回源目标带端口", map[string]any{"sub_relay_tunnel_origin_host": "origin.example.com:443"}},
+		{"非法回源目标带路径", map[string]any{"sub_relay_tunnel_origin_host": "origin.example.com/path"}},
+		{"非法回源目标空格", map[string]any{"sub_relay_tunnel_origin_host": "origin example.com"}},
+		{"非法回源目标伪 IP", map[string]any{"sub_relay_tunnel_origin_host": "999.999.999.999"}},
+		{"非法回源目标布尔", map[string]any{"sub_relay_tunnel_origin_host": false}},
 		{"非法密钥（太短）", map[string]any{"sub_relay_key": "short"}},
 		{"非法密钥（含空白）", map[string]any{"sub_relay_key": "abc def ghi"}},
 	}
@@ -361,13 +462,16 @@ func TestSubRelaySettingsSave(t *testing.T) {
 	r := subRelayTestRouter(d)
 
 	body := map[string]any{
-		"sub_relay_enabled":     true,
-		"sub_panel_enabled":     0,
-		"sub_public_url":        "https://sub.example.com",
-		"sub_relay_key":         "newkey12345678",
-		"sub_relay_listen":      "127.0.0.1:11919",
-		"sub_relay_tunnel_port": "12000",
-		"unknown_key":           "ignored",
+		"sub_relay_enabled":             true,
+		"sub_panel_enabled":             0,
+		"sub_public_url":                "https://sub.example.com",
+		"sub_relay_key":                 "newkey12345678",
+		"sub_relay_listen":              "127.0.0.1:11919",
+		"sub_relay_tunnel_port":         "12000",
+		"sub_relay_tunnel_connect_host": "cnix.example.net",
+		"sub_relay_tunnel_connect_port": "24443",
+		"sub_relay_panel_host":          "readonly.invalid",
+		"unknown_key":                   "ignored",
 	}
 	w, env := subRelayCall(t, r, http.MethodPut, "/admin-api/sub-relay-settings", body)
 	if w.Code != http.StatusOK || env.Code != 0 {
@@ -375,12 +479,14 @@ func TestSubRelaySettingsSave(t *testing.T) {
 	}
 
 	wantStored := map[string]string{
-		"sub_relay_enabled":     "1",
-		"sub_panel_enabled":     "0",
-		"sub_public_url":        "https://sub.example.com",
-		"sub_relay_key":         "newkey12345678",
-		"sub_relay_listen":      "127.0.0.1:11919",
-		"sub_relay_tunnel_port": "12000",
+		"sub_relay_enabled":             "1",
+		"sub_panel_enabled":             "0",
+		"sub_public_url":                "https://sub.example.com",
+		"sub_relay_key":                 "newkey12345678",
+		"sub_relay_listen":              "127.0.0.1:11919",
+		"sub_relay_tunnel_port":         "12000",
+		"sub_relay_tunnel_connect_host": "cnix.example.net",
+		"sub_relay_tunnel_connect_port": "24443",
 	}
 	for k, v := range wantStored {
 		if got := cfg.get(k); got != v {
@@ -390,12 +496,112 @@ func TestSubRelaySettingsSave(t *testing.T) {
 	if got := cfg.get("unknown_key"); got != "" {
 		t.Errorf("白名单外的键不应落库，unknown_key = %q", got)
 	}
+	if got := cfg.get("sub_relay_panel_host"); got != "" {
+		t.Errorf("只读面板主机不应落库，实际 %q", got)
+	}
 
 	// 保存后返回的是回读值，且 Reload 让缓存立即生效。
 	var data map[string]any
 	subRelayData(t, env, &data)
 	if got, _ := data["sub_relay_listen"].(string); got != "127.0.0.1:11919" {
 		t.Errorf("响应里的 listen = %q", got)
+	}
+	if got, _ := data["sub_relay_panel_host"].(string); got != "203.0.113.10" {
+		t.Errorf("响应里的只读 panel_host = %q", got)
+	}
+}
+
+func TestSubRelaySettingsConnectClear(t *testing.T) {
+	cfg := newFakeSubRelayCfg()
+	cfg.kv["sub_relay_key"] = subRelayTestKey
+	cfg.kv["sub_relay_tunnel_connect_host"] = "cnix.example.net"
+	cfg.kv["sub_relay_tunnel_connect_port"] = "24443"
+	cfg.kv["sub_relay_tunnel_origin_host"] = "origin.example.net"
+	d, _ := newSubRelayTestDomain(t, cfg, "")
+	r := subRelayTestRouter(d)
+
+	w, env := subRelayCall(t, r, http.MethodPut, "/admin-api/sub-relay-settings", map[string]any{
+		"sub_relay_tunnel_connect_host": nil,
+		"sub_relay_tunnel_connect_port": "",
+		"sub_relay_tunnel_origin_host":  nil,
+	})
+	if w.Code != http.StatusOK || env.Code != 0 {
+		t.Fatalf("清空回连配置失败: http=%d code=%d msg=%s", w.Code, env.Code, env.Msg)
+	}
+	if got := cfg.get("sub_relay_tunnel_connect_host"); got != "" {
+		t.Errorf("回连地址应清为空，实际 %q", got)
+	}
+	if got := cfg.get("sub_relay_tunnel_connect_port"); got != "" {
+		t.Errorf("回连端口应清为空，实际 %q", got)
+	}
+	if got := cfg.get("sub_relay_tunnel_origin_host"); got != "" {
+		t.Errorf("回源目标地址应清为空，实际 %q", got)
+	}
+	var data map[string]any
+	subRelayData(t, env, &data)
+	for _, key := range []string{
+		"sub_relay_tunnel_connect_host",
+		"sub_relay_tunnel_connect_port",
+		"sub_relay_tunnel_origin_host",
+	} {
+		if got, ok := data[key].(string); !ok || got != "" {
+			t.Errorf("%s 应返回空串，实际 %#v", key, data[key])
+		}
+	}
+	if got, _ := data["sub_relay_panel_host"].(string); got != "203.0.113.10" {
+		t.Errorf("清空回源目标后 panel_host 应回退上游主机，实际 %q", got)
+	}
+}
+
+func TestSubRelaySettingsOriginHostAndPanelHost(t *testing.T) {
+	cfg := newFakeSubRelayCfg()
+	cfg.kv["sub_relay_key"] = subRelayTestKey
+	d, _ := newSubRelayTestDomain(t, cfg, "")
+	r := subRelayTestRouter(d)
+
+	_, env := subRelayCall(t, r, http.MethodGet, "/admin-api/sub-relay-settings", nil)
+	var initial map[string]any
+	subRelayData(t, env, &initial)
+	if got, _ := initial["sub_relay_tunnel_origin_host"].(string); got != "" {
+		t.Fatalf("未配置时 origin_host 应返回空串，实际 %q", got)
+	}
+	if got, _ := initial["sub_relay_panel_host"].(string); got != "203.0.113.10" {
+		t.Fatalf("未配置时 panel_host 应回退上游主机，实际 %q", got)
+	}
+
+	w, env := subRelayCall(t, r, http.MethodPut, "/admin-api/sub-relay-settings", map[string]any{
+		"sub_relay_tunnel_origin_host": " origin.example.net ",
+	})
+	if w.Code != http.StatusOK || env.Code != 0 {
+		t.Fatalf("保存回源目标失败: http=%d code=%d msg=%s", w.Code, env.Code, env.Msg)
+	}
+	if got := cfg.get("sub_relay_tunnel_origin_host"); got != "origin.example.net" {
+		t.Fatalf("回源目标应去空白后落库，实际 %q", got)
+	}
+
+	_, env = subRelayCall(t, r, http.MethodGet, "/admin-api/sub-relay-settings", nil)
+	var configured map[string]any
+	subRelayData(t, env, &configured)
+	if got, _ := configured["sub_relay_tunnel_origin_host"].(string); got != "origin.example.net" {
+		t.Fatalf("GET origin_host = %q，期望 origin.example.net", got)
+	}
+	if got, _ := configured["sub_relay_panel_host"].(string); got != "origin.example.net" {
+		t.Fatalf("GET 配置后的有效 panel_host = %q，期望 origin.example.net", got)
+	}
+
+	w, env = subRelayCall(t, r, http.MethodPut, "/admin-api/sub-relay-settings", map[string]any{
+		"sub_relay_tunnel_origin_host": "",
+	})
+	if w.Code != http.StatusOK || env.Code != 0 {
+		t.Fatalf("清空回源目标失败: http=%d code=%d msg=%s", w.Code, env.Code, env.Msg)
+	}
+	if got := cfg.get("sub_relay_tunnel_origin_host"); got != "" {
+		t.Fatalf("空串应清空回源目标，实际 %q", got)
+	}
+	var cleared map[string]any
+	subRelayData(t, env, &cleared)
+	if got, _ := cleared["sub_relay_panel_host"].(string); got != "203.0.113.10" {
+		t.Fatalf("清空后 panel_host 应回退上游主机，实际 %q", got)
 	}
 }
 
@@ -419,6 +625,7 @@ func TestSubRelayCreateAndCommand(t *testing.T) {
 	var created struct {
 		ID           int64  `json:"id"`
 		InstallToken string `json:"install_token"`
+		CertMode     string `json:"cert_mode"`
 	}
 	subRelayData(t, env, &created)
 	if created.ID <= 0 {
@@ -430,8 +637,11 @@ func TestSubRelayCreateAndCommand(t *testing.T) {
 	if strings.Trim(created.InstallToken, "0123456789abcdef") != "" {
 		t.Fatalf("install_token 应为小写 hex，实际 %q", created.InstallToken)
 	}
+	if created.CertMode != subRelayCertModeACME {
+		t.Fatalf("缺省 cert_mode 应为 acme，实际 %q", created.CertMode)
+	}
 
-	// 命令串可直接复制执行：地址来自 PanelURL，token 与列表里一致。
+	// 命令串可直接复制执行：优先走前置机自身域名，失败再回退面板地址。
 	w, env = subRelayCall(t, r, http.MethodGet,
 		fmt.Sprintf("/admin-api/sub-relays/%d/command", created.ID), nil)
 	if env.Code != 0 {
@@ -442,7 +652,9 @@ func TestSubRelayCreateAndCommand(t *testing.T) {
 		InstallToken   string `json:"install_token"`
 	}
 	subRelayData(t, env, &cmd)
-	wantCmd := "curl -fsSL https://panel.example.com/sub-relay/install.sh?t=" + created.InstallToken + " | sudo bash"
+	wantCmd := "{ curl -fsSL --connect-timeout 5 --max-time 30 https://relay1.example.com:8443/sub-relay/install.sh?t=" +
+		created.InstallToken + " || curl -fsSL https://panel.example.com/sub-relay/install.sh?t=" +
+		created.InstallToken + "; } | sudo bash"
 	if cmd.InstallCommand != wantCmd {
 		t.Errorf("安装命令 = %q，期望 %q", cmd.InstallCommand, wantCmd)
 	}
@@ -460,11 +672,13 @@ func TestSubRelayCreateAndCommand(t *testing.T) {
 			ID            int64   `json:"id"`
 			Addr          string  `json:"addr"`
 			Mode          string  `json:"mode"`
+			CertMode      string  `json:"cert_mode"`
 			Port          int     `json:"port"`
 			Note          string  `json:"note"`
 			Status        string  `json:"status"`
 			ConfigVersion string  `json:"config_version"`
 			LastCheckAt   *string `json:"last_check_at"`
+			LastHeartbeat *string `json:"last_heartbeat_at"`
 			LastError     string  `json:"last_error"`
 		} `json:"items"`
 	}
@@ -473,8 +687,9 @@ func TestSubRelayCreateAndCommand(t *testing.T) {
 		t.Fatalf("列表应有 1 行，实际 %d", len(list.Items))
 	}
 	item := list.Items[0]
-	if item.Addr != "relay1.example.com" || item.Mode != "direct" || item.Port != 8443 ||
-		item.Note != "香港" || item.Status != "unknown" || item.LastCheckAt != nil || item.LastError != "" {
+	if item.Addr != "relay1.example.com" || item.Mode != "direct" || item.CertMode != "acme" || item.Port != 8443 ||
+		item.Note != "香港" || item.Status != "unknown" || item.LastCheckAt != nil || item.LastHeartbeat != nil ||
+		item.LastError != "" {
 		t.Errorf("列表字段不符: %+v", item)
 	}
 
@@ -491,7 +706,10 @@ func TestSubRelayCreateAndCommand(t *testing.T) {
 		{"addr": "relay2.example.com", "mode": "socks"},
 		{"addr": "http://relay3.example.com"},
 		{"addr": "relay4.example.com:443"},
+		{"addr": "relay5.example.com", "port": 8443.5},
+		{"addr": "relay6.example.com", "port": true},
 		{"addr": ""},
+		{"addr": "203.0.113.30", "cert_mode": "selfsigned"},
 	} {
 		w, env = subRelayCall(t, r, http.MethodPost, "/admin-api/sub-relays", body)
 		if w.Code != http.StatusBadRequest || env.Code != 400 {
@@ -501,6 +719,219 @@ func TestSubRelayCreateAndCommand(t *testing.T) {
 
 	if got := len(store.rows); got != 1 {
 		t.Errorf("非法请求不应落库，当前 %d 行", got)
+	}
+}
+
+func TestSubRelayCreateSelfSigned(t *testing.T) {
+	cfg := subRelayCfgWithKey()
+	d, store := newSubRelayTestDomain(t, cfg, "")
+	r := subRelayTestRouter(d)
+
+	w, env := subRelayCall(t, r, http.MethodPost, "/admin-api/sub-relays", map[string]any{
+		"addr":      "Relay.Example.com",
+		"mode":      "tunnel",
+		"port":      3999,
+		"cert_mode": "selfsigned",
+		"note":      "自签",
+	})
+	if w.Code != http.StatusOK || env.Code != 0 {
+		t.Fatalf("新增自签前置机失败: http=%d code=%d msg=%s", w.Code, env.Code, env.Msg)
+	}
+	var created struct {
+		ID       int64  `json:"id"`
+		CertMode string `json:"cert_mode"`
+	}
+	subRelayData(t, env, &created)
+	if created.CertMode != subRelayCertModeSelfSigned {
+		t.Fatalf("POST 应返回 cert_mode=selfsigned，实际 %q", created.CertMode)
+	}
+	row, err := store.Get(context.Background(), created.ID)
+	if err != nil {
+		t.Fatalf("读取新增行失败: %v", err)
+	}
+	if row.CertMode != subRelayCertModeSelfSigned || row.Addr != "Relay.Example.com" {
+		t.Fatalf("落库字段不对: %+v", row)
+	}
+
+	_, env = subRelayCall(t, r, http.MethodGet, "/admin-api/sub-relays", nil)
+	var list struct {
+		Items []struct {
+			CertMode string `json:"cert_mode"`
+		} `json:"items"`
+	}
+	subRelayData(t, env, &list)
+	if len(list.Items) != 1 || list.Items[0].CertMode != subRelayCertModeSelfSigned {
+		t.Fatalf("列表应返回 cert_mode=selfsigned，实际 %+v", list.Items)
+	}
+}
+
+func TestSubRelayIPv6Address(t *testing.T) {
+	cfg := subRelayCfgWithKey()
+	d, store := newSubRelayTestDomain(t, cfg, "")
+	r := subRelayTestRouter(d)
+
+	w, env := subRelayCall(t, r, http.MethodPost, "/admin-api/sub-relays", map[string]any{
+		"addr":      "2001:db8::77",
+		"mode":      "direct",
+		"port":      8081,
+		"cert_mode": "acme",
+	})
+	if w.Code != http.StatusOK || env.Code != 0 {
+		t.Fatalf("新增 IPv6 前置机失败: http=%d code=%d msg=%s", w.Code, env.Code, env.Msg)
+	}
+	var created struct {
+		ID int64 `json:"id"`
+	}
+	subRelayData(t, env, &created)
+
+	path := fmt.Sprintf("/admin-api/sub-relays/%d", created.ID)
+	w, env = subRelayCall(t, r, http.MethodPut, path, map[string]any{
+		"addr":      "::ffff:192.0.2.77",
+		"cert_mode": "acme",
+	})
+	if w.Code != http.StatusOK || env.Code != 0 {
+		t.Fatalf("更新 IPv6 前置机失败: http=%d code=%d msg=%s", w.Code, env.Code, env.Msg)
+	}
+	w, _ = subRelayCall(t, r, http.MethodPut, path, map[string]any{
+		"cert_mode": "selfsigned",
+	})
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("IPv6 地址不支持自签证书，应 400，实际 %d", w.Code)
+	}
+	row, err := store.Get(context.Background(), created.ID)
+	if err != nil {
+		t.Fatalf("读取 IPv6 前置机失败: %v", err)
+	}
+	if row.Addr != "::ffff:192.0.2.77" || row.CertMode != subRelayCertModeACME {
+		t.Fatalf("IPv6 更新落库不对: %+v", row)
+	}
+}
+
+func TestSubRelayUpdate(t *testing.T) {
+	cfg := subRelayCfgWithKey()
+	d, store := newSubRelayTestDomain(t, cfg, "")
+	r := subRelayTestRouter(d)
+	first := store.put(SubRelay{
+		Addr:          "relay1.example.com",
+		Mode:          subRelayModeDirect,
+		CertMode:      subRelayCertModeACME,
+		Port:          443,
+		Status:        subRelayStatusOnline,
+		ConfigVersion: "v1",
+		LastError:     "old error",
+		InstallToken:  strings.Repeat("f", 40),
+	})
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	first.LastCheckAt = &now
+	first.LastHeartbeatAt = &now
+	store.mu.Lock()
+	store.rows[first.ID] = first
+	store.mu.Unlock()
+	second := store.put(SubRelay{
+		Addr:     "relay2.example.com",
+		Mode:     subRelayModeDirect,
+		Port:     443,
+		Status:   subRelayStatusNew,
+		CertMode: subRelayCertModeACME,
+	})
+
+	path := fmt.Sprintf("/admin-api/sub-relays/%d", first.ID)
+	w, env := subRelayCall(t, r, http.MethodPut, path, map[string]any{
+		"addr":      "relay-new.example.com",
+		"mode":      "tunnel",
+		"port":      3999,
+		"cert_mode": "selfsigned",
+		"note":      "新备注",
+	})
+	if w.Code != http.StatusOK || env.Code != 0 {
+		t.Fatalf("更新失败: http=%d code=%d msg=%s", w.Code, env.Code, env.Msg)
+	}
+	var updated struct {
+		ID            int64   `json:"id"`
+		Addr          string  `json:"addr"`
+		Mode          string  `json:"mode"`
+		CertMode      string  `json:"cert_mode"`
+		Port          int     `json:"port"`
+		Note          string  `json:"note"`
+		Status        string  `json:"status"`
+		ConfigVersion string  `json:"config_version"`
+		LastCheckAt   *string `json:"last_check_at"`
+		LastHeartbeat *string `json:"last_heartbeat_at"`
+		LastError     string  `json:"last_error"`
+	}
+	subRelayData(t, env, &updated)
+	if updated.ID != first.ID || updated.Addr != "relay-new.example.com" ||
+		updated.Mode != subRelayModeTunnel || updated.CertMode != subRelayCertModeSelfSigned ||
+		updated.Port != 3999 || updated.Note != "新备注" {
+		t.Fatalf("更新响应字段不对: %+v", updated)
+	}
+	if updated.Status != subRelayStatusNew || updated.ConfigVersion != "" ||
+		updated.LastCheckAt != nil || updated.LastHeartbeat != nil || updated.LastError != "" {
+		t.Fatalf("更新后探测状态应清空: %+v", updated)
+	}
+	stored, err := store.Get(context.Background(), first.ID)
+	if err != nil {
+		t.Fatalf("读取更新行失败: %v", err)
+	}
+	if stored.InstallToken != strings.Repeat("f", 40) {
+		t.Fatalf("更新不应改安装 token，实际 %q", stored.InstallToken)
+	}
+	if stored.LastHeartbeatAt != nil {
+		t.Fatalf("更新后 last_heartbeat_at 应清空: %v", stored.LastHeartbeatAt)
+	}
+
+	// 省略字段保留原值。
+	w, env = subRelayCall(t, r, http.MethodPut, path, map[string]any{"note": "只改备注"})
+	if w.Code != http.StatusOK || env.Code != 0 {
+		t.Fatalf("部分更新失败: http=%d code=%d msg=%s", w.Code, env.Code, env.Msg)
+	}
+	var partial map[string]any
+	subRelayData(t, env, &partial)
+	if partial["addr"] != "relay-new.example.com" || partial["cert_mode"] != subRelayCertModeSelfSigned ||
+		partial["note"] != "只改备注" {
+		t.Fatalf("部分更新不应覆盖未传字段: %v", partial)
+	}
+
+	// 改成已存在地址 → 400 且不落库。
+	w, env = subRelayCall(t, r, http.MethodPut, path, map[string]any{"addr": second.Addr})
+	if w.Code != http.StatusBadRequest || env.Code != 400 || env.Msg != "该地址已存在" {
+		t.Fatalf("重复地址应 400，实际 http=%d code=%d msg=%s", w.Code, env.Code, env.Msg)
+	}
+	stored, _ = store.Get(context.Background(), first.ID)
+	if stored.Addr != "relay-new.example.com" {
+		t.Fatalf("重复地址失败不应改库，实际 addr=%q", stored.Addr)
+	}
+
+	// 自签模式不允许改成 IP。
+	w, env = subRelayCall(t, r, http.MethodPut, path, map[string]any{"addr": "203.0.113.77"})
+	if w.Code != http.StatusBadRequest || env.Code != 400 {
+		t.Fatalf("自签证书改 IP 应 400，实际 http=%d code=%d msg=%s", w.Code, env.Code, env.Msg)
+	}
+
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+	}{
+		{"非法模式", map[string]any{"mode": "socks"}},
+		{"非法端口", map[string]any{"port": 70000}},
+		{"非法端口小数", map[string]any{"port": 3999.5}},
+		{"非法端口布尔", map[string]any{"port": true}},
+		{"非法证书模式", map[string]any{"cert_mode": "other"}},
+		{"空地址", map[string]any{"addr": nil}},
+		{"非法地址", map[string]any{"addr": "https://bad.example.com"}},
+		{"备注过长", map[string]any{"note": strings.Repeat("长", 129)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, env := subRelayCall(t, r, http.MethodPut, path, tc.body)
+			if w.Code != http.StatusBadRequest || env.Code != 400 {
+				t.Fatalf("应 400，实际 http=%d code=%d msg=%s", w.Code, env.Code, env.Msg)
+			}
+		})
+	}
+
+	w, _ = subRelayCall(t, r, http.MethodPut, "/admin-api/sub-relays/999", map[string]any{"note": "x"})
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("不存在的前置机应 404，实际 %d", w.Code)
 	}
 }
 
@@ -528,7 +959,8 @@ func TestSubRelayCommandInfersPanelBaseFromRequest(t *testing.T) {
 		InstallCommand string `json:"install_command"`
 	}
 	subRelayData(t, env, &cmd)
-	if !strings.HasPrefix(cmd.InstallCommand, "curl -fsSL https://panel.local:8080/sub-relay/install.sh?t=") {
+	if !strings.Contains(cmd.InstallCommand,
+		"|| curl -fsSL https://panel.local:8080/sub-relay/install.sh?t=") {
 		t.Errorf("按请求推断的面板地址不对: %q", cmd.InstallCommand)
 	}
 }
@@ -679,6 +1111,203 @@ func TestSubRelayProbeOnce(t *testing.T) {
 	})
 }
 
+func TestSubRelayRecordHeartbeat(t *testing.T) {
+	d, store := newSubRelayTestDomain(t, subRelayCfgWithKey(), "")
+	base := d.clock()
+	tunnel := store.put(SubRelay{
+		Addr:          "Sub.Qdian.Sbs",
+		Mode:          subRelayModeTunnel,
+		CertMode:      subRelayCertModeACME,
+		Port:          3999,
+		Status:        subRelayStatusOffline,
+		ConfigVersion: "v1",
+		LastError:     "timeout",
+	})
+	direct := store.put(SubRelay{
+		Addr:     "relay.example.com",
+		Mode:     subRelayModeDirect,
+		CertMode: subRelayCertModeACME,
+		Port:     443,
+		Status:   subRelayStatusNew,
+	})
+
+	if err := d.RecordHeartbeat(context.Background(), "  SUB.QDIAN.SBS.  ", " v2 "); err != nil {
+		t.Fatalf("记录心跳失败: %v", err)
+	}
+	stored, err := store.Get(context.Background(), tunnel.ID)
+	if err != nil {
+		t.Fatalf("读取心跳行失败: %v", err)
+	}
+	if stored.Status != subRelayStatusOnline || stored.ConfigVersion != "v2" || stored.LastError != "" {
+		t.Fatalf("心跳应写回 online/v2 并清错误，实际 %+v", stored)
+	}
+	if stored.LastHeartbeatAt == nil || !stored.LastHeartbeatAt.Equal(base) ||
+		stored.LastCheckAt == nil || !stored.LastCheckAt.Equal(base) {
+		t.Fatalf("心跳/检查时间不符: heartbeat=%v check=%v", stored.LastHeartbeatAt, stored.LastCheckAt)
+	}
+	if got := len(store.updates); got != 1 {
+		t.Fatalf("首次心跳应写库一次，实际 %d", got)
+	}
+
+	// direct 与未知地址即使带着心跳头，也不能被自动改成 online。
+	if err := d.RecordHeartbeat(context.Background(), direct.Addr, "v2"); err != nil {
+		t.Fatalf("direct 心跳应静默忽略: %v", err)
+	}
+	if err := d.RecordHeartbeat(context.Background(), "unknown.example.com", "v2"); err != nil {
+		t.Fatalf("未知地址心跳应静默忽略: %v", err)
+	}
+	directAfter, _ := store.Get(context.Background(), direct.ID)
+	if directAfter.Status != subRelayStatusNew || directAfter.LastHeartbeatAt != nil || len(store.updates) != 1 {
+		t.Fatalf("direct 行被心跳改动: %+v updates=%d", directAfter, len(store.updates))
+	}
+
+	// 20 秒内同状态同版本不重复写库。
+	d.now = func() time.Time { return base.Add(10 * time.Second) }
+	if err := d.RecordHeartbeat(context.Background(), tunnel.Addr, "v2"); err != nil {
+		t.Fatalf("节流心跳失败: %v", err)
+	}
+	if len(store.updates) != 1 {
+		t.Fatalf("20 秒内同版本心跳不应写库，实际 %d 次", len(store.updates))
+	}
+	stored, _ = store.Get(context.Background(), tunnel.ID)
+	if stored.LastHeartbeatAt == nil || !stored.LastHeartbeatAt.Equal(base) {
+		t.Fatalf("节流不应刷新心跳时间: %v", stored.LastHeartbeatAt)
+	}
+
+	// 版本变化不受节流限制，应立即更新。
+	if err := d.RecordHeartbeat(context.Background(), tunnel.Addr, "v3"); err != nil {
+		t.Fatalf("版本变化心跳失败: %v", err)
+	}
+	if len(store.updates) != 2 {
+		t.Fatalf("版本变化应立即写库，实际 %d 次", len(store.updates))
+	}
+	stored, _ = store.Get(context.Background(), tunnel.ID)
+	if stored.ConfigVersion != "v3" || stored.LastHeartbeatAt == nil ||
+		!stored.LastHeartbeatAt.Equal(base.Add(10*time.Second)) {
+		t.Fatalf("版本变化心跳落库不对: %+v", stored)
+	}
+
+	// 满 20 秒后同版本恢复写库。
+	d.now = func() time.Time { return base.Add(30 * time.Second) }
+	if err := d.RecordHeartbeat(context.Background(), tunnel.Addr, "v3"); err != nil {
+		t.Fatalf("续期心跳失败: %v", err)
+	}
+	if len(store.updates) != 3 {
+		t.Fatalf("满 20 秒后应刷新心跳，实际 %d 次", len(store.updates))
+	}
+	stored, _ = store.Get(context.Background(), tunnel.ID)
+	if stored.LastHeartbeatAt == nil || !stored.LastHeartbeatAt.Equal(base.Add(30*time.Second)) {
+		t.Fatalf("续期心跳时间不对: %v", stored.LastHeartbeatAt)
+	}
+}
+
+func TestSubRelayProbeHeartbeatBehavior(t *testing.T) {
+	cases := []struct {
+		name      string
+		mode      string
+		heartbeat time.Duration
+		status    string
+		wantCalls int
+		wantState string
+	}{
+		{"tunnel 新鲜心跳跳过外网探测", subRelayModeTunnel, -119 * time.Second, subRelayStatusOffline, 0, subRelayStatusOnline},
+		{"tunnel 心跳恰好过期恢复探测", subRelayModeTunnel, -120 * time.Second, subRelayStatusOnline, 1, subRelayStatusOffline},
+		{"tunnel 未来心跳不视为新鲜", subRelayModeTunnel, time.Second, subRelayStatusOnline, 1, subRelayStatusOffline},
+		{"direct 新鲜心跳仍走原探测", subRelayModeDirect, -time.Second, subRelayStatusOnline, 1, subRelayStatusOffline},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d, store := newSubRelayTestDomain(t, subRelayCfgWithKey(), "")
+			now := d.clock()
+			beat := now.Add(tc.heartbeat)
+			row := store.put(SubRelay{
+				Addr:            "relay.example.com",
+				Mode:            tc.mode,
+				CertMode:        subRelayCertModeACME,
+				Port:            443,
+				Status:          tc.status,
+				ConfigVersion:   "v2",
+				LastHeartbeatAt: &beat,
+			})
+			calls := 0
+			d.httpClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				calls++
+				return nil, fmt.Errorf("probe blocked by test transport")
+			})}
+
+			probe, err := d.ProbeOnce(context.Background(), row.ID)
+			if err != nil {
+				t.Fatalf("ProbeOnce 返回错误: %v", err)
+			}
+			if calls != tc.wantCalls {
+				t.Fatalf("外网探测次数 = %d，期望 %d", calls, tc.wantCalls)
+			}
+			if probe.Status != tc.wantState || probe.ConfigVersion != "v2" {
+				t.Fatalf("探测结果不符: %+v", probe)
+			}
+			stored, _ := store.Get(context.Background(), row.ID)
+			if stored.LastCheckAt == nil || !stored.LastCheckAt.Equal(now) {
+				t.Fatalf("本轮探测应写入 last_check_at: %v", stored.LastCheckAt)
+			}
+		})
+	}
+}
+
+func TestSubRelayProbeSelfSignedTLS(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("X-Relay-Key"); got != subRelayTestKey {
+			t.Errorf("X-Relay-Key = %q，期望 %q", got, subRelayTestKey)
+		}
+		w.Header().Set("X-Relay-Config", "v2")
+		_, _ = fmt.Fprint(w, "[404] 用户不存在")
+	}))
+	defer srv.Close()
+	port := subRelayServerPort(t, srv.URL)
+
+	// 自定义 transport 把 relay.example.com 的请求定向到本地自签 TLS 服务；
+	// Clone 后必须保留 DialContext，并只给本次 selfsigned 探测注入跳过校验。
+	baseTransport := &http.Transport{
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			var dialer net.Dialer
+			return dialer.DialContext(ctx, network, srv.Listener.Addr().String())
+		},
+	}
+	baseClient := &http.Client{Transport: baseTransport, Timeout: 3 * time.Second}
+	d, store := newSubRelayTestDomain(t, subRelayCfgWithKey(), "")
+	d.httpClient = baseClient
+
+	acmeRow := store.put(SubRelay{
+		Addr: "relay.example.com", Mode: "direct", CertMode: subRelayCertModeACME,
+		Port: port, Status: "unknown",
+	})
+	acmeProbe, err := d.ProbeOnce(context.Background(), acmeRow.ID)
+	if err != nil {
+		t.Fatalf("acme 探测返回错误: %v", err)
+	}
+	if acmeProbe.Status != subRelayStatusOffline {
+		t.Fatalf("acme 行必须校验证书，应因自签证书失败而 offline，实际 %+v", acmeProbe)
+	}
+
+	selfRow := store.put(SubRelay{
+		Addr: "relay.example.com", Mode: "direct", CertMode: subRelayCertModeSelfSigned,
+		Port: port, Status: "unknown",
+	})
+	selfProbe, err := d.ProbeOnce(context.Background(), selfRow.ID)
+	if err != nil {
+		t.Fatalf("selfsigned 探测返回错误: %v", err)
+	}
+	if selfProbe.Status != subRelayStatusOnline || selfProbe.ConfigVersion != "v2" || selfProbe.Error != "" {
+		t.Fatalf("selfsigned 行应跳过当次证书校验并 online，实际 %+v", selfProbe)
+	}
+
+	if d.httpClient != baseClient || baseTransport.TLSClientConfig != nil {
+		t.Fatal("selfsigned 探测不得污染共享 client/transport 的 TLS 配置")
+	}
+	if baseClient.Timeout != 3*time.Second {
+		t.Fatalf("共享 client 超时被修改: %v", baseClient.Timeout)
+	}
+}
+
 func subRelayCfgWithKey() *fakeSubRelayCfg {
 	cfg := newFakeSubRelayCfg()
 	cfg.kv["sub_relay_key"] = subRelayTestKey
@@ -700,6 +1329,12 @@ func subRelayServerPort(t *testing.T, raw string) int {
 		t.Fatalf("端口不是数字: %v", err)
 	}
 	return port
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
 }
 
 // ---- 安装脚本 ----
@@ -736,14 +1371,16 @@ func TestSubRelayInstallScript(t *testing.T) {
 			"UPSTREAM='http://203.0.113.10:1919'",
 			"DOMAIN='relay.example.com'",
 			"PANEL_URL='https://panel.example.com'",
-			"CONFIG_VERSION='v1'",
+			"CONFIG_VERSION='v2'",
+			"CERT_MODE='acme'",
 			// 直连模式也替换隧道占位符，不留 {{}}：ws / 空 query。
 			"TUNNEL_SCHEME='ws'",
 			"TUNNEL_TLS_QUERY=''",
 			"server_name ${DOMAIN};",
 			"X-Relay-Key",
 			"return 404;",
-			"certbot --nginx -d \"$DOMAIN\"",
+			"certbot certonly --webroot -w /var/www/html -d \"$DOMAIN\"",
+			"--deploy-hook 'nginx -s reload'",
 		} {
 			if !strings.Contains(script, want) {
 				t.Errorf("脚本缺少 %q", want)
@@ -780,8 +1417,10 @@ func TestSubRelayInstallScript(t *testing.T) {
 		for _, want := range []string{
 			"MODE='tunnel'",
 			"TUNNEL_HOST='panel.example.com'",
+			"TUNNEL_PORT='11919'",
 			"TUNNEL_SCHEME='ws'",
 			"TUNNEL_TLS_QUERY=''",
+			"-L tcp://127.0.0.1:9919/127.0.0.1:1919",
 			"-F \"relay+${TUNNEL_SCHEME}://relay:${TUNNEL_SECRET}@${TUNNEL_HOST}:${TUNNEL_PORT}${TUNNEL_TLS_QUERY}\"",
 		} {
 			if !strings.Contains(script, want) {
@@ -825,7 +1464,7 @@ func TestSubRelayInstallScript(t *testing.T) {
 			"MODE='tunnel'",
 			"TUNNEL_HOST='panel.example.com'",
 			"TUNNEL_SCHEME='wss'",
-			"TUNNEL_TLS_QUERY='?secure=true'",
+			"TUNNEL_TLS_QUERY='?secure=true&serverName=panel.example.com&host=panel.example.com'",
 			"-F \"relay+${TUNNEL_SCHEME}://relay:${TUNNEL_SECRET}@${TUNNEL_HOST}:${TUNNEL_PORT}${TUNNEL_TLS_QUERY}\"",
 		} {
 			if !strings.Contains(script, want) {
@@ -861,6 +1500,7 @@ func TestSubRelayInstallScript(t *testing.T) {
 			"TUNNEL_SCHEME='ws'",
 			"TUNNEL_TLS_QUERY=''",
 			"DOMAIN=''",
+			"-L tcp://127.0.0.1:9919/127.0.0.1:1919",
 			// 隧道必须带认证：服务端（面板侧 gost）要求 relay:<密钥>，不带就 401。
 			"-F \"relay+${TUNNEL_SCHEME}://relay:${TUNNEL_SECRET}@${TUNNEL_HOST}:${TUNNEL_PORT}${TUNNEL_TLS_QUERY}\"",
 			"node-bin/gost-linux-",
@@ -871,6 +1511,212 @@ func TestSubRelayInstallScript(t *testing.T) {
 			if !strings.Contains(script, want) {
 				t.Errorf("隧道脚本缺少 %q", want)
 			}
+		}
+		subRelayAssertBashSyntax(t, script)
+	})
+
+	t.Run("CNIX 公网回连与面板 TLS 解耦", func(t *testing.T) {
+		subRelaySetPanelCert(t, "panel.example.com")
+		cfg := subRelayCfgWithKey()
+		cfg.kv["sub_relay_tunnel_port"] = "11919"
+		cfg.kv["sub_relay_tunnel_connect_host"] = "203.0.113.50"
+		cfg.kv["sub_relay_tunnel_connect_port"] = "24443"
+		cfg.kv["sub_relay_tunnel_origin_host"] = "origin-only.example.org"
+		d, store := newSubRelayTestDomain(t, cfg, assets)
+		d.relayUpstreamHost = "panel.example.com"
+		token := strings.Repeat("f", 40)
+		store.put(SubRelay{ID: 1, Addr: "relay.example.com", Mode: "tunnel", Port: 8443,
+			CertMode: subRelayCertModeACME, Status: "unknown", InstallToken: token})
+		r := subRelayTestRouter(d)
+
+		w := subRelayRawCall(t, r, http.MethodGet, "/sub-relay/install.sh?t="+token)
+		if w.Code != http.StatusOK {
+			t.Fatalf("脚本端点应 200，实际 %d", w.Code)
+		}
+		script := w.Body.String()
+		for _, want := range []string{
+			"TUNNEL_HOST='203.0.113.50'",
+			"TUNNEL_PORT='24443'",
+			// 公网回连地址是 IP 也不能把面板 wss 降级成 ws。
+			"TUNNEL_SCHEME='wss'",
+			"TUNNEL_TLS_QUERY='?secure=true&serverName=panel.example.com&host=panel.example.com'",
+			"-L tcp://127.0.0.1:9919/127.0.0.1:1919",
+			"-F \"relay+${TUNNEL_SCHEME}://relay:${TUNNEL_SECRET}@${TUNNEL_HOST}:${TUNNEL_PORT}${TUNNEL_TLS_QUERY}\"",
+		} {
+			if !strings.Contains(script, want) {
+				t.Errorf("CNIX 隧道脚本缺少 %q", want)
+			}
+		}
+		if strings.Contains(script, "origin-only.example.org") {
+			t.Fatal("回源目标仅用于清单展示/复制，不应写入 gost 安装脚本")
+		}
+		subRelayAssertBashSyntax(t, script)
+	})
+
+	t.Run("CNIX 回连地址为 IPv6 时带方括号", func(t *testing.T) {
+		for _, tc := range []struct {
+			host string
+			want string
+		}{
+			{"2001:db8::50", "[2001:db8::50]"},
+			{"::ffff:203.0.113.50", "[::ffff:203.0.113.50]"},
+		} {
+			t.Run(tc.host, func(t *testing.T) {
+				cfg := subRelayCfgWithKey()
+				cfg.kv["sub_relay_tunnel_connect_host"] = tc.host
+				cfg.kv["sub_relay_tunnel_connect_port"] = "24443"
+				d, store := newSubRelayTestDomain(t, cfg, assets)
+				d.relayUpstreamHost = "203.0.113.10"
+				token := strings.Repeat("6", 40)
+				store.put(SubRelay{ID: 1, Addr: "203.0.113.20", Mode: "tunnel", Port: 8081,
+					Status: "unknown", InstallToken: token})
+				r := subRelayTestRouter(d)
+
+				w := subRelayRawCall(t, r, http.MethodGet, "/sub-relay/install.sh?t="+token)
+				if w.Code != http.StatusOK {
+					t.Fatalf("脚本端点应 200，实际 %d", w.Code)
+				}
+				script := w.Body.String()
+				for _, want := range []string{
+					"TUNNEL_HOST='" + tc.want + "'",
+					"TUNNEL_PORT='24443'",
+					"-F \"relay+${TUNNEL_SCHEME}://relay:${TUNNEL_SECRET}@${TUNNEL_HOST}:${TUNNEL_PORT}${TUNNEL_TLS_QUERY}\"",
+				} {
+					if !strings.Contains(script, want) {
+						t.Errorf("IPv6 回连脚本缺少 %q", want)
+					}
+				}
+				subRelayAssertBashSyntax(t, script)
+			})
+		}
+	})
+
+	t.Run("旧配置回退：沿用面板主机与隧道端口", func(t *testing.T) {
+		subRelaySetPanelCert(t, "panel.example.com")
+		cfg := subRelayCfgWithKey()
+		cfg.kv["sub_relay_tunnel_port"] = "22000"
+		d, store := newSubRelayTestDomain(t, cfg, assets)
+		d.relayUpstreamHost = "203.0.113.10"
+		token := strings.Repeat("9", 40)
+		store.put(SubRelay{ID: 1, Addr: "203.0.113.20", Mode: "tunnel", Port: 8081,
+			Status: "unknown", InstallToken: token})
+		r := subRelayTestRouter(d)
+
+		w := subRelayRawCall(t, r, http.MethodGet, "/sub-relay/install.sh?t="+token)
+		if w.Code != http.StatusOK {
+			t.Fatalf("脚本端点应 200，实际 %d", w.Code)
+		}
+		script := w.Body.String()
+		for _, want := range []string{
+			"TUNNEL_HOST='203.0.113.10'",
+			"TUNNEL_PORT='22000'",
+			"TUNNEL_SCHEME='ws'",
+			"TUNNEL_TLS_QUERY=''",
+			"CERT_MODE='acme'",
+			`add_header X-Relay-Config "${CONFIG_VERSION}" always;`,
+		} {
+			if !strings.Contains(script, want) {
+				t.Errorf("旧配置回退脚本缺少 %q", want)
+			}
+		}
+		subRelayAssertBashSyntax(t, script)
+	})
+
+	t.Run("自签证书模板：生成校验、续期服务与实际端口", func(t *testing.T) {
+		cfg := subRelayCfgWithKey()
+		d, store := newSubRelayTestDomain(t, cfg, assets)
+		token := strings.Repeat("8", 40)
+		store.put(SubRelay{ID: 1, Addr: "relay.example.com", Mode: "tunnel", Port: 3999,
+			CertMode: subRelayCertModeSelfSigned, Status: "unknown", InstallToken: token})
+		r := subRelayTestRouter(d)
+
+		w := subRelayRawCall(t, r, http.MethodGet, "/sub-relay/install.sh?t="+token)
+		if w.Code != http.StatusOK {
+			t.Fatalf("脚本端点应 200，实际 %d", w.Code)
+		}
+		script := w.Body.String()
+		if strings.Contains(script, "{{") {
+			t.Fatalf("仍有未替换的占位符: %s", subRelayFirstPlaceholder(script))
+		}
+		for _, want := range []string{
+			"CERT_MODE='selfsigned'",
+			"SAFE_DOMAIN=",
+			"/etc/ssl/sub-relay/${DOMAIN}",
+			"openssl",
+			"subjectAltName=DNS:${DOMAIN}",
+			"fullchain.pem",
+			"privkey.pem",
+			"0600",
+			"/usr/local/sbin/sub-relay-selfsigned-${SAFE_DOMAIN}.sh",
+			"sub-relay-selfsigned-${SAFE_DOMAIN}.service",
+			"sub-relay-selfsigned-${SAFE_DOMAIN}.timer",
+			"Type=oneshot",
+			"OnCalendar=daily",
+			"Persistent=true",
+			"enable --now",
+			"-days 365",
+			"-checkend",
+			"nginx -t",
+			"reload_nginx",
+			"--resolve",
+			"${DOMAIN}:${LISTEN_PORT}:127.0.0.1",
+			"https://${DOMAIN}:${LISTEN_PORT}/api/sub/__probe",
+			"listen ${LISTEN_PORT} ssl;",
+			"listen [::]:${LISTEN_PORT} ssl;",
+			`fallback_url="https://github.com/go-gost/gost/releases/download/v3.3.3/gost_3.3.3_linux_${GOST_ARCH}.tar.gz"`,
+			"复用已安装的 gost 3.3.3",
+		} {
+			if !strings.Contains(script, want) {
+				t.Errorf("自签证书脚本缺少 %q", want)
+			}
+		}
+		if strings.Contains(script, "listen 443 ssl;") {
+			t.Fatal("域名 TLS 配置不应再硬编码 443")
+		}
+		subRelayAssertBashSyntax(t, script)
+	})
+
+	t.Run("ACME 域名证书使用实际 LISTEN_PORT", func(t *testing.T) {
+		subRelaySetPanelCert(t, "panel.example.com")
+		cfg := subRelayCfgWithKey()
+		d, store := newSubRelayTestDomain(t, cfg, assets)
+		token := strings.Repeat("7", 40)
+		store.put(SubRelay{ID: 1, Addr: "relay.example.com", Mode: "tunnel", Port: 8443,
+			CertMode: subRelayCertModeACME, Status: "unknown", InstallToken: token})
+		r := subRelayTestRouter(d)
+
+		w := subRelayRawCall(t, r, http.MethodGet, "/sub-relay/install.sh?t="+token)
+		if w.Code != http.StatusOK {
+			t.Fatalf("脚本端点应 200，实际 %d", w.Code)
+		}
+		script := w.Body.String()
+		for _, want := range []string{
+			"listen ${LISTEN_PORT} ssl;",
+			"https://${DOMAIN}:${LISTEN_PORT}/api/sub/__probe",
+			"install -d -m 0755 /var/www/html",
+			"certbot certonly --webroot -w /var/www/html -d \"$DOMAIN\"",
+			"--deploy-hook 'nginx -s reload'",
+			"cleanup_selfsigned_renewal",
+			"systemctl disable --now \"sub-relay-selfsigned-${SAFE_DOMAIN}.timer\"",
+			"rm -f \"$SELF_SIGNED_TIMER\" \"$SELF_SIGNED_SERVICE\" \"$SELF_SIGNED_SCRIPT\"",
+			"systemctl enable --now certbot.timer",
+		} {
+			if !strings.Contains(script, want) {
+				t.Errorf("ACME 实际端口脚本缺少 %q", want)
+			}
+		}
+		readyFlow := "if [ -s \"${CERT_DIR}/fullchain.pem\" ] && [ -s \"${CERT_DIR}/privkey.pem\" ]; then\n" +
+			"      cleanup_selfsigned_renewal\n" +
+			"      ensure_acme_renewal\n" +
+			"      write_conf_tls"
+		if !strings.Contains(script, readyFlow) {
+			t.Fatal("ACME 证书就绪后必须先清理旧自签续期、确认 certbot.timer，再切换 TLS 配置")
+		}
+		if strings.Contains(script, "certbot --nginx") {
+			t.Fatal("ACME 应使用 webroot 签发，不能改用会修改托管配置的 nginx 插件")
+		}
+		if strings.Contains(script, "listen 443 ssl;") {
+			t.Fatal("ACME 域名 TLS 配置不应再硬编码 443")
 		}
 		subRelayAssertBashSyntax(t, script)
 	})

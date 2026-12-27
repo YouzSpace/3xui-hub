@@ -25,25 +25,28 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"controlhub-server/internal/httpx"
 	"controlhub-server/internal/subscription"
 
 	"github.com/gin-gonic/gin"
-	"github.com/go-sql-driver/mysql"
 )
 
 // 前置机模式 / 状态 / 配置版本：与 sub_relays 表注释和前端保持一致。
 const (
-	subRelayModeDirect    = "direct"
-	subRelayModeTunnel    = "tunnel"
-	subRelayStatusNew     = "unknown"
-	subRelayStatusOnline  = "online"
-	subRelayStatusOffline = "offline"
+	subRelayModeDirect         = "direct"
+	subRelayModeTunnel         = "tunnel"
+	subRelayCertModeACME       = "acme"
+	subRelayCertModeSelfSigned = "selfsigned"
+	subRelayStatusNew          = "unknown"
+	subRelayStatusOnline       = "online"
+	subRelayStatusOffline      = "offline"
 
 	// subRelayConfigVersion 是本版安装脚本的能力版本：探测到的 X-Relay-Config
 	// 与它不一致时前端标「已过期」（旧脚本没有隧道转发等新规则）。
-	subRelayConfigVersion = "v1"
+	subRelayConfigVersion = "v2"
 
 	// subRelayDefaultPort 是新增前置机不传 port 时的对外端口（域名 + 证书场景）。
 	subRelayDefaultPort = 443
@@ -54,13 +57,17 @@ const (
 	// subRelayMaxAddrLen / subRelayMaxNoteLen 对齐表结构 varchar(128)。
 	subRelayMaxAddrLen = 128
 	subRelayMaxNoteLen = 128
+	// subRelayDNSTokenMaxLen 对齐现有证书签发接口的 dns_token max:500。
+	subRelayDNSTokenMaxLen = 500
 )
 
 // subRelaySettingKeys 是 PUT /sub-relay-settings 的白名单（顺序即 GET 输出顺序）。
-// 与 subscription 包 relay_settings.go 的 6 个键、site.go 的 subscriptionSettingKeys 一致。
+// 与 subscription 包 relay_settings.go 的 9 个键、site.go 的 subscriptionSettingKeys 一致。
 var subRelaySettingKeys = []string{
 	"sub_relay_enabled", "sub_panel_enabled", "sub_public_url",
 	"sub_relay_key", "sub_relay_listen", "sub_relay_tunnel_port",
+	"sub_relay_tunnel_connect_host", "sub_relay_tunnel_connect_port",
+	"sub_relay_tunnel_origin_host",
 }
 
 // errSubRelayAddrExists 是 addr 唯一键冲突的业务错误（SQL 1062 翻译而来）。
@@ -68,18 +75,20 @@ var errSubRelayAddrExists = errors.New("该地址已存在")
 
 // SubRelay 是 sub_relays 表的一行。
 type SubRelay struct {
-	ID            int64
-	Addr          string
-	Mode          string
-	Port          int
-	Note          string
-	Status        string
-	ConfigVersion string
-	InstallToken  string
-	LastCheckAt   *time.Time
-	LastError     string
-	CreatedAt     *time.Time
-	UpdatedAt     *time.Time
+	ID              int64
+	Addr            string
+	Mode            string
+	CertMode        string
+	Port            int
+	Note            string
+	Status          string
+	ConfigVersion   string
+	InstallToken    string
+	LastCheckAt     *time.Time
+	LastHeartbeatAt *time.Time
+	LastError       string
+	CreatedAt       *time.Time
+	UpdatedAt       *time.Time
 }
 
 // SubRelayStore 是本域对 sub_relays 的全部数据库依赖。
@@ -88,8 +97,10 @@ type SubRelayStore interface {
 	Get(ctx context.Context, id int64) (*SubRelay, error)
 	GetByToken(ctx context.Context, token string) (*SubRelay, error)
 	Create(ctx context.Context, row SubRelay, now time.Time) (int64, error)
+	Update(ctx context.Context, row SubRelay, now time.Time) error
 	UpdateInstallToken(ctx context.Context, id int64, token string, now time.Time) error
 	UpdateProbe(ctx context.Context, id int64, status, configVersion string, lastError string, checkedAt time.Time) error
+	RecordHeartbeat(ctx context.Context, addr, configVersion string, heartbeatAt time.Time) error
 	Delete(ctx context.Context, id int64) error
 }
 
@@ -197,6 +208,7 @@ func (d *SubRelayDomain) Register(r gin.IRouter) {
 	r.PUT("/sub-relay-settings", d.updateSettings)
 	r.GET("/sub-relays", d.listRelays)
 	r.POST("/sub-relays", d.createRelay)
+	r.PUT("/sub-relays/:id", d.updateRelay)
 	r.GET("/sub-relays/:id/command", d.relayCommand)
 	r.POST("/sub-relays/:id/probe", d.probeRelay)
 	r.DELETE("/sub-relays/:id", d.deleteRelay)
@@ -231,7 +243,7 @@ func (d *SubRelayDomain) clock() time.Time {
 
 // ---- 设置读写 ----
 
-// showSettings 返回 6 个设置键的生效值（缺省值在读取方兜底）。
+// showSettings 返回 9 个可配置设置键的生效值、只读回源主机和 DNS-01 Token 是否已配置。
 func (d *SubRelayDomain) showSettings(c *gin.Context) {
 	d.success(c, d.settingsPayload(ctxOf(c)))
 }
@@ -239,6 +251,7 @@ func (d *SubRelayDomain) showSettings(c *gin.Context) {
 func (d *SubRelayDomain) settingsPayload(ctx context.Context) *jsObj {
 	enabled, panel, publicURL, key := "0", "1", "", ""
 	listen, tunnelPort := "0.0.0.0:1919", "11919"
+	connectHost, connectPort, originHost := "", "", ""
 
 	if d.settings != nil {
 		// 先确保共享密钥存在：GET 是管理员第一次打开页面的入口，
@@ -260,6 +273,13 @@ func (d *SubRelayDomain) settingsPayload(ctx context.Context) *jsObj {
 		publicURL = d.settings.PublicURL(ctx)
 		listen = d.settings.ListenAddr(ctx)
 		tunnelPort = strconv.Itoa(d.settings.TunnelPort(ctx))
+		connectHost = d.settings.TunnelConnectHost(ctx)
+		connectPort = d.settings.TunnelConnectPortRaw(ctx)
+		originHost = d.settings.TunnelOriginHost(ctx)
+	}
+	panelHost := originHost
+	if panelHost == "" {
+		panelHost = d.upstreamHost()
 	}
 
 	return jo(
@@ -269,10 +289,15 @@ func (d *SubRelayDomain) settingsPayload(ctx context.Context) *jsObj {
 		"sub_relay_key", key,
 		"sub_relay_listen", listen,
 		"sub_relay_tunnel_port", tunnelPort,
+		"sub_relay_tunnel_connect_host", connectHost,
+		"sub_relay_tunnel_connect_port", connectPort,
+		"sub_relay_tunnel_origin_host", originHost,
+		"sub_relay_panel_host", panelHost,
+		"dns_cf_token_configured", d.dnsCFToken(ctx) != "",
 	)
 }
 
-// updateSettings 只认 6 个白名单键：开关存 '1'/'0'，其余按校验后的字符串存。
+// updateSettings 只认 9 个白名单键：开关存 '1'/'0'，其余按校验后的字符串存。
 //
 // 保存成功后 Settings.Reload 让 1919 监听器/8080 门禁立即看到新值（它们各自 5 秒 TTL，
 // 强刷一次避免「保存了但还要等几秒」的错觉）。
@@ -338,21 +363,54 @@ func (d *SubRelayDomain) updateSettings(c *gin.Context) {
 		values["sub_relay_listen"] = v
 	}
 
-	// 隧道端口：1 ~ 65535 的整数（接受数字或数字字符串）。
+	// 隧道端口：1 ~ 65535 的整数（接受整数数字或数字字符串）。
 	if raw, present := input["sub_relay_tunnel_port"]; present {
-		if raw == nil {
+		v, ok := subRelayRequiredPortInput(raw)
+		if !ok {
 			d.fail(c, "隧道端口必须在 1 ~ 65535 之间", 400)
 			return
 		}
-		n := inputInt(raw)
-		if n < 1 || n > 65535 {
-			d.fail(c, "隧道端口必须在 1 ~ 65535 之间", 400)
-			return
-		}
-		values["sub_relay_tunnel_port"] = strconv.FormatInt(n, 10)
+		values["sub_relay_tunnel_port"] = strconv.Itoa(v)
 	}
 
-	kvs := make([]KV, 0, len(values))
+	// 公网回连地址：可留空（回退面板 upstreamHost）；非空只接受裸域名/IP。
+	if raw, present := input["sub_relay_tunnel_connect_host"]; present {
+		v, ok := subRelayConnectHostInput(raw)
+		if !ok {
+			d.fail(c, "公网回连地址只接受裸域名或 IP（不要带协议、路径或端口）", 400)
+			return
+		}
+		values["sub_relay_tunnel_connect_host"] = v
+	}
+
+	// 公网回连端口：可留空（回退面板监听端口）；非空必须是 1 ~ 65535。
+	if raw, present := input["sub_relay_tunnel_connect_port"]; present {
+		v, ok := subRelayPortInput(raw)
+		if !ok {
+			d.fail(c, "公网回连端口必须在 1 ~ 65535 之间，或留空回退面板监听端口", 400)
+			return
+		}
+		values["sub_relay_tunnel_connect_port"] = v
+	}
+
+	// CNIX 回源目标地址：仅用于清单展示/复制，可留空（回退面板 upstreamHost）。
+	if raw, present := input["sub_relay_tunnel_origin_host"]; present {
+		v, ok := subRelayConnectHostInput(raw)
+		if !ok {
+			d.fail(c, "回源目标地址只接受裸域名或 IP（不要带协议、路径或端口）", 400)
+			return
+		}
+		values["sub_relay_tunnel_origin_host"] = v
+	}
+
+	// DNS-01 Token 只写：GET 只返回是否已配置；PUT 空值/不传保留旧值。
+	dnsToken, replaceDNSToken, dnsTokenOK := subRelayDNSTokenInput(input)
+	if !dnsTokenOK {
+		d.fail(c, "DNS-01 Token 格式不正确（最多 500 个字符，不能包含空白或控制字符）", 400)
+		return
+	}
+
+	kvs := make([]KV, 0, len(values)+1)
 	for _, key := range subRelaySettingKeys {
 		v, ok := values[key]
 		if !ok {
@@ -361,6 +419,10 @@ func (d *SubRelayDomain) updateSettings(c *gin.Context) {
 		val := v
 		kvs = append(kvs, KV{Key: key, Value: &val})
 	}
+	if replaceDNSToken {
+		val := dnsToken
+		kvs = append(kvs, KV{Key: dnsCFTokenKey, Value: &val})
+	}
 
 	if len(kvs) > 0 {
 		if d.cfgStore == nil {
@@ -368,6 +430,12 @@ func (d *SubRelayDomain) updateSettings(c *gin.Context) {
 			return
 		}
 		if err := d.cfgStore.SiteConfigSetMany(ctxOf(c), kvs); err != nil {
+			if replaceDNSToken {
+				d.logger.Printf("admin 保存订阅分发设置（含 DNS-01 Token）失败")
+				c.Set(httpx.OpLogErrorKey, "保存订阅分发设置（含 DNS-01 Token）失败")
+				d.fail(c, "服务器错误", 500)
+				return
+			}
 			d.failServer(c, "保存订阅分发设置", err)
 			return
 		}
@@ -379,6 +447,67 @@ func (d *SubRelayDomain) updateSettings(c *gin.Context) {
 		}
 	}
 	d.showSettings(c)
+}
+
+// subRelayDNSTokenInput 解析只写 dns_cf_token：缺失/null/空串表示保留旧值。
+func subRelayDNSTokenInput(input map[string]any) (token string, replace bool, ok bool) {
+	raw, present := input["dns_cf_token"]
+	if !present || raw == nil {
+		return "", false, true
+	}
+	rawString, isString := raw.(string)
+	if !isString {
+		return "", false, false
+	}
+	if subRelayDNSTokenHasControl(rawString) {
+		return "", false, false
+	}
+	token = strings.TrimSpace(rawString)
+	if token == "" {
+		return "", false, true
+	}
+	if !subRelayDNSTokenUsable(token) {
+		return "", false, false
+	}
+	return token, true, true
+}
+
+func subRelayDNSTokenHasControl(value string) bool {
+	for _, r := range value {
+		if unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func subRelayDNSTokenUsable(token string) bool {
+	if token == "" || utf8.RuneCountInString(token) > subRelayDNSTokenMaxLen {
+		return false
+	}
+	for _, r := range token {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// dnsCFToken 读取已保存的 DNS-01 Token；读取失败按未配置处理，不阻断设置页和安装脚本。
+func (d *SubRelayDomain) dnsCFToken(ctx context.Context) string {
+	if d.cfgStore == nil {
+		return ""
+	}
+	values, err := d.cfgStore.SiteConfigMany(ctx, []string{dnsCFTokenKey})
+	if err != nil {
+		d.logger.Printf("admin 读取 DNS-01 Token 失败，按未配置处理")
+		return ""
+	}
+	token := strings.TrimSpace(values[dnsCFTokenKey])
+	if !subRelayDNSTokenUsable(token) {
+		return ""
+	}
+	return token
 }
 
 // subRelayToggleValue 把输入规整成 '1'/'0'；非法返回 false。
@@ -478,11 +607,13 @@ func subRelayPresent(row *SubRelay) *jsObj {
 		"id", row.ID,
 		"addr", row.Addr,
 		"mode", row.Mode,
+		"cert_mode", subRelayEffectiveCertMode(row.CertMode),
 		"port", row.Port,
 		"note", row.Note,
 		"status", status,
 		"config_version", row.ConfigVersion,
 		"last_check_at", subRelayTimeISO(row.LastCheckAt),
+		"last_heartbeat_at", subRelayTimeISO(row.LastHeartbeatAt),
 		"last_error", row.LastError,
 	)
 }
@@ -508,8 +639,8 @@ func (d *SubRelayDomain) createRelay(c *gin.Context) {
 		d.fail(c, "地址不能超过 128 个字符", 400)
 		return
 	}
-	// 地址只接受 IP / 域名：端口单独字段，带 scheme/路径/冒号的一律拒绝。
-	if strings.Contains(addr, "://") || strings.ContainsAny(addr, "/:") || !subRelayAddrCharsetValid(addr) {
+	// 地址只接受裸 IP（含 IPv6）/域名：端口单独字段，带 scheme/路径的拒绝。
+	if !subRelayRelayAddrValid(addr) {
 		d.fail(c, "地址只填 IP 或域名（不要带 http://、路径或端口）", 400)
 		return
 	}
@@ -523,13 +654,28 @@ func (d *SubRelayDomain) createRelay(c *gin.Context) {
 		return
 	}
 
+	certMode := subRelayCertModeACME
+	if raw, present := input["cert_mode"]; present && raw != nil {
+		v, ok := subRelayCertModeValue(raw)
+		if !ok {
+			d.fail(c, "证书模式只支持 acme 或 selfsigned", 400)
+			return
+		}
+		certMode = v
+	}
+	if certMode == subRelayCertModeSelfSigned && !subRelaySelfSignedAddrValid(addr) {
+		d.fail(c, "只有域名才可使用自签证书", 400)
+		return
+	}
+
 	port := subRelayDefaultPort
 	if raw, present := input["port"]; present && raw != nil {
-		port = int(inputInt(raw))
-		if port < 1 || port > 65535 {
+		n, ok := subRelayRequiredPortInput(raw)
+		if !ok {
 			d.fail(c, "端口必须在 1 ~ 65535 之间", 400)
 			return
 		}
+		port = n
 	}
 
 	note := ""
@@ -555,6 +701,7 @@ func (d *SubRelayDomain) createRelay(c *gin.Context) {
 	row := SubRelay{
 		Addr:         addr,
 		Mode:         mode,
+		CertMode:     certMode,
 		Port:         port,
 		Note:         note,
 		Status:       subRelayStatusNew,
@@ -569,7 +716,7 @@ func (d *SubRelayDomain) createRelay(c *gin.Context) {
 		d.failServer(c, "新增前置机", err)
 		return
 	}
-	d.success(c, jo("id", id, "install_token", token), "添加成功")
+	d.success(c, jo("id", id, "install_token", token, "cert_mode", certMode), "添加成功")
 }
 
 // subRelayAddrCharsetValid 限制地址字符集：地址会进 nginx 配置文件名与证书域名，
@@ -605,7 +752,15 @@ func (d *SubRelayDomain) relayCommand(c *gin.Context) {
 		}
 		token = fresh
 	}
-	command := "curl -fsSL " + d.panelBase(c) + "/sub-relay/install.sh?t=" + token + " | sudo bash"
+	panelURL := d.panelBase(c) + "/sub-relay/install.sh?t=" + token
+	relayURL := subRelayInstallBaseFromRow(row) + "/sub-relay/install.sh?t=" + token
+	relayCurl := "curl -fsSL"
+	if row.CertMode == subRelayCertModeSelfSigned {
+		relayCurl += " -k"
+	}
+	relayCurl += " --connect-timeout 5 --max-time 30 " + subRelayShellQuote(relayURL)
+	panelCurl := "curl -fsSL " + subRelayShellQuote(panelURL)
+	command := "{ " + relayCurl + " || " + panelCurl + "; } | sudo bash"
 	d.success(c, jo("install_command", command, "install_token", token))
 }
 
@@ -647,6 +802,11 @@ func (d *SubRelayDomain) loadRelay(c *gin.Context) (*SubRelay, bool) {
 
 // panelBase 返回安装命令里的面板地址：配置了 PanelURL 就用它，否则按请求推断。
 func (d *SubRelayDomain) panelBase(c *gin.Context) string {
+	if relayBase := strings.TrimRight(strings.TrimSpace(c.GetHeader(subRelayInstallBaseHeader)), "/"); relayBase != "" {
+		if strings.HasPrefix(relayBase, "https://") || strings.HasPrefix(relayBase, "http://") {
+			return relayBase
+		}
+	}
 	if base := strings.TrimRight(strings.TrimSpace(d.panelURL), "/"); base != "" {
 		return base
 	}
@@ -666,6 +826,65 @@ func (d *SubRelayDomain) panelBase(c *gin.Context) string {
 	return proto + "://" + host
 }
 
+const subRelayInstallBaseHeader = "X-Relay-Install-Base"
+
+// ServeInstallThroughRelay 让已安装的 CNIX 前置机也能代理公开安装脚本，
+// 安装命令不再依赖可能被阻断的面板主域名。由 1919 监听器注入到 Gin。
+func (d *SubRelayDomain) ServeInstallThroughRelay(c *gin.Context) {
+	if base := subRelayInstallBaseFromRequest(c); base != "" {
+		c.Request.Header.Set(subRelayInstallBaseHeader, base)
+	}
+	d.installScript(c)
+}
+
+func subRelayInstallBaseFromRequest(c *gin.Context) string {
+	proto := strings.ToLower(strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")))
+	if i := strings.IndexByte(proto, ','); i >= 0 {
+		proto = strings.TrimSpace(proto[:i])
+	}
+	if proto != "http" && proto != "https" {
+		proto = "https"
+	}
+	host := strings.TrimSpace(c.GetHeader("X-Forwarded-Host"))
+	if i := strings.IndexByte(host, ','); i >= 0 {
+		host = strings.TrimSpace(host[:i])
+	}
+	host = strings.Trim(host, "[]")
+	if !subRelayBareHostValid(host) {
+		return ""
+	}
+	port := strings.TrimSpace(c.GetHeader("X-Forwarded-Port"))
+	if port == "" {
+		port = "443"
+		if proto == "http" {
+			port = "80"
+		}
+	}
+	if _, ok := subRelayRequiredPortInput(port); !ok {
+		return ""
+	}
+	authority := subRelayTunnelAuthorityHost(host)
+	if !((proto == "https" && port == "443") || (proto == "http" && port == "80")) {
+		authority += ":" + port
+	}
+	return proto + "://" + authority
+}
+
+func subRelayInstallBaseFromRow(row *SubRelay) string {
+	if row == nil || row.Addr == "" || row.Port < 1 || row.Port > 65535 {
+		return ""
+	}
+	scheme := "http"
+	if net.ParseIP(row.Addr) == nil {
+		scheme = "https"
+	}
+	host := row.Addr
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	return scheme + "://" + host + ":" + strconv.Itoa(row.Port)
+}
+
 // subRelayNewToken 生成 40 位小写 hex 安装 token。
 func subRelayNewToken() (string, error) {
 	buf := make([]byte, subRelayTokenBytes)
@@ -673,127 +892,4 @@ func subRelayNewToken() (string, error) {
 		return "", fmt.Errorf("生成安装 token 失败: %w", err)
 	}
 	return hex.EncodeToString(buf), nil
-}
-
-// ---- SQL store ----
-
-// newSubRelaySQLStore 用已有连接池构造 SubRelayStore。
-func newSubRelaySQLStore(db *sql.DB) SubRelayStore {
-	return &subRelaySQLStore{db: db}
-}
-
-type subRelaySQLStore struct {
-	db *sql.DB
-}
-
-const subRelaySelectColumns = `id, addr, mode, port, note, status, config_version, install_token, ` +
-	`last_check_at, last_error, created_at, updated_at`
-
-func scanSubRelayRow(row interface{ Scan(...any) error }) (*SubRelay, error) {
-	var (
-		r         SubRelay
-		note      sql.NullString
-		cfgVer    sql.NullString
-		token     sql.NullString
-		lastErr   sql.NullString
-		lastCheck sql.NullTime
-		createdAt sql.NullTime
-		updatedAt sql.NullTime
-	)
-	if err := row.Scan(&r.ID, &r.Addr, &r.Mode, &r.Port, &note, &r.Status,
-		&cfgVer, &token, &lastCheck, &lastErr, &createdAt, &updatedAt); err != nil {
-		return nil, err
-	}
-	r.Note = note.String
-	r.ConfigVersion = cfgVer.String
-	r.InstallToken = token.String
-	r.LastError = lastErr.String
-	r.LastCheckAt = nullTimePtr(lastCheck)
-	r.CreatedAt = nullTimePtr(createdAt)
-	r.UpdatedAt = nullTimePtr(updatedAt)
-	return &r, nil
-}
-
-func (s *subRelaySQLStore) List(ctx context.Context) ([]SubRelay, error) {
-	rows, err := s.db.QueryContext(ctx,
-		"SELECT "+subRelaySelectColumns+" FROM sub_relays ORDER BY id ASC")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []SubRelay
-	for rows.Next() {
-		row, err := scanSubRelayRow(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, *row)
-	}
-	return out, rows.Err()
-}
-
-func (s *subRelaySQLStore) Get(ctx context.Context, id int64) (*SubRelay, error) {
-	return scanSubRelayRow(s.db.QueryRowContext(ctx,
-		"SELECT "+subRelaySelectColumns+" FROM sub_relays WHERE id = ?", id))
-}
-
-func (s *subRelaySQLStore) GetByToken(ctx context.Context, token string) (*SubRelay, error) {
-	return scanSubRelayRow(s.db.QueryRowContext(ctx,
-		"SELECT "+subRelaySelectColumns+" FROM sub_relays WHERE install_token = ? LIMIT 1", token))
-}
-
-func (s *subRelaySQLStore) Create(ctx context.Context, row SubRelay, now time.Time) (int64, error) {
-	status := row.Status
-	if status == "" {
-		status = subRelayStatusNew
-	}
-	res, err := s.db.ExecContext(ctx,
-		"INSERT INTO sub_relays (addr, mode, port, note, status, config_version, install_token, created_at, updated_at) "+
-			"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		row.Addr, row.Mode, row.Port, subRelayNullString(row.Note), status,
-		subRelayNullString(row.ConfigVersion), subRelayNullString(row.InstallToken),
-		now.UTC().Truncate(time.Second), now.UTC().Truncate(time.Second))
-	if err != nil {
-		// 表上 addr 有唯一索引：并发下先查再插也会漏，最终以 1062 为准。
-		if subRelayDuplicateKey(err) {
-			return 0, errSubRelayAddrExists
-		}
-		return 0, err
-	}
-	return res.LastInsertId()
-}
-
-func (s *subRelaySQLStore) UpdateInstallToken(ctx context.Context, id int64, token string, now time.Time) error {
-	_, err := s.db.ExecContext(ctx,
-		"UPDATE sub_relays SET install_token = ?, updated_at = ? WHERE id = ?",
-		token, now.UTC().Truncate(time.Second), id)
-	return err
-}
-
-func (s *subRelaySQLStore) UpdateProbe(ctx context.Context, id int64, status, configVersion, lastError string, checkedAt time.Time) error {
-	check := checkedAt.UTC().Truncate(time.Second)
-	_, err := s.db.ExecContext(ctx,
-		"UPDATE sub_relays SET status = ?, config_version = ?, last_error = ?, last_check_at = ?, updated_at = ? WHERE id = ?",
-		status, subRelayNullString(configVersion), subRelayNullString(lastError), check, check, id)
-	return err
-}
-
-func (s *subRelaySQLStore) Delete(ctx context.Context, id int64) error {
-	_, err := s.db.ExecContext(ctx, "DELETE FROM sub_relays WHERE id = ?", id)
-	return err
-}
-
-// subRelayNullString 空串写 NULL（note/config_version/install_token/last_error 都可空）。
-func subRelayNullString(v string) any {
-	if v == "" {
-		return nil
-	}
-	return v
-}
-
-// subRelayDuplicateKey 判定 MySQL 唯一键冲突（error 1062）。
-func subRelayDuplicateKey(err error) bool {
-	var me *mysql.MySQLError
-	return errors.As(err, &me) && me.Number == 1062
 }

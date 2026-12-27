@@ -124,6 +124,7 @@ func (d *SubRelayDomain) renderInstallScript(ctx context.Context, c *gin.Context
 		mode = subRelayModeDirect
 	}
 
+	// 面板域名/证书始终用于服务端 TLS 判定；CNIX 公网连接地址只给前置机回连用。
 	host := d.upstreamHost()
 	// 直连：前置机 nginx 直接回源面板 1919；隧道：回源本机 gost:9919。
 	upstream := "http://" + net.JoinHostPort(host, strconv.Itoa(d.panelListenPort(ctx)))
@@ -134,14 +135,15 @@ func (d *SubRelayDomain) renderInstallScript(ctx context.Context, c *gin.Context
 	tunnelScheme, tunnelTLSQuery := "ws", ""
 	if mode == subRelayModeTunnel {
 		upstream = "http://" + net.JoinHostPort("127.0.0.1", "9919")
-		tunnelHost = host
+		tunnelHost = subRelayTunnelAuthorityHost(d.effectiveTunnelConnectHost(ctx))
 		port := 11919
 		if d.settings != nil {
-			port = d.settings.TunnelPort(ctx)
+			port = d.settings.TunnelConnectPort(ctx)
 		}
 		tunnelPort = strconv.Itoa(port)
-		if _, _, ok := subscription.ResolveTunnelTLS(tunnelHost); ok {
-			tunnelScheme, tunnelTLSQuery = "wss", "?secure=true"
+		if _, _, ok := subscription.ResolveTunnelTLS(host); ok {
+			tunnelScheme = "wss"
+			tunnelTLSQuery = "?secure=true&serverName=" + url.QueryEscape(host) + "&host=" + url.QueryEscape(host)
 		}
 	}
 
@@ -151,6 +153,18 @@ func (d *SubRelayDomain) renderInstallScript(ctx context.Context, c *gin.Context
 	if net.ParseIP(relay.Addr) == nil {
 		domain = relay.Addr
 	}
+	certMode := subRelayEffectiveCertMode(relay.CertMode)
+	if certMode != subRelayCertModeACME && certMode != subRelayCertModeSelfSigned {
+		return "", errors.New("前置机证书模式无效")
+	}
+	if certMode == subRelayCertModeSelfSigned && !subRelaySelfSignedAddrValid(relay.Addr) {
+		return "", errors.New("只有域名才可使用自签证书")
+	}
+
+	dnsToken := ""
+	if mode == subRelayModeTunnel && certMode == subRelayCertModeACME && domain != "" {
+		dnsToken = d.dnsCFToken(ctx)
+	}
 
 	replacer := strings.NewReplacer(
 		"{{PANEL_URL}}", subRelayShellQuote(d.panelBase(c)),
@@ -159,6 +173,8 @@ func (d *SubRelayDomain) renderInstallScript(ctx context.Context, c *gin.Context
 		"{{UPSTREAM}}", subRelayShellQuote(upstream),
 		"{{LISTEN_PORT}}", subRelayShellQuote(strconv.Itoa(relay.Port)),
 		"{{DOMAIN}}", subRelayShellQuote(domain),
+		"{{RELAY_ADDR}}", subRelayShellQuote(relay.Addr),
+		"{{CERT_MODE}}", subRelayShellQuote(certMode),
 		"{{CONFIG_VERSION}}", subRelayShellQuote(subRelayConfigVersion),
 		"{{TUNNEL_HOST}}", subRelayShellQuote(tunnelHost),
 		"{{TUNNEL_PORT}}", subRelayShellQuote(tunnelPort),
@@ -167,12 +183,33 @@ func (d *SubRelayDomain) renderInstallScript(ctx context.Context, c *gin.Context
 		"{{TUNNEL_SECRET}}", subRelayShellQuote(relayKey),
 		"{{TUNNEL_SCHEME}}", subRelayShellQuote(tunnelScheme),
 		"{{TUNNEL_TLS_QUERY}}", subRelayShellQuote(tunnelTLSQuery),
+		"{{DNS_CF_TOKEN}}", subRelayShellQuote(dnsToken),
 	)
 	out := replacer.Replace(string(raw))
 	if strings.Contains(out, "{{") {
 		return "", errors.New("安装脚本模板存在未替换的占位符")
 	}
 	return out, nil
+}
+
+// effectiveTunnelConnectHost 返回前置机实际回连的主机：显式 CNIX 地址优先，
+// 留空时保持旧行为，回退面板 upstreamHost()。
+func (d *SubRelayDomain) effectiveTunnelConnectHost(ctx context.Context) string {
+	if d.settings != nil {
+		if host := d.settings.TunnelConnectHost(ctx); host != "" {
+			return host
+		}
+	}
+	return d.upstreamHost()
+}
+
+// subRelayTunnelAuthorityHost 把裸 IPv6（含 IPv4-mapped IPv6）写成 URL/authority
+// 所需的方括号形式；域名和 IPv4 保持原样。模板随后按 ${TUNNEL_HOST}:${TUNNEL_PORT} 拼连接地址。
+func subRelayTunnelAuthorityHost(host string) string {
+	if strings.Contains(host, ":") {
+		return "[" + host + "]"
+	}
+	return host
 }
 
 // ensureRelayKey 取共享密钥；缺失时让 RelaySettings 生成一次（与 GET 设置同口径）。

@@ -358,6 +358,51 @@ func TestGostServerDefaultTunnelPort(t *testing.T) {
 	}
 }
 
+// TestGostServerIgnoresConnectEndpoint：CNIX 公网回连地址只给前置机脚本用，
+// 面板 gost 仍按面板主机证书决定 wss/ws，并继续监听本机隧道端口。
+func TestGostServerIgnoresConnectEndpoint(t *testing.T) {
+	e := newGostTestEnv(t, map[string]string{
+		relayCfgEnabled:     "1",
+		relayCfgKey:         relayTestKey,
+		relayCfgTunnelPort:  "11919",
+		relayCfgConnectHost: "203.0.113.50",
+		relayCfgConnectPort: "24443",
+		relayCfgOriginHost:  "origin-only.example.org",
+	})
+	e.setRelays(1, nil)
+	e.server.tunnelHost = "panel.example.com"
+	var certHosts []string
+	e.server.resolveCert = func(host string) (string, string, bool) {
+		certHosts = append(certHosts, host)
+		return "/etc/ssl/panel.example.com.pem", "/etc/ssl/panel.example.com.key", true
+	}
+
+	e.reconcile()
+
+	if len(certHosts) != 1 || certHosts[0] != "panel.example.com" {
+		t.Fatalf("证书解析必须使用面板主机，实际 %v", certHosts)
+	}
+	cfg := readGostConfigAt(t, e.spawn.lastCall().Config)
+	for _, want := range []string{"listener:\n    type: wss\n", "addr: '0.0.0.0:11919'"} {
+		if !strings.Contains(cfg, want) {
+			t.Fatalf("gost 配置缺少 %q：\n%s", want, cfg)
+		}
+	}
+	for _, forbidden := range []string{"24443", "203.0.113.50", "origin-only.example.org"} {
+		if strings.Contains(cfg, forbidden) {
+			t.Fatalf("CNIX 回连/回源展示地址 %q 不应写入面板 gost 配置：\n%s", forbidden, cfg)
+		}
+	}
+
+	e.set(relayCfgConnectHost, "cnix.example.net")
+	e.set(relayCfgConnectPort, "34443")
+	e.set(relayCfgOriginHost, "origin.example.net")
+	e.reconcile()
+	if got := e.spawn.callCount(); got != 1 {
+		t.Fatalf("仅修改 CNIX 回连端点/回源展示地址不应重启面板 gost，实际累计启动 %d 次", got)
+	}
+}
+
 // TestGostServerNoKeyDoesNotStart：拿不到共享密钥 → 不启动、不下发二进制，下一轮还会再试。
 func TestGostServerNoKeyDoesNotStart(t *testing.T) {
 	// 设置里没有 sub_relay_key，且测试设置的 save 为空 → EnsureRelayKey 必然失败。

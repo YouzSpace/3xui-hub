@@ -6,7 +6,7 @@
  * 面板只负责生成安装命令、探测在线状态、列出配置版本，不碰那台机器。
  *
  * 三段（设计见 docs/system-design.md 6.2~6.6）：
- *   1. 开关卡片：启用前置入口 / 面板域名订阅 / 对外展示地址 / 隧道端口 / 共享密钥
+ *   1. 开关卡片：启用前置入口 / 面板域名订阅 / 对外展示地址 / 隧道回连 / 共享密钥
  *   2. 前置机列表：地址·备注 / 模式 / 状态 / 配置版本 / 最后探测 / 操作
  *   3. 链接预览：用户最终拿到的订阅地址长什么样
  *
@@ -33,7 +33,7 @@ const { confirm } = useConfirm()
  * 列表里低于它的机器要显式标「已过期」—— 旧脚本没有新规则（比如少了隧道转发），
  * 不提示的话用户会以为「加了就生效」。
  */
-const CURRENT_CONFIG_VERSION = 'v1'
+const CURRENT_CONFIG_VERSION = 'v2'
 
 // ── 上段：开关与共享设置 ──
 const loading = ref(false)
@@ -45,14 +45,49 @@ const form = ref({
   // 监听地址页面上不开放修改（固定 0.0.0.0:1919），但整包 PUT 时要原样带回去
   sub_relay_listen: '0.0.0.0:1919',
   sub_relay_tunnel_port: '11919',
+  sub_relay_tunnel_connect_host: '',
+  sub_relay_tunnel_connect_port: '',
+  sub_relay_tunnel_origin_host: '',
 })
+const SETTING_KEYS = Object.keys(form.value)
+const panelHost = ref('')
+let persistedSettings = { ...form.value }
+const tunnelConnectMode = ref('direct')
+const tunnelModeSaving = ref(false)
+const dnsCfToken = ref('')
+const dnsCfTokenConfigured = ref(false)
+const dnsCfTokenSaving = ref(false)
 
 async function loadSettings() {
   loading.value = true
   try {
     const data = await adminApi.getSubRelaySettings()
     // 老后端可能少字段：只合并拿到的，缺的留默认值，页面不崩
-    if (data && typeof data === 'object') form.value = { ...form.value, ...data }
+    if (data && typeof data === 'object') {
+      dnsCfTokenConfigured.value = data.dns_cf_token_configured === true
+      dnsCfToken.value = ''
+      const next = { ...form.value }
+      for (const key of SETTING_KEYS) {
+        if (data[key] !== undefined) next[key] = data[key]
+      }
+      panelHost.value =
+        typeof data.sub_relay_panel_host === 'string' ? data.sub_relay_panel_host.trim() : ''
+      form.value = next
+      form.value.sub_relay_tunnel_connect_host = String(
+        form.value.sub_relay_tunnel_connect_host ?? '',
+      ).trim().toLowerCase()
+      form.value.sub_relay_tunnel_connect_port = String(
+        form.value.sub_relay_tunnel_connect_port ?? '',
+      ).trim()
+      form.value.sub_relay_tunnel_origin_host = String(
+        form.value.sub_relay_tunnel_origin_host ?? '',
+      ).trim().toLowerCase()
+      tunnelConnectMode.value =
+        form.value.sub_relay_tunnel_connect_host || form.value.sub_relay_tunnel_connect_port
+          ? 'cnix'
+          : 'direct'
+      persistedSettings = { ...form.value }
+    }
   } catch (e) {
     toast.error(e?.message || '读取前置入口设置失败，页面仍可继续操作')
   } finally {
@@ -60,15 +95,61 @@ async function loadSettings() {
   }
 }
 
+/** 普通设置保存只带 9 个白名单键，绝不夹带只写的 DNS-01 Token。 */
+function formPayload() {
+  const payload = {}
+  for (const key of SETTING_KEYS) payload[key] = form.value[key]
+  return payload
+}
+
 /** 整包提交当前表单。返回是否成功，调用方据此决定要不要回滚。 */
 async function save(message = '已保存') {
+  const payload = formPayload()
   try {
-    await adminApi.updateSubRelaySettings({ ...form.value })
+    await adminApi.updateSubRelaySettings(payload)
+    persistedSettings = { ...payload }
     toast.success(message)
     return true
   } catch (e) {
     toast.error(e?.message || '保存失败')
     return false
+  }
+}
+
+async function saveDNSCfToken() {
+  const raw = String(dnsCfToken.value ?? '')
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(raw)) {
+    toast.error('DNS-01 Token 不能包含控制字符')
+    return false
+  }
+  const token = raw.trim()
+  if (!token) {
+    toast.error('请输入要保存的 Cloudflare API Token')
+    return false
+  }
+  if (token.length > 500) {
+    toast.error('DNS-01 Token 不能超过 500 个字符')
+    return false
+  }
+  if (/\s/.test(token)) {
+    toast.error('DNS-01 Token 不能包含空白字符')
+    return false
+  }
+  dnsCfTokenSaving.value = true
+  try {
+    const data = await adminApi.updateSubRelaySettings({ dns_cf_token: token })
+    dnsCfTokenConfigured.value =
+      typeof data?.dns_cf_token_configured === 'boolean'
+        ? data.dns_cf_token_configured
+        : true
+    dnsCfToken.value = ''
+    toast.success('Cloudflare DNS-01 Token 已保存')
+    return true
+  } catch (e) {
+    toast.error(e?.message || '保存 DNS-01 Token 失败')
+    return false
+  } finally {
+    dnsCfTokenSaving.value = false
   }
 }
 
@@ -82,17 +163,93 @@ async function toggle(key) {
 }
 
 /** 输入框失焦（原生 change）时提交：先规整取值，再整包保存 */
-function commit(key) {
-  const raw = form.value[key]
-  let next = raw
-  if (typeof raw === 'string') {
-    next = raw.trim()
-    // 对外地址存成不带结尾斜杠的形式，拼 /api/sub/xxx 时不会出现双斜杠
-    if (key === 'sub_public_url') next = next.replace(/\/+$/, '')
+function normalizeSetting(key, raw) {
+  if (typeof raw !== 'string') return raw
+  let next = raw.trim()
+  // 对外地址存成不带结尾斜杠的形式，拼 /api/sub/xxx 时不会出现双斜杠
+  if (key === 'sub_public_url') next = next.replace(/\/+$/, '')
+  if (key === 'sub_relay_tunnel_connect_host' || key === 'sub_relay_tunnel_origin_host') {
+    next = next.toLowerCase()
   }
-  if (next !== raw) form.value = { ...form.value, [key]: next }
-  return save()
+  return next
 }
+
+async function commit(key) {
+  const raw = form.value[key]
+  const prev = persistedSettings[key] !== undefined ? persistedSettings[key] : raw
+  const next = normalizeSetting(key, raw)
+  if (next !== raw) form.value = { ...form.value, [key]: next }
+  const ok = await save()
+  if (!ok) form.value = { ...form.value, [key]: prev }
+  return ok
+}
+
+/** CNIX 模式只切本地表单；面板直连才清空回连地址并立即落库。 */
+async function setTunnelConnectMode(mode) {
+  if (tunnelModeSaving.value || tunnelConnectMode.value === mode) return
+  if (mode === 'cnix') {
+    tunnelConnectMode.value = 'cnix'
+    return
+  }
+  const prev = {
+    host: form.value.sub_relay_tunnel_connect_host,
+    port: form.value.sub_relay_tunnel_connect_port,
+  }
+  tunnelModeSaving.value = true
+  tunnelConnectMode.value = 'direct'
+  form.value = {
+    ...form.value,
+    sub_relay_tunnel_connect_host: '',
+    sub_relay_tunnel_connect_port: '',
+  }
+  const ok = await save('已切换为面板直连')
+  if (!ok) {
+    tunnelConnectMode.value = 'cnix'
+    form.value = {
+      ...form.value,
+      sub_relay_tunnel_connect_host: prev.host,
+      sub_relay_tunnel_connect_port: prev.port,
+    }
+  }
+  tunnelModeSaving.value = false
+}
+
+const panelTunnelTarget = computed(() => {
+  const host =
+    String(form.value.sub_relay_tunnel_origin_host ?? '').trim() ||
+    panelHost.value ||
+    '面板地址未提供'
+  const port = form.value.sub_relay_tunnel_port || '—'
+  return `${host}:${port}`
+})
+
+const cnixChecklistRows = computed(() => [
+  { key: 'rule', label: '规则名（建议）', value: 'SUB-PANEL', copyText: 'SUB-PANEL' },
+  { key: 'protocol', label: '协议', value: 'TCP', copyText: 'TCP' },
+  {
+    key: 'host',
+    label: '入口节点 / 地址',
+    value: form.value.sub_relay_tunnel_connect_host || '待填写',
+    copyText: form.value.sub_relay_tunnel_connect_host,
+  },
+  {
+    key: 'port',
+    label: '入口端口',
+    value: form.value.sub_relay_tunnel_connect_port || '待填写',
+    copyText: form.value.sub_relay_tunnel_connect_port,
+  },
+  {
+    key: 'target',
+    label: '目标',
+    value: panelTunnelTarget.value,
+    copyText: panelTunnelTarget.value,
+  },
+  { key: 'enabled', label: '启用状态', value: '启用', copyText: '启用' },
+])
+
+const cnixChecklistText = computed(() =>
+  cnixChecklistRows.value.map((row) => `${row.label}：${row.value}`).join('\n'),
+)
 
 const regenerating = ref(false)
 /** 40 位 [0-9a-zA-Z]：后端只认长度，脚本靠它鉴权，够随机即可 */
@@ -146,7 +303,8 @@ async function loadRows() {
 const statusText = (s) => (s === 'online' ? '在线' : s === 'offline' ? '离线' : '未探测')
 const statusClass = (s) =>
   s === 'online' ? 'sr-status--online' : s === 'offline' ? 'sr-status--offline' : 'sr-status--unknown'
-const modeText = (m) => (m === 'tunnel' ? '隧道' : '直连')
+const modeText = (m) => (m === 'tunnel' ? 'CNIX 隧道' : '直连')
+const certModeText = (m) => (m === 'selfsigned' ? '自签名证书' : '自动 HTTPS')
 const isStale = (row) => !!row?.config_version && row.config_version !== CURRENT_CONFIG_VERSION
 
 /** 最后探测时间：能解析就给相对时间，解析不了原样显示（后端格式变了也不至于空白） */
@@ -249,11 +407,18 @@ async function remove(row) {
   }
 }
 
-// ── 添加弹窗 ──
-const addOpen = ref(false)
-const addStep = ref('form') // form | command
+// ── 新增 / 编辑弹窗 ──
+const relayOpen = ref(false)
+const relayStep = ref('form') // form | command
+const editingId = ref(null)
 const submitting = ref(false)
-const addForm = ref({ addr: '', mode: 'direct', port: '443', note: '' })
+const relayForm = ref({
+  addr: '',
+  mode: 'tunnel',
+  port: '3999',
+  cert_mode: 'acme',
+  note: '',
+})
 const addrError = ref('')
 const portTouched = ref(false)
 const installCommand = ref('')
@@ -269,30 +434,58 @@ function isIp(raw) {
   return s.includes(':') && /^[0-9a-fA-F:.]+$/.test(s)
 }
 const isDomain = (raw) => DOMAIN_RE.test(String(raw || '').trim())
-/** 纯 IP 走 8081（80/443 常被面板自己或别的服务占着），域名走 443（要签证书） */
-const defaultPortFor = (addr) => (isIp(addr) ? '8081' : '443')
+/** 纯 IP 走 8081（80/443 常被面板自己或别的服务占着），域名默认 CNIX 常用端口 3999 */
+const defaultPortFor = (addr) => (isIp(addr) ? '8081' : '3999')
+const canUseSelfSigned = computed(() => isDomain(relayForm.value.addr))
 
-// 地址一改就跟着调默认端口；用户自己改过端口就别覆盖了
+// 地址一改就跟着调默认端口；用户自己改过端口就别覆盖了。IP 不可选自签名证书。
 watch(
-  () => addForm.value.addr,
+  () => relayForm.value.addr,
   (v) => {
-    if (addStep.value !== 'form' || portTouched.value) return
-    addForm.value.port = defaultPortFor(v)
+    if (relayStep.value !== 'form') return
+    if (!portTouched.value) relayForm.value.port = defaultPortFor(v)
+    if (isIp(v) && relayForm.value.cert_mode === 'selfsigned') {
+      relayForm.value.cert_mode = 'acme'
+    }
   },
 )
 
 function openAdd() {
-  addForm.value = { addr: '', mode: 'direct', port: '443', note: '' }
+  editingId.value = null
+  relayForm.value = {
+    addr: '',
+    mode: 'tunnel',
+    port: '3999',
+    cert_mode: 'acme',
+    note: '',
+  }
   addrError.value = ''
   portTouched.value = false
   installCommand.value = ''
-  addStep.value = 'form'
-  addOpen.value = true
+  relayStep.value = 'form'
+  relayOpen.value = true
 }
 
-async function submitAdd() {
+function openEdit(row) {
+  const addr = String(row?.addr ?? '').trim()
+  editingId.value = row?.id ?? null
+  relayForm.value = {
+    addr,
+    mode: row?.mode === 'tunnel' ? 'tunnel' : 'direct',
+    port: row?.port == null || row.port === '' ? defaultPortFor(addr) : String(row.port),
+    cert_mode: row?.cert_mode === 'selfsigned' && isDomain(addr) ? 'selfsigned' : 'acme',
+    note: String(row?.note ?? ''),
+  }
   addrError.value = ''
-  const addr = addForm.value.addr.trim()
+  portTouched.value = true
+  installCommand.value = ''
+  relayStep.value = 'form'
+  relayOpen.value = true
+}
+
+async function submitRelay() {
+  addrError.value = ''
+  const addr = String(relayForm.value.addr || '').trim()
   if (!addr) {
     addrError.value = '地址必填：填 IP 或域名'
     return
@@ -301,37 +494,50 @@ async function submitAdd() {
     addrError.value = '地址要填 IP 或域名，不带 http:// 和路径'
     return
   }
-  if (addForm.value.note.length > 128) {
+  if (String(relayForm.value.note || '').length > 128) {
     toast.error('备注最多 128 个字')
     return
   }
-  const port = Number(addForm.value.port)
+  const port = Number(relayForm.value.port)
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     toast.error('端口要在 1~65535 之间')
     return
   }
+  const certMode =
+    canUseSelfSigned.value && relayForm.value.cert_mode === 'selfsigned' ? 'selfsigned' : 'acme'
+  if (relayForm.value.cert_mode !== certMode) relayForm.value.cert_mode = certMode
+  const payload = {
+    addr,
+    mode: relayForm.value.mode === 'tunnel' ? 'tunnel' : 'direct',
+    port,
+    cert_mode: certMode,
+    note: String(relayForm.value.note || '').trim(),
+  }
+  const isEdit = editingId.value != null
+  let targetId = editingId.value
   submitting.value = true
   try {
-    const created = await adminApi.createSubRelay({
-      addr,
-      mode: addForm.value.mode,
-      port,
-      note: addForm.value.note.trim(),
-    })
+    if (isEdit) {
+      await adminApi.updateSubRelay(targetId, payload)
+    } else {
+      const created = await adminApi.createSubRelay(payload)
+      targetId = created?.id
+    }
     let cmd = ''
-    if (created?.id != null) {
+    if (targetId != null) {
       try {
-        const data = await adminApi.subRelayCommand(created.id)
+        const data = await adminApi.subRelayCommand(targetId)
         cmd = data?.install_command || ''
       } catch {
         // 命令没拿到不挡流程：列表里每行还能再点「复制命令」
       }
     }
     installCommand.value = cmd
-    addStep.value = 'command'
+    relayStep.value = 'command'
     await loadRows()
+    if (isEdit) toast.success('配置已更新，需要重新复制安装命令并执行')
   } catch (e) {
-    toast.error(e?.message || '添加失败')
+    toast.error(e?.message || (isEdit ? '修改失败' : '添加失败'))
   } finally {
     submitting.value = false
   }
@@ -412,7 +618,7 @@ onMounted(() => {
           </div>
 
           <div class="sr-field">
-            <label class="sr-field-label" for="sr-tunnel-port">隧道端口</label>
+            <label class="sr-field-label" for="sr-tunnel-port">面板本机监听端口</label>
             <Input
               id="sr-tunnel-port"
               v-model="form.sub_relay_tunnel_port"
@@ -422,7 +628,176 @@ onMounted(() => {
               placeholder="11919"
               @change="commit('sub_relay_tunnel_port')"
             />
-            <p class="sr-hint">隧道模式的前置机回连面板用这个端口。</p>
+            <p class="sr-hint">面板本机 gost 的监听端口，不是 CNIX 对外入口端口。</p>
+          </div>
+
+          <div class="sr-field sr-field--full">
+            <span class="sr-field-label">隧道回连方式</span>
+            <div class="sr-radios">
+              <label
+                class="sr-radio"
+                :class="{ 'is-active': tunnelConnectMode === 'direct' }"
+              >
+                <input
+                  type="radio"
+                  name="sr-tunnel-connect-mode"
+                  :checked="tunnelConnectMode === 'direct'"
+                  :disabled="loading || tunnelModeSaving"
+                  data-test="tunnel-mode-direct"
+                  @change="setTunnelConnectMode('direct')"
+                />
+                <span class="sr-radio-main">面板直连</span>
+                <span class="sr-radio-desc">
+                  清空 CNIX 入口，前置机直接回连面板域名的本机监听端口
+                </span>
+              </label>
+              <label class="sr-radio" :class="{ 'is-active': tunnelConnectMode === 'cnix' }">
+                <input
+                  type="radio"
+                  name="sr-tunnel-connect-mode"
+                  :checked="tunnelConnectMode === 'cnix'"
+                  :disabled="loading || tunnelModeSaving"
+                  data-test="tunnel-mode-cnix"
+                  @change="setTunnelConnectMode('cnix')"
+                />
+                <span class="sr-radio-main">CNIX 转发（推荐）</span>
+                <span class="sr-radio-desc">
+                  前置机连接 CNIX 入口并自动上报心跳，CNIX TCP 转发到面板本机端口
+                </span>
+              </label>
+            </div>
+            <p class="sr-hint">保存后，已安装的隧道前置机都需要重新复制安装命令并执行。</p>
+          </div>
+
+          <template v-if="tunnelConnectMode === 'cnix'">
+            <div class="sr-field">
+              <label class="sr-field-label" for="sr-connect-host">CNIX 入口地址</label>
+              <Input
+                id="sr-connect-host"
+                v-model="form.sub_relay_tunnel_connect_host"
+                mono
+                data-test="in-connect-host"
+                :disabled="loading"
+                placeholder="cnix.example.com 或 1.2.3.4"
+                @change="commit('sub_relay_tunnel_connect_host')"
+              />
+              <p class="sr-hint">CNIX 规则的入口节点/地址，不带协议、端口和路径。</p>
+            </div>
+
+            <div class="sr-field">
+              <label class="sr-field-label" for="sr-connect-port">CNIX 入口端口</label>
+              <Input
+                id="sr-connect-port"
+                v-model="form.sub_relay_tunnel_connect_port"
+                type="number"
+                data-test="in-connect-port"
+                :disabled="loading"
+                placeholder="18443"
+                @change="commit('sub_relay_tunnel_connect_port')"
+              />
+              <p class="sr-hint">留空 = 沿用面板本机监听端口。</p>
+            </div>
+
+            <div class="sr-field sr-field--full">
+              <label class="sr-field-label" for="sr-origin-host">CNIX 回源目标地址</label>
+              <Input
+                id="sr-origin-host"
+                v-model="form.sub_relay_tunnel_origin_host"
+                mono
+                data-test="in-origin-host"
+                :disabled="loading"
+                placeholder="面板源站公网 IP/域名（不带协议端口）"
+                @change="commit('sub_relay_tunnel_origin_host')"
+              />
+              <p class="sr-hint">
+                仅用于生成 CNIX 清单里的目标地址；留空时回退到面板识别出的只读地址。
+              </p>
+            </div>
+
+            <div class="sr-field sr-field--full">
+              <div class="sr-cnix-guide" data-test="cnix-checklist">
+                <div class="sr-cnix-head">
+                  <div class="sr-cnix-intro">
+                    <h3 class="sr-cnix-title">CNIX 控制台填写清单</h3>
+                    <p class="sr-hint">
+                      CNIX 官方公开 API
+                      当前不能自动创建规则；首次请在 CNIX 控制台创建/核对以下配置。规则就绪后，选择
+                      CNIX 隧道的安装脚本会自动部署 gost、续期证书并每 30 秒上报健康心跳，无需再手工点「测试」。
+                    </p>
+                  </div>
+                  <CopyButton
+                    :text="cnixChecklistText"
+                    label="复制清单"
+                    data-test="copy-cnix-all"
+                  />
+                </div>
+
+                <div class="sr-cnix-list">
+                  <div v-for="row in cnixChecklistRows" :key="row.key" class="sr-cnix-row">
+                    <span class="sr-cnix-label">{{ row.label }}</span>
+                    <code class="sr-cnix-value" :data-test="`cnix-${row.key}`">{{ row.value }}</code>
+                    <CopyButton
+                      :text="row.copyText"
+                      label="复制"
+                      :data-test="`copy-cnix-${row.key}`"
+                    />
+                  </div>
+                </div>
+                <p class="sr-hint sr-cnix-foot">
+                  目标地址优先使用你填写的回源目标地址，留空时使用面板识别出的只读地址；CNIX
+                  请透传到该目标，不要直接映射到 1919。
+                </p>
+              </div>
+            </div>
+          </template>
+
+          <div class="sr-field sr-field--full">
+            <div class="sr-token-head">
+              <label class="sr-field-label" for="sr-dns-cf-token">Cloudflare DNS-01 Token</label>
+              <Badge
+                :variant="dnsCfTokenConfigured ? 'success' : 'info'"
+                dot
+                data-test="dns-token-status"
+              >
+                {{ dnsCfTokenConfigured ? '已配置' : '未配置' }}
+              </Badge>
+            </div>
+            <div class="sr-key">
+              <Input
+                id="sr-dns-cf-token"
+                v-model="dnsCfToken"
+                type="password"
+                mono
+                autocomplete="off"
+                spellcheck="false"
+                data-test="in-dns-cf-token"
+                :disabled="loading || dnsCfTokenSaving"
+                :placeholder="
+                  dnsCfTokenConfigured
+                    ? '留空保持当前 Token，填写新值可覆盖'
+                    : '粘贴 Cloudflare API Token（只写不回显）'
+                "
+              />
+              <Button
+                variant="secondary"
+                size="sm"
+                :loading="dnsCfTokenSaving"
+                :disabled="loading || dnsCfTokenSaving || !dnsCfToken.trim()"
+                data-test="save-dns-token"
+                @click="saveDNSCfToken"
+              >
+                保存 Token
+              </Button>
+            </div>
+            <p class="sr-hint" data-test="dns-token-hint">
+              <template v-if="dnsCfTokenConfigured">
+                已配置：留空复用已保存 Token，填写新值并保存会覆盖；输入内容不会回显。
+              </template>
+              <template v-else>
+                未配置：CNIX 隧道 + 自动 HTTPS 的域名会用它走 DNS-01；Token
+                只写不回显，已有配置时留空复用。
+              </template>
+            </p>
           </div>
 
           <div class="sr-field sr-field--full">
@@ -484,7 +859,10 @@ onMounted(() => {
                 <div class="sr-addr">{{ row.addr }}:{{ row.port }}</div>
                 <div v-if="row.note" class="sr-sub">{{ row.note }}</div>
               </td>
-              <td>{{ modeText(row.mode) }}</td>
+              <td>
+                <div>{{ modeText(row.mode) }}</div>
+                <div class="sr-sub" data-test="row-cert-mode">{{ certModeText(row.cert_mode) }}</div>
+              </td>
               <td>
                 <span class="sr-status" :class="statusClass(row.status)" :title="row.last_error || ''">
                   <span v-if="row.status === 'online'" class="sr-dot" aria-hidden="true">●</span>
@@ -510,6 +888,14 @@ onMounted(() => {
                     @click="copyCommand(row)"
                   >
                     <Icon name="copy" :size="16" /> 复制命令
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    data-test="row-edit"
+                    @click="openEdit(row)"
+                  >
+                    <Icon name="edit" :size="16" /> 编辑
                   </Button>
                   <Button
                     variant="ghost"
@@ -547,19 +933,21 @@ onMounted(() => {
       <p class="sr-hint">对外展示地址留空则沿用面板域名；改完这个地址，新下发的订阅链接立刻跟着变。</p>
     </Card>
 
-    <!-- 添加前置机：填信息 → 拿安装命令 -->
+    <!-- 新增 / 编辑前置机：填信息 → 拿安装命令 -->
     <Modal
-      v-model="addOpen"
-      :title="addStep === 'form' ? '添加前置机' : '安装命令'"
+      v-model="relayOpen"
+      :title="
+        relayStep === 'form' ? (editingId != null ? '编辑前置机' : '添加前置机') : '安装命令'
+      "
       width="min(560px, 92vw)"
       :persistent="submitting"
     >
-      <div v-if="addStep === 'form'" class="sr-stack">
+      <div v-if="relayStep === 'form'" class="sr-stack">
         <div class="sr-field">
           <label class="sr-field-label" for="sr-add-addr">地址</label>
           <Input
             id="sr-add-addr"
-            v-model="addForm.addr"
+            v-model="relayForm.addr"
             mono
             data-test="add-addr"
             placeholder="sub.example.com 或 1.2.3.4"
@@ -572,15 +960,25 @@ onMounted(() => {
         <div class="sr-field">
           <span class="sr-field-label">模式</span>
           <div class="sr-radios">
-            <label class="sr-radio" :class="{ 'is-active': addForm.mode === 'direct' }">
-              <input v-model="addForm.mode" type="radio" value="direct" data-test="mode-direct" />
+            <label class="sr-radio" :class="{ 'is-active': relayForm.mode === 'direct' }">
+              <input
+                v-model="relayForm.mode"
+                type="radio"
+                value="direct"
+                data-test="mode-direct"
+              />
               <span class="sr-radio-main">直连</span>
-              <span class="sr-radio-desc">前置机直接回源到面板 1919</span>
+              <span class="sr-radio-desc">保留旧方式：直接回源面板 1919，不启用 CNIX 心跳</span>
             </label>
-            <label class="sr-radio" :class="{ 'is-active': addForm.mode === 'tunnel' }">
-              <input v-model="addForm.mode" type="radio" value="tunnel" data-test="mode-tunnel" />
-              <span class="sr-radio-main">隧道</span>
-              <span class="sr-radio-desc">1919 连不通时选这个</span>
+            <label class="sr-radio" :class="{ 'is-active': relayForm.mode === 'tunnel' }">
+              <input
+                v-model="relayForm.mode"
+                type="radio"
+                value="tunnel"
+                data-test="mode-tunnel"
+              />
+              <span class="sr-radio-main">CNIX 隧道（默认推荐）</span>
+              <span class="sr-radio-desc">自动安装 gost、续期证书并每 30 秒上报心跳</span>
             </label>
           </div>
         </div>
@@ -589,19 +987,78 @@ onMounted(() => {
           <label class="sr-field-label" for="sr-add-port">端口</label>
           <Input
             id="sr-add-port"
-            v-model="addForm.port"
+            v-model="relayForm.port"
             type="number"
             data-test="add-port"
             @update:model-value="portTouched = true"
           />
-          <p class="sr-hint">纯 IP 默认 8081，域名默认 443（要签证书）。</p>
+          <p class="sr-hint">纯 IP 默认 8081，域名默认 3999（CNIX 常用端口，可直接修改）。</p>
+        </div>
+
+        <div class="sr-field">
+          <span class="sr-field-label">证书模式</span>
+          <div class="sr-radios">
+            <label class="sr-radio" :class="{ 'is-active': relayForm.cert_mode === 'acme' }">
+              <input
+                v-model="relayForm.cert_mode"
+                type="radio"
+                value="acme"
+                data-test="cert-acme"
+              />
+              <span class="sr-radio-main">自动 HTTPS（Let's Encrypt）</span>
+              <span class="sr-radio-desc">
+                {{
+                  relayForm.mode === 'tunnel'
+                    ? 'CNIX 域名走 DNS-01，自动签发并续期'
+                    : '直连沿用 HTTP-01，自动签发并续期'
+                }}
+              </span>
+            </label>
+            <label
+              class="sr-radio"
+              :class="{
+                'is-active': relayForm.cert_mode === 'selfsigned',
+                'is-disabled': !canUseSelfSigned,
+              }"
+              :title="!canUseSelfSigned ? '自签名证书仅支持域名' : ''"
+            >
+              <input
+                v-model="relayForm.cert_mode"
+                type="radio"
+                value="selfsigned"
+                :disabled="!canUseSelfSigned"
+                data-test="cert-selfsigned"
+              />
+              <span class="sr-radio-main">自签名证书（兼容旧配置）</span>
+              <span class="sr-radio-desc">仅域名可选；到期前自动续期</span>
+            </label>
+          </div>
+          <p v-if="isIp(relayForm.addr)" class="sr-hint sr-hint--warning" data-test="cert-ip-hint">
+            当前地址是 IP，无域名证书，前置入口保持原明文 HTTP 模式。
+          </p>
+          <p v-else class="sr-hint">自签名证书仅域名可选；IP 地址保持原明文 HTTP 模式。</p>
+        </div>
+
+        <div
+          v-if="relayForm.cert_mode === 'selfsigned' && canUseSelfSigned"
+          class="sr-cert-note"
+          data-test="selfsigned-info"
+        >
+          <strong class="sr-cert-note-title">自签名证书说明</strong>
+          <ul class="sr-cert-note-list">
+            <li>证书含域名 SAN，客户端可用当前域名完成校验。</li>
+            <li>面板通过 systemd timer 每日检查，到期前自动续签并 reload nginx。</li>
+            <li>
+              浏览器和操作系统默认不信任自签名证书；面板探针仅对该行跳过证书校验。
+            </li>
+          </ul>
         </div>
 
         <div class="sr-field">
           <label class="sr-field-label" for="sr-add-note">备注</label>
           <Input
             id="sr-add-note"
-            v-model="addForm.note"
+            v-model="relayForm.note"
             maxlength="128"
             data-test="add-note"
             placeholder="可选，比如「香港前置」「某客户专用」"
@@ -611,8 +1068,14 @@ onMounted(() => {
 
       <div v-else class="sr-stack">
         <p class="sr-hint">
-          登录 <code class="sr-inline-code">{{ addForm.addr }}</code>，把下面这条命令粘到 root shell 里执行：
-          装 nginx、签证书、写反代规则，跑完这台机器就能拉订阅了。
+          <template v-if="editingId != null">
+            配置已更新。请登录 <code class="sr-inline-code">{{ relayForm.addr }}</code>，
+            重新复制下面安装命令并执行：
+          </template>
+          <template v-else>
+            登录 <code class="sr-inline-code">{{ relayForm.addr }}</code>，把下面这条命令粘到 root
+            shell 里执行：自动装 nginx、证书与 CNIX gost，跑完立即做健康检查并上报在线状态。
+          </template>
         </p>
         <textarea
           class="sr-cmd"
@@ -629,19 +1092,19 @@ onMounted(() => {
 
       <template #footer>
         <div class="sr-modal-actions">
-          <template v-if="addStep === 'form'">
-            <Button variant="secondary" size="sm" @click="addOpen = false">取消</Button>
+          <template v-if="relayStep === 'form'">
+            <Button variant="secondary" size="sm" @click="relayOpen = false">取消</Button>
             <Button
               variant="primary"
               size="sm"
               :loading="submitting"
               data-test="add-submit"
-              @click="submitAdd"
+              @click="submitRelay"
             >
-              添加
+              {{ editingId != null ? '保存' : '添加' }}
             </Button>
           </template>
-          <Button v-else variant="primary" size="sm" data-test="add-done" @click="addOpen = false">
+          <Button v-else variant="primary" size="sm" data-test="add-done" @click="relayOpen = false">
             完成
           </Button>
         </div>
@@ -716,6 +1179,12 @@ onMounted(() => {
   color: var(--text-secondary);
 }
 
+.sr-token-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
 .sr-hint {
   margin: 0;
   font-size: var(--text-xs);
@@ -725,6 +1194,10 @@ onMounted(() => {
 
 .sr-hint--danger {
   color: var(--danger);
+}
+
+.sr-hint--warning {
+  color: var(--warning);
 }
 
 .sr-key {
@@ -737,6 +1210,73 @@ onMounted(() => {
 .sr-key > :first-child {
   flex: 1;
   min-width: 0;
+}
+
+.sr-cnix-guide {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+}
+
+.sr-cnix-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.sr-cnix-intro {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.sr-cnix-title {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--font-semibold);
+  color: var(--text-primary);
+}
+
+.sr-cnix-list {
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-base);
+}
+
+.sr-cnix-row {
+  display: grid;
+  grid-template-columns: minmax(110px, 0.8fr) minmax(0, 1.5fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+}
+
+.sr-cnix-row + .sr-cnix-row {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.sr-cnix-label {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.sr-cnix-value {
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.sr-cnix-foot {
+  padding-top: var(--space-1);
 }
 
 /* ===== 中段：前置机列表 ===== */
@@ -904,6 +1444,15 @@ onMounted(() => {
   border-color: var(--border-strong);
 }
 
+.sr-radio.is-disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.sr-radio.is-disabled:hover {
+  border-color: var(--border-subtle);
+}
+
 /* 原生 radio 藏掉后焦点环也跟着没了：键盘走到这里得看得出来 */
 .sr-radio:focus-within {
   border-color: var(--accent);
@@ -930,6 +1479,30 @@ onMounted(() => {
 .sr-radio-desc {
   font-size: var(--text-xs);
   color: var(--text-muted);
+}
+
+.sr-cert-note {
+  padding: var(--space-3);
+  border: 1px solid var(--warning);
+  border-radius: var(--radius-md);
+  background: var(--warning-muted);
+  color: var(--text-primary);
+}
+
+.sr-cert-note-title {
+  display: block;
+  font-size: var(--text-sm);
+  font-weight: var(--font-semibold);
+}
+
+.sr-cert-note-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: var(--space-2) 0 0;
+  padding-left: 1.25rem;
+  font-size: var(--text-xs);
+  line-height: var(--text-xs-line);
 }
 
 .sr-cmd {
@@ -981,6 +1554,19 @@ onMounted(() => {
 
   .sr-key button {
     flex: 1 1 100%;
+  }
+
+  .sr-cnix-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .sr-cnix-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .sr-cnix-label {
+    grid-column: 1 / -1;
   }
 
   .sr-list-head {
