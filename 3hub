@@ -1161,7 +1161,8 @@ _hub_db_name() {
 # 升级后节点永远显示「已是最新」。
 _sync_bundled_assets() {
     local src_dir="$1" f
-    for f in manifest.json node-install.sh node-agent.sh; do
+    # sub-relay-install.sh.tmpl：前置机安装脚本模板，面板运行时从 shared/assets 读。
+    for f in manifest.json node-install.sh node-agent.sh sub-relay-install.sh.tmpl; do
         [ -f "${src_dir}/${f}" ] || continue
         if [ ! -f "${ASSET_DIR}/${f}" ] || ! cmp -s "${src_dir}/${f}" "${ASSET_DIR}/${f}"; then
             cp -f "${src_dir}/${f}" "${ASSET_DIR}/${f}" && \

@@ -72,7 +72,8 @@ tar xzf "$BUNDLE" -C "$EX" || fail "解压失败"
 
 # ── 1. 必需文件齐全（agent 不在此列：它不随包分发）────────────────
 for f in controlhub-server 3hub schema/schema.sql schema/seed.sql \
-         assets/manifest.json assets/node-install.sh assets/node-agent.sh; do
+         assets/manifest.json assets/node-install.sh assets/node-agent.sh \
+         assets/sub-relay-install.sh.tmpl; do
     [ -f "$EX/$f" ] || fail "包内缺文件：$f"
 done
 ok "包内文件齐全"

@@ -826,6 +826,11 @@ deploy_project() {
         cp -f "${rel}/assets/${f}" "${ASSET_DIR}/${f}"
     done
     chmod +x "${ASSET_DIR}/node-install.sh" "${ASSET_DIR}/node-agent.sh"
+    # 前置机安装脚本模板（4.2.1 起随包分发）：老包没有它就不复制，不阻断安装，
+    # 只是「订阅分发前置入口」的安装命令不可用。
+    if [ -f "${rel}/assets/sub-relay-install.sh.tmpl" ]; then
+        cp -f "${rel}/assets/sub-relay-install.sh.tmpl" "${ASSET_DIR}/sub-relay-install.sh.tmpl" || true
+    fi
 
     success "项目部署完成（v${ver}）"
 }

@@ -85,16 +85,33 @@ func (d *SubRelayDomain) installScriptError(c *gin.Context) {
 	c.Data(http.StatusInternalServerError, "text/plain; charset=utf-8", []byte("[500] install script unavailable"))
 }
 
+// readInstallTemplate 定位并读取安装脚本模板。
+//
+// 资产根（NODE_ASSET_ROOT，生产指向 shared/assets）是第一顺位；找不到再退回
+// ../assets（源码树里 go run ./cmd/server 的工作目录是 server/）。
+// 模板随发布包分发，由 3hub 升级时同步进 shared/assets；任一位置缺失就是部署残缺，
+// 该端点只能 500，不能静默返回半截脚本。
+func readInstallTemplate(assetRoot string) ([]byte, error) {
+	var tried []string
+	for _, root := range []string{strings.TrimSpace(assetRoot), filepath.Join("..", "assets")} {
+		if root == "" {
+			continue
+		}
+		path := filepath.Join(root, subRelayInstallTemplate)
+		raw, err := os.ReadFile(path)
+		if err == nil {
+			return raw, nil
+		}
+		tried = append(tried, path)
+	}
+	return nil, fmt.Errorf("读取安装脚本模板失败（已尝试 %s）", strings.Join(tried, ", "))
+}
+
 // renderInstallScript 读模板并替换全部占位符。
 func (d *SubRelayDomain) renderInstallScript(ctx context.Context, c *gin.Context, relay *SubRelay) (string, error) {
-	root := d.assetRoot
-	if strings.TrimSpace(root) == "" {
-		// 与 routes.go 的资产根一致：server/ 工作目录上一层就是仓库根 assets/。
-		root = filepath.Join("..", "assets")
-	}
-	raw, err := os.ReadFile(filepath.Join(root, subRelayInstallTemplate))
+	raw, err := readInstallTemplate(d.assetRoot)
 	if err != nil {
-		return "", fmt.Errorf("读取安装脚本模板失败: %w", err)
+		return "", err
 	}
 
 	relayKey := d.ensureRelayKey(ctx)

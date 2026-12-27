@@ -108,6 +108,12 @@ archives:
         dst: assets/node-agent.sh
         info:
           mode: 0755
+      # 前置机安装脚本模板：面板 /sub-relay/install.sh 运行时从资产根读它渲染。
+      # 漏了它 = 发布包里该端点 500，前置机装不上（v4.2.0 实测踩过）。
+      - src: assets/sub-relay-install.sh.tmpl
+        dst: assets/sub-relay-install.sh.tmpl
+        info:
+          mode: 0644
 
 checksum:
   name_template: checksums.txt
