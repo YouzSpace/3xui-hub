@@ -737,6 +737,9 @@ func TestSubRelayInstallScript(t *testing.T) {
 			"DOMAIN='relay.example.com'",
 			"PANEL_URL='https://panel.example.com'",
 			"CONFIG_VERSION='v1'",
+			// 直连模式也替换隧道占位符，不留 {{}}：ws / 空 query。
+			"TUNNEL_SCHEME='ws'",
+			"TUNNEL_TLS_QUERY=''",
 			"server_name ${DOMAIN};",
 			"X-Relay-Key",
 			"return 404;",
@@ -748,6 +751,87 @@ func TestSubRelayInstallScript(t *testing.T) {
 		}
 
 		// 渲染后的脚本必须是合法 bash（占位符替换不能破坏语法）。
+		subRelayAssertBashSyntax(t, script)
+	})
+
+	t.Run("隧道 + 域名无证书：回退 ws，query 为空", func(t *testing.T) {
+		// 强制标准证书布局（CERT_DIR 覆盖），标记路径指向不存在目录避免误判宝塔。
+		noBT := filepath.Join(t.TempDir(), "no-bt")
+		t.Setenv("BT_PANEL_MARKER", noBT)
+		t.Setenv("BT_NGINX_MARKER", noBT)
+		t.Setenv("CERT_DIR", t.TempDir())
+
+		cfg := subRelayCfgWithKey()
+		d, store := newSubRelayTestDomain(t, cfg, assets)
+		d.relayUpstreamHost = "panel.example.com"
+		token := strings.Repeat("d", 40)
+		store.put(SubRelay{ID: 1, Addr: "relay.example.com", Mode: "tunnel", Port: 443,
+			Status: "unknown", InstallToken: token})
+		r := subRelayTestRouter(d)
+
+		w := subRelayRawCall(t, r, http.MethodGet, "/sub-relay/install.sh?t="+token)
+		if w.Code != http.StatusOK {
+			t.Fatalf("脚本端点应 200，实际 %d", w.Code)
+		}
+		script := w.Body.String()
+		if strings.Contains(script, "{{") {
+			t.Fatalf("仍有未替换的占位符: %s", subRelayFirstPlaceholder(script))
+		}
+		for _, want := range []string{
+			"MODE='tunnel'",
+			"TUNNEL_HOST='panel.example.com'",
+			"TUNNEL_SCHEME='ws'",
+			"TUNNEL_TLS_QUERY=''",
+			"-F \"relay+${TUNNEL_SCHEME}://relay:${TUNNEL_SECRET}@${TUNNEL_HOST}:${TUNNEL_PORT}${TUNNEL_TLS_QUERY}\"",
+		} {
+			if !strings.Contains(script, want) {
+				t.Errorf("隧道脚本（无证书）缺少 %q", want)
+			}
+		}
+		subRelayAssertBashSyntax(t, script)
+	})
+
+	t.Run("隧道 + 域名有面板证书：wss + ?secure=true", func(t *testing.T) {
+		noBT := filepath.Join(t.TempDir(), "no-bt")
+		t.Setenv("BT_PANEL_MARKER", noBT)
+		t.Setenv("BT_NGINX_MARKER", noBT)
+		certDir := t.TempDir()
+		// 标准布局：<certDir>/<域名>.pem + <域名>.key，两个文件非空才算有证书。
+		if err := os.WriteFile(filepath.Join(certDir, "panel.example.com.pem"), []byte("dummy-cert\n"), 0o600); err != nil {
+			t.Fatalf("写测试证书失败: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(certDir, "panel.example.com.key"), []byte("dummy-key\n"), 0o600); err != nil {
+			t.Fatalf("写测试私钥失败: %v", err)
+		}
+		t.Setenv("CERT_DIR", certDir)
+
+		cfg := subRelayCfgWithKey()
+		d, store := newSubRelayTestDomain(t, cfg, assets)
+		d.relayUpstreamHost = "panel.example.com"
+		token := strings.Repeat("e", 40)
+		store.put(SubRelay{ID: 1, Addr: "relay.example.com", Mode: "tunnel", Port: 443,
+			Status: "unknown", InstallToken: token})
+		r := subRelayTestRouter(d)
+
+		w := subRelayRawCall(t, r, http.MethodGet, "/sub-relay/install.sh?t="+token)
+		if w.Code != http.StatusOK {
+			t.Fatalf("脚本端点应 200，实际 %d", w.Code)
+		}
+		script := w.Body.String()
+		if strings.Contains(script, "{{") {
+			t.Fatalf("仍有未替换的占位符: %s", subRelayFirstPlaceholder(script))
+		}
+		for _, want := range []string{
+			"MODE='tunnel'",
+			"TUNNEL_HOST='panel.example.com'",
+			"TUNNEL_SCHEME='wss'",
+			"TUNNEL_TLS_QUERY='?secure=true'",
+			"-F \"relay+${TUNNEL_SCHEME}://relay:${TUNNEL_SECRET}@${TUNNEL_HOST}:${TUNNEL_PORT}${TUNNEL_TLS_QUERY}\"",
+		} {
+			if !strings.Contains(script, want) {
+				t.Errorf("隧道脚本（有证书）缺少 %q", want)
+			}
+		}
 		subRelayAssertBashSyntax(t, script)
 	})
 
@@ -772,8 +856,13 @@ func TestSubRelayInstallScript(t *testing.T) {
 			"UPSTREAM='http://127.0.0.1:9919'",
 			"TUNNEL_HOST='203.0.113.10'",
 			"TUNNEL_PORT='11919'",
+			"TUNNEL_SECRET='" + subRelayTestKey + "'",
+			// IP 主机没有域名证书 → 回退明文 ws，query 为空。
+			"TUNNEL_SCHEME='ws'",
+			"TUNNEL_TLS_QUERY=''",
 			"DOMAIN=''",
-			"relay+ws://${TUNNEL_HOST}:${TUNNEL_PORT}",
+			// 隧道必须带认证：服务端（面板侧 gost）要求 relay:<密钥>，不带就 401。
+			"-F \"relay+${TUNNEL_SCHEME}://relay:${TUNNEL_SECRET}@${TUNNEL_HOST}:${TUNNEL_PORT}${TUNNEL_TLS_QUERY}\"",
 			"node-bin/gost-linux-",
 			"listen ${LISTEN_PORT};",
 			"LISTEN_PORT='8081'",

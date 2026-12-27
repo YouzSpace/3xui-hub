@@ -9,7 +9,8 @@
 #
 # 幂等：重跑覆盖同一个 conf、证书已存在就跳过 certbot、gost unit 直接重启。
 # 模板占位符（面板渲染时全部替换）：{{PANEL_URL}} {{RELAY_KEY}} {{MODE}} {{UPSTREAM}}
-# {{LISTEN_PORT}} {{DOMAIN}} {{CONFIG_VERSION}} {{TUNNEL_HOST}} {{TUNNEL_PORT}}
+# {{LISTEN_PORT}} {{DOMAIN}} {{CONFIG_VERSION}} {{TUNNEL_HOST}} {{TUNNEL_PORT}} {{TUNNEL_SECRET}}
+# {{TUNNEL_SCHEME}} {{TUNNEL_TLS_QUERY}}
 set -euo pipefail
 
 PANEL_URL='{{PANEL_URL}}'
@@ -21,6 +22,12 @@ DOMAIN='{{DOMAIN}}'
 CONFIG_VERSION='{{CONFIG_VERSION}}'
 TUNNEL_HOST='{{TUNNEL_HOST}}'
 TUNNEL_PORT='{{TUNNEL_PORT}}'
+# 隧道认证密码：面板侧 gost 服务端要求 relay:<密码>，密码就是订阅分发密钥（不新增配置）。
+TUNNEL_SECRET='{{TUNNEL_SECRET}}'
+# 隧道 gost 客户端连接方式：面板侧有该域名证书时服务端监听 wss，客户端必须用 relay+wss://
+# 并带 ?secure=true 校验证书；无证书（IP / 证书未签发）回退 relay+ws://。
+TUNNEL_SCHEME='{{TUNNEL_SCHEME}}'
+TUNNEL_TLS_QUERY='{{TUNNEL_TLS_QUERY}}'
 
 LOG_FILE='/var/log/sub-relay-install.log'
 CONF_DIR='/etc/nginx/conf.d'
@@ -109,6 +116,8 @@ setup_gost() {
   [ -n "$GOST_ARCH" ] || die "不支持的 CPU 架构: $(uname -m)"
   [ -n "$TUNNEL_HOST" ] || die '隧道模式缺少面板地址'
   [ -n "$TUNNEL_PORT" ] || die '隧道模式缺少面板隧道端口'
+  [ -n "$TUNNEL_SECRET" ] || die '隧道模式缺少订阅分发密钥（面板侧未配置订阅分发密钥）'
+  [ -n "$TUNNEL_SCHEME" ] || die '隧道模式缺少连接协议（TUNNEL_SCHEME 为空，疑似安装脚本渲染异常）'
 
   local url tmp bin
   url="${PANEL_URL%/}/node-bin/gost-linux-${GOST_ARCH}"
@@ -142,7 +151,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/gost -L tcp://127.0.0.1:9919/${TUNNEL_HOST}:1919 -F relay+ws://${TUNNEL_HOST}:${TUNNEL_PORT}
+ExecStart=/usr/local/bin/gost -L tcp://127.0.0.1:9919/${TUNNEL_HOST}:1919 -F "relay+${TUNNEL_SCHEME}://relay:${TUNNEL_SECRET}@${TUNNEL_HOST}:${TUNNEL_PORT}${TUNNEL_TLS_QUERY}"
 Restart=always
 RestartSec=3
 LimitNOFILE=1048576

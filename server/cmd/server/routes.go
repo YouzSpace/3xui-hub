@@ -13,7 +13,9 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -259,7 +261,7 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	// 节点资产（公开，无鉴权）。默认路径对齐 NewAssetHandler 的空默认（../assets）：
 	// 资产自持在发布仓根目录 assets/（Xray 内核 zip + agent 二进制 + 安装脚本），
 	// 相对 server/ 工作目录一层 .. 即可定位。历史默认 storage/app/node-bin 是错的（少了 xray 且多套 node-bin）。
-	assetRoot := envOr("NODE_ASSET_ROOT", filepath.Join("..", "assets"))
+	assetRoot := assetRootPath()
 	geoRoot := envOr("NODE_GEO_ROOT", filepath.Join("..", "assets", "geo"))
 	assetHandler := nodeapi.NewAssetHandler(assetRoot, geoRoot)
 	assetHandler.RegisterRoutes(r)
@@ -605,6 +607,85 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	})
 
 	return wsServer, mailDomain, relaySettings, subHandler, subRelayDomain
+}
+
+// assetRootPath 是资产目录（发布仓根 assets/）的定位规则：NODE_ASSET_ROOT 覆盖，缺省 ../assets。
+//
+// 资产分发（nodeapi）与面板侧 gost 服务端必须用同一个目录：一个写缓存、另一个读缓存，
+// 路径不一致就会「刚下载完又去下载一遍」或者解压不到文件。
+func assetRootPath() string {
+	return envOr("NODE_ASSET_ROOT", filepath.Join("..", "assets"))
+}
+
+// subRelayTunnelCounter 返回「有多少台隧道模式前置机」的查询器（给面板侧 gost 服务端用）。
+//
+// sub_relays 是 admin 域的表，subscription 不能 import admin（admin 反过来引本包），
+// 所以按「一个函数」注入。查询失败（表还没建好 / 数据库抖动）不在这一层吞掉：
+// 监督器按「没有隧道前置机」处理并下轮重试，日志也由它统一限频。
+func subRelayTunnelCounter(db *sql.DB) func(context.Context) (int, error) {
+	if db == nil {
+		return nil
+	}
+	return func(ctx context.Context) (int, error) {
+		var n int
+		if err := db.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM sub_relays WHERE mode = 'tunnel'").Scan(&n); err != nil {
+			return 0, err
+		}
+		return n, nil
+	}
+}
+
+// subRelaySourceAllowlist 返回 1919 来源白名单的查询器（sub_relays 全部 addr）。
+//
+// 与 RelaySupervisor 的白名单判定配套：只放行回环 + 列表里的地址（IP 或域名，域名由
+// 监听器侧解析并缓存）。查询失败由监听器 fail-closed（非回环拒绝）；db 为空返回 nil（不启用）。
+func subRelaySourceAllowlist(db *sql.DB) subscription.RelaySourceAllowlistFunc {
+	if db == nil {
+		return nil
+	}
+	return func(ctx context.Context) ([]string, error) {
+		rows, err := db.QueryContext(ctx, "SELECT addr FROM sub_relays")
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var addrs []string
+		for rows.Next() {
+			var addr string
+			if err := rows.Scan(&addr); err != nil {
+				return nil, err
+			}
+			addrs = append(addrs, addr)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return addrs, nil
+	}
+}
+
+// tunnelHostFromEnv 返回隧道对外主机（前置机安装参数 TUNNEL_HOST），与 admin 的
+// upstreamHost 同口径：SUB_RELAY_UPSTREAM_HOST → APP_URL 主机 → 127.0.0.1。
+// 面板侧 gost 服务端用它判断有没有该域名的证书（决定 wss / ws）。
+func tunnelHostFromEnv() string {
+	if h := strings.TrimSpace(os.Getenv("SUB_RELAY_UPSTREAM_HOST")); h != "" {
+		if strings.Contains(h, "://") {
+			if u, err := url.Parse(h); err == nil && u.Hostname() != "" {
+				return u.Hostname()
+			}
+		}
+		if host, _, err := net.SplitHostPort(h); err == nil && host != "" {
+			return host
+		}
+		return h
+	}
+	if base := strings.TrimSpace(os.Getenv("APP_URL")); base != "" {
+		if u, err := url.Parse(base); err == nil && u.Hostname() != "" {
+			return u.Hostname()
+		}
+	}
+	return "127.0.0.1"
 }
 
 // queueJobTimeout 读 QUEUE_JOB_TIMEOUT_MINUTES（分钟，缺省 5）。

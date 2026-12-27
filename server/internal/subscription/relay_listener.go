@@ -45,6 +45,8 @@ type RelayListener struct {
 	settings *RelaySettings
 	handler  *Handler
 	logger   *log.Logger
+	// sources 是来源 IP 白名单判定器；nil = 不做来源限制（旧行为）。
+	sources *relaySourceGuard
 
 	mu     sync.Mutex
 	ln     net.Listener
@@ -58,6 +60,13 @@ func NewRelayListener(addr string, settings *RelaySettings, h *Handler, logger *
 		logger = log.Default()
 	}
 	return &RelayListener{addr: addr, settings: settings, handler: h, logger: logger}
+}
+
+// newRelayListenerWithGuard 构造带来源白名单的监听器；sources 为 nil 时等价 NewRelayListener。
+func newRelayListenerWithGuard(addr string, settings *RelaySettings, h *Handler, logger *log.Logger, sources *relaySourceGuard) *RelayListener {
+	l := NewRelayListener(addr, settings, h, logger)
+	l.sources = sources
+	return l
 }
 
 // Start 开始监听；net.Listen 失败时把 error 交给调用方（监督器负责记日志并下轮重试）。
@@ -153,12 +162,34 @@ func (l *RelayListener) engine() http.Handler {
 	r.RedirectFixedPath = false
 	r.HandleMethodNotAllowed = false
 
-	r.GET("/api/sub/:token", l.keyGuard(), l.showSubscription)
+	// 中间件顺序固定：先来源 IP 白名单，再 X-Relay-Key —— 被来源拒的请求
+	// 不会走到 key 校验，响应只暴露来源错误，不泄露 key 是否正确。
+	r.GET("/api/sub/:token", l.sourceGuard(), l.keyGuard(), l.showSubscription)
 	r.NoRoute(func(c *gin.Context) {
 		c.Header("Content-Type", "text/plain; charset=UTF-8")
 		c.String(http.StatusNotFound, "[404] not found\n")
 	})
 	return r
+}
+
+// sourceGuard 校验请求来源 IP 白名单（在 keyGuard 之前）。
+//
+// 只放行回环与本机配置的前置机地址（sub_relays.addr）；白名单查询出错时
+// fail-closed（非回环一律拒）。sources == nil 时直接放行，保持旧行为。
+func (l *RelayListener) sourceGuard() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if l.sources == nil {
+			c.Next()
+			return
+		}
+		if !l.sources.allowed(c.Request.Context(), c.Request.RemoteAddr) {
+			c.Header("Content-Type", "text/plain; charset=UTF-8")
+			c.String(http.StatusForbidden, relaySourceDenyBody)
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
 }
 
 // keyGuard 校验 X-Relay-Key。
@@ -192,23 +223,53 @@ func (l *RelayListener) showSubscription(c *gin.Context) {
 	l.handler.Show(c)
 }
 
+// RelaySupervisorOptions 是 1919 监督器的装配参数（对齐 GostServerOptions 风格）。
+type RelaySupervisorOptions struct {
+	// Settings 提供总开关与监听地址（订阅分发设置缓存）。
+	Settings *RelaySettings
+	// Handler 是订阅 Handler（输出与 8080 逐字节一致）。
+	Handler *Handler
+	// Logger 为空用标准日志。
+	Logger *log.Logger
+	// SourceAllowlist 返回 sub_relays.addr 原始字符串（IP 或域名），
+	// 由 routes.go 注入 SQL 查询（subscription 包不 import admin）。
+	// 为 nil 时不做来源 IP 限制（未接线/测试兼容，保持旧行为）；
+	// 返回空列表时只放行回环；返回错误时 fail-closed（非回环一律拒）。
+	SourceAllowlist RelaySourceAllowlistFunc
+	// LookupHost 解析白名单里的域名（测试注入用）；nil 用 net.DefaultResolver.LookupHost。
+	LookupHost func(ctx context.Context, host string) ([]string, error)
+}
+
 // RunRelaySupervisor 按固定间隔 reconcile 1919 监听器的启停，直到 ctx 结束。
+//
+// 薄包装：等价于 RunRelaySupervisorWithOptions 且不启用来源 IP 白名单（旧行为）。
+func RunRelaySupervisor(ctx context.Context, settings *RelaySettings, h *Handler, logger *log.Logger) {
+	RunRelaySupervisorWithOptions(ctx, RelaySupervisorOptions{
+		Settings: settings,
+		Handler:  h,
+		Logger:   logger,
+	})
+}
+
+// RunRelaySupervisorWithOptions 按固定间隔 reconcile 1919 监听器的启停，直到 ctx 结束。
 //
 // 间隔读 SUB_RELAY_RECHECK_SECONDS（秒，<=0 / 非法 → 5 秒）。
 // 监听失败只记日志，下一轮继续重试；ctx.Done 时停掉监听再返回。
-func RunRelaySupervisor(ctx context.Context, settings *RelaySettings, h *Handler, logger *log.Logger) {
+func RunRelaySupervisorWithOptions(ctx context.Context, opts RelaySupervisorOptions) {
+	logger := opts.Logger
 	if logger == nil {
 		logger = log.Default()
 	}
-	if settings == nil || h == nil {
+	if opts.Settings == nil || opts.Handler == nil {
 		logger.Printf("订阅中继监督器未启动：设置或订阅 Handler 为空")
 		return
 	}
 	sup := &relaySupervisor{
-		settings: settings,
-		handler:  h,
+		settings: opts.Settings,
+		handler:  opts.Handler,
 		logger:   logger,
 		interval: relayRecheckInterval(),
+		sources:  newRelaySourceGuard(opts.SourceAllowlist, opts.LookupHost, logger),
 	}
 	sup.run(ctx)
 }
@@ -219,6 +280,8 @@ type relaySupervisor struct {
 	handler  *Handler
 	logger   *log.Logger
 	interval time.Duration
+	// sources 是来源 IP 白名单判定器；nil = 不启用来源限制。监听器重启时沿用同一份缓存。
+	sources *relaySourceGuard
 
 	current *RelayListener
 	curAddr string
@@ -258,7 +321,7 @@ func (s *relaySupervisor) reconcile(ctx context.Context) {
 		s.stopCurrent("监听地址变更 → "+addr, context.Background())
 	}
 
-	listener := NewRelayListener(addr, s.settings, s.handler, s.logger)
+	listener := newRelayListenerWithGuard(addr, s.settings, s.handler, s.logger, s.sources)
 	if err := listener.Start(); err != nil {
 		s.logger.Printf("订阅中继监听 %s 失败: %v（%s 后重试）", addr, err, s.interval)
 		return

@@ -128,8 +128,26 @@ func main() {
 
 	// 订阅分发前置入口（1919）：按 site_configs 的 sub_relay_enabled / sub_relay_listen
 	// 动态起停监听器。默认关闭 = 不监听任何新端口，行为与升级前完全一致；
-	// 关总开关 5 秒内停止监听。1919 只看 X-Relay-Key，不看 sub_panel_enabled。
-	go subscription.RunRelaySupervisor(ctx, relaySettings, subHandler, log.Default())
+	// 关总开关 5 秒内停止监听。1919 先校验来源 IP 白名单（回环 + sub_relays 里的地址），
+	// 再看 X-Relay-Key（不看 sub_panel_enabled）。
+	go subscription.RunRelaySupervisorWithOptions(ctx, subscription.RelaySupervisorOptions{
+		Settings:        relaySettings,
+		Handler:         subHandler,
+		Logger:          log.Default(),
+		SourceAllowlist: subRelaySourceAllowlist(db),
+	})
+
+	// 面板侧 gost 服务端（前置机隧道模式）：总开关打开且存在 mode='tunnel' 的前置机时，
+	// 准备 gost 二进制并用 YAML 配置（gost -C）启动隧道服务端（认证 + 固定转发本机 1919，
+	// 面板域名证书存在时自动 wss）；进程退出自动重拉（带退避），不需要时停掉。
+	// 非 linux 面板只记一条日志、什么都不做。
+	go subscription.RunGostServerSupervisor(ctx, subscription.GostServerOptions{
+		Settings:     relaySettings,
+		AssetRoot:    assetRootPath(),
+		TunnelRelays: subRelayTunnelCounter(db),
+		TunnelHost:   tunnelHostFromEnv(),
+		Logger:       log.Default(),
+	})
 
 	// 前置机状态探测：每 60s 探测全部前置机（/api/sub/__probe，期望 [404]），写回 status/config_version。
 	if subRelayDomain != nil {

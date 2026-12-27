@@ -25,6 +25,8 @@ import (
 	"strconv"
 	"strings"
 
+	"controlhub-server/internal/subscription"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -109,6 +111,10 @@ func (d *SubRelayDomain) renderInstallScript(ctx context.Context, c *gin.Context
 	// 直连：前置机 nginx 直接回源面板 1919；隧道：回源本机 gost:9919。
 	upstream := "http://" + net.JoinHostPort(host, strconv.Itoa(d.panelListenPort(ctx)))
 	tunnelHost, tunnelPort := "", ""
+	// 隧道 gost 客户端连接方式：面板侧服务端在有该域名证书时用 wss 监听，
+	// 客户端也必须用 relay+wss://（并校验证书，?secure=true），否则明文 ws 握手中断（实测）。
+	// 直连模式也替换成 ws / 空串，不留未替换占位符。
+	tunnelScheme, tunnelTLSQuery := "ws", ""
 	if mode == subRelayModeTunnel {
 		upstream = "http://" + net.JoinHostPort("127.0.0.1", "9919")
 		tunnelHost = host
@@ -117,6 +123,9 @@ func (d *SubRelayDomain) renderInstallScript(ctx context.Context, c *gin.Context
 			port = d.settings.TunnelPort(ctx)
 		}
 		tunnelPort = strconv.Itoa(port)
+		if _, _, ok := subscription.ResolveTunnelTLS(tunnelHost); ok {
+			tunnelScheme, tunnelTLSQuery = "wss", "?secure=true"
+		}
 	}
 
 	// IP 地址没有证书可签（certbot 只认域名）：地址是 IP 时 DOMAIN 留空，
@@ -136,6 +145,11 @@ func (d *SubRelayDomain) renderInstallScript(ctx context.Context, c *gin.Context
 		"{{CONFIG_VERSION}}", subRelayShellQuote(subRelayConfigVersion),
 		"{{TUNNEL_HOST}}", subRelayShellQuote(tunnelHost),
 		"{{TUNNEL_PORT}}", subRelayShellQuote(tunnelPort),
+		// 隧道认证密码 = 共享密钥：面板侧 gost 服务端启动参数是 relay:<key>@…，
+		// 前置机 gost 客户端必须带同一对凭据，否则服务端回 unauthorized（实测）。
+		"{{TUNNEL_SECRET}}", subRelayShellQuote(relayKey),
+		"{{TUNNEL_SCHEME}}", subRelayShellQuote(tunnelScheme),
+		"{{TUNNEL_TLS_QUERY}}", subRelayShellQuote(tunnelTLSQuery),
 	)
 	out := replacer.Replace(string(raw))
 	if strings.Contains(out, "{{") {

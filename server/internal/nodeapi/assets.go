@@ -381,6 +381,58 @@ func findGostAsset(manifest map[string]json.RawMessage, arch string) *manifestAs
 	return nil
 }
 
+// GostAsset 是 gost 分发条目（manifest gost 段的一行）的导出视图。
+//
+// 面板侧的 gost 服务端托管（subscription 包）与 /node-bin/gost-linux-<arch> 共用同一份
+// 清单解析：格式只有一处实现，不会出现「分发按新格式、托管还读旧格式」的漂移。
+type GostAsset struct {
+	Arch   string
+	File   string
+	SHA256 string
+	Size   int64
+	URL    string
+}
+
+// GostManifestArch 把运行时 GOARCH 映射成 manifest 的 arch 键
+// （amd64 → linux-64，arm64 → linux-arm64）。
+func GostManifestArch(goarch string) (string, bool) {
+	arch, ok := gostArchMap[goarch]
+	return arch, ok
+}
+
+// LoadGostAsset 读 manifest.json，返回 gost.default 版本下 goarch 对应的条目。
+//
+// 出错一律返回 error（调用方只记日志、下轮重试）：清单缺失/损坏/没有该 arch 都不能
+// 当作「不需要 gost」静默跳过。
+func LoadGostAsset(manifestPath, goarch string) (*GostAsset, error) {
+	arch, ok := GostManifestArch(goarch)
+	if !ok {
+		return nil, fmt.Errorf("不支持的 CPU 架构 %q（gost 只有 amd64 / arm64）", goarch)
+	}
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return nil, fmt.Errorf("读取资产清单失败: %w", err)
+	}
+	var manifest map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		return nil, fmt.Errorf("资产清单格式错误: %w", err)
+	}
+	asset := findGostAsset(manifest, arch)
+	if asset == nil {
+		return nil, fmt.Errorf("资产清单缺 gost 条目（arch=%s）", arch)
+	}
+	if strings.TrimSpace(asset.SHA256) == "" {
+		return nil, fmt.Errorf("资产清单的 gost 条目缺 sha256（arch=%s）", arch)
+	}
+	return &GostAsset{
+		Arch:   asset.Arch,
+		File:   asset.File,
+		SHA256: asset.SHA256,
+		Size:   asset.Size,
+		URL:    asset.URL,
+	}, nil
+}
+
 // serveVerified 复刻「文件存在 + sha256 复验」后再下发。
 func (h *AssetHandler) serveVerified(c *gin.Context, filePath string, asset *manifestAsset, contentType, missingMsg, checksumMsg string) {
 	if info, err := os.Stat(filePath); err != nil || info.IsDir() {
@@ -441,18 +493,27 @@ func localAssetMatches(filePath, wantSHA string) bool {
 	return wantSHA != "" && strings.EqualFold(sum, wantSHA)
 }
 
-// fetchRemoteAsset 从 asset.URL 下载资产（agent 二进制 / 内核 zip 共用）并缓存到本地原路径。
-//
-// 边下边算 sha256，只有与 manifest 一致才写盘：临时文件 + 原子 rename，
-// 中途失败或内容不符都不会留下半截缓存（后续请求照旧走本地 serveVerified）。
+// fetchRemoteAsset 从 asset.URL 下载资产（agent 二进制 / 内核 zip / gost 压缩包共用）
+// 并缓存到本地原路径。
 func (h *AssetHandler) fetchRemoteAsset(asset *manifestAsset, target string) error {
-	req, err := http.NewRequest(http.MethodGet, asset.URL, nil)
+	return FetchRemoteAsset(h.httpClient, asset.URL, asset.SHA256, target)
+}
+
+// FetchRemoteAsset 下载 url 到 target 并校验 sha256，失败不落盘。
+//
+// 边下边算 sha256，只有与期望值一致才写盘：临时文件 + 原子 rename，
+// 中途失败或内容不符都不会留下半截缓存（后续请求照旧走本地 serveVerified）。
+//
+// 导出原因：面板自身作为客户端时也要下载资产 —— 托管 gost 服务端（subscription 包）
+// 必须和分发走同一套「校验不过绝不落盘」的实现，不能各写一份。
+func FetchRemoteAsset(client *http.Client, url, wantSHA, target string) error {
+	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
 		return fmt.Errorf("download asset from upstream failed: %w", err)
 	}
 	req.Header.Set("User-Agent", "ControlHub-Asset/1.0")
 
-	cli := h.httpClient
+	cli := client
 	if cli == nil {
 		cli = newAssetHTTPClient()
 	}
@@ -489,7 +550,7 @@ func (h *AssetHandler) fetchRemoteAsset(asset *manifestAsset, target string) err
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("cache asset failed: %w", err)
 	}
-	if sum := hex.EncodeToString(hash.Sum(nil)); !strings.EqualFold(sum, asset.SHA256) {
+	if sum := hex.EncodeToString(hash.Sum(nil)); !strings.EqualFold(sum, wantSHA) {
 		_ = os.Remove(tmpPath)
 		return errAssetChecksum
 	}
