@@ -111,8 +111,30 @@ func ClientKey(method, uuid string) string {
 //     就握不上手（本机实测：只给用户 PSK → curl 8 秒超时，零字节）。
 //   - 单凭据（传统 AEAD / 单用户 2022）：base64(method:password)，历史口径不动。
 func UserInfo(method, password, clientPSK string) string {
+	return userInfo(method, password, clientPSK, false)
+}
+
+// UserInfoForShadowrocket 拼 Shadowrocket 兼容的 ss userinfo。
+//
+// Shadowrocket 不会解码 SIP022 userinfo 里的百分号转义：%2B / %2F / %3D 会被它
+// 原样当作密钥字符，导致 TCP 能连通但 SS-2022 认证失败（3x-ui #7146/#7148 同口径）。
+// 它认的是 SIP002 的 base64url 形态，所以这里返回
+// base64.RawURLEncoding("method:服务端PSK:用户PSK")（单凭据时去掉用户 PSK 段）。
+// 仅 Shadowrocket 订阅走这里；其它客户端继续使用标准 SIP022 的 UserInfo。
+func UserInfoForShadowrocket(method, password, clientPSK string) string {
+	return userInfo(method, password, clientPSK, true)
+}
+
+func userInfo(method, password, clientPSK string, shadowrocket bool) string {
 	if Is2022(method) {
-		// 2022 必须明文百分号编码（3x-ui / SIP022 同口径），base64 会让客户端解不出密钥。
+		if shadowrocket {
+			plain := method + ":" + password
+			if clientPSK != "" {
+				plain += ":" + clientPSK
+			}
+			return base64.RawURLEncoding.EncodeToString([]byte(plain))
+		}
+		// 2022 标准形态必须明文百分号编码（3x-ui / SIP022 同口径），base64 会让标准客户端解不出密钥。
 		if clientPSK == "" {
 			return escape(method) + ":" + escape(password)
 		}

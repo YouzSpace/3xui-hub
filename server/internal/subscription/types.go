@@ -19,6 +19,12 @@ const (
 	FormatClash   Format = "clash"
 	FormatSingbox Format = "singbox"
 	FormatSurge   Format = "surge"
+
+	// FormatShadowrocket 是 Shadowrocket 专用的 base64 订阅变体：正文仍是 Xray
+	// 链接列表的 base64，唯一差异是 SS-2022 的 userinfo 用 base64url 编码
+	// （Shadowrocket 不解 SIP022 的百分号转义，3x-ui #7146/#7148 同口径）。
+	// 只由 UA 自动选择，不通过查询参数对外开放；缓存键与 FormatBase64 分开。
+	FormatShadowrocket Format = "shadowrocket"
 )
 
 // Error 是订阅生成业务异常（对应 PHP 的 SubscriptionException）：

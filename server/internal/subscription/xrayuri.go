@@ -40,6 +40,13 @@ const minMLKEMVersion = "26.9.8"
 //
 // 导出给 driver/xray.SubscriptionURIs 复用（2026-11-22 合并：订阅链接唯一真相源）。
 func XrayInboundURI(node Node, inbound XrayInbound, user *User, host string) string {
+	return xrayInboundURI(node, inbound, user, host, false)
+}
+
+// xrayInboundURI 是带客户端兼容开关的内部实现：shadowrocket 为 true 时仅
+// SS-2022 的 userinfo 改用 Shadowrocket 认得的 base64url 形式，其它协议与默认
+// 路径保持逐字节不变。
+func xrayInboundURI(node Node, inbound XrayInbound, user *User, host string, shadowrocket bool) string {
 	switch inbound.Protocol {
 	case "vless":
 		return xrayVlessURI(node, inbound, user, host)
@@ -49,7 +56,7 @@ func XrayInboundURI(node Node, inbound XrayInbound, user *User, host string) str
 		return xrayTrojanURI(node, inbound, user, host)
 	case "shadowsocks":
 		// SS-2022 多用户时链接按用户生成（每用户 PSK 不同），单凭据时同协议用户共用
-		return xraySSURI(node, inbound, user, host)
+		return xraySSURI(node, inbound, user, host, shadowrocket)
 	case "hysteria":
 		return xrayHysteriaURI(node, inbound, user, host)
 	default:
@@ -471,7 +478,9 @@ func xrayHopPorts(stream any) string {
 // 单凭据（传统 AEAD）：密码在入站侧，同协议用户共用同一链接，base64(method:password)。
 // SS-2022 多用户：每用户一条，userinfo 是明文 method:服务端PSK:用户PSK（SIP022；
 // 本机实测只给用户 PSK 客户端握不上手）。
-func xraySSURI(node Node, inbound XrayInbound, user *User, host string) string {
+// Shadowrocket 不解 SIP022 userinfo 里的百分号转义，此时改用它认得的 base64url
+// 形态（ss2022.UserInfoForShadowrocket），其它格式仍走标准 UserInfo。
+func xraySSURI(node Node, inbound XrayInbound, user *User, host string, shadowrocket bool) string {
 	settings := decodeJSONAny(inbound.Settings)
 	method := jsonFieldString(settings, "method")
 	if method == "" {
@@ -483,11 +492,17 @@ func xraySSURI(node Node, inbound XrayInbound, user *User, host string) string {
 	if user != nil {
 		clientPSK = ss2022.ClientKey(method, user.UUID)
 	}
+	userInfo := func(psk string) string {
+		if shadowrocket {
+			return ss2022.UserInfoForShadowrocket(method, password, psk)
+		}
+		return ss2022.UserInfo(method, password, psk)
+	}
 	if clientPSK == "" || password == "" {
-		return "ss://" + ss2022.UserInfo(method, password, "") + "@" + xrayURIHostPort(host, subscriptionPort(inbound)) +
+		return "ss://" + userInfo("") + "@" + xrayURIHostPort(host, subscriptionPort(inbound)) +
 			"#" + rawurlencode(inboundLabel(node, inbound))
 	}
-	return "ss://" + ss2022.UserInfo(method, password, clientPSK) + "@" + xrayURIHostPort(host, subscriptionPort(inbound)) +
+	return "ss://" + userInfo(clientPSK) + "@" + xrayURIHostPort(host, subscriptionPort(inbound)) +
 		"#" + rawurlencode(inboundLabel(node, inbound))
 }
 

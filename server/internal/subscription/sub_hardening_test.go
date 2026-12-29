@@ -722,6 +722,9 @@ func TestCacheKeyHasSeparator(t *testing.T) {
 	if cacheKey("abc", FormatClash) == cacheKey("abc", FormatBase64) {
 		t.Fatalf("不同 format 的键必须不同")
 	}
+	if cacheKey("abc", FormatShadowrocket) == cacheKey("abc", FormatBase64) {
+		t.Fatalf("Shadowrocket 变体必须与普通 base64 分开缓存")
+	}
 	if cacheKey("abc", FormatClash) == cacheKey("abc\x00clash", FormatBase64) {
 		// 这条只是记录：用 NUL 分隔后，token 里含 \x00clash 也仍会与 (abc, clash) 撞键，
 		// 但 token 来自 URL 路径段，不会出现 NUL，故不构成实际风险。
