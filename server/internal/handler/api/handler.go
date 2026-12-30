@@ -33,6 +33,8 @@ type Handler struct {
 	// db 是站点配置背后的连接池，只给人机验证入口开关的升级补写用
 	// （EnsureCaptchaScopeDefaults 要事务写，store 接口没有这个能力）。可为 nil。
 	db *sql.DB
+	// trafficHistory 是用户端流量详情的数据源；生产由 DB 自动构造，测试可注入 fake。
+	trafficHistory TrafficHistoryStore
 
 	// userHub 是用户端下行消息通道（WebSocket）。定位是通用通道，后期接入
 	// 订单/工单/公告等通知直接复用，见 ws_message.go。
@@ -57,6 +59,8 @@ type Deps struct {
 	Logger *log.Logger
 	// DB 可选：站点配置背后的连接池，只用于人机验证入口开关的升级补写。可为 nil。
 	DB *sql.DB
+	// TrafficHistory 可选：流量历史数据源；为空且 DB 非空时自动使用 SQL 实现。
+	TrafficHistory TrafficHistoryStore
 }
 
 // New 组装 Handler。
@@ -89,6 +93,10 @@ func New(d Deps) *Handler {
 		now:        now,
 		logger:     logger,
 		db:         d.DB,
+	}
+	h.trafficHistory = d.TrafficHistory
+	if h.trafficHistory == nil && d.DB != nil {
+		h.trafficHistory = NewTrafficHistorySQLStore(d.DB)
 	}
 	if h.bcryptCost < 4 || h.bcryptCost > 31 {
 		h.bcryptCost = 12
@@ -133,6 +141,7 @@ func (h *Handler) Register(r gin.IRouter) {
 	auth := r.Group("", h.AuthMiddleware())
 	auth.GET("/api/me", h.handleMe)
 	auth.GET("/api/nodes", h.handleNodes)
+	auth.GET("/api/me/traffic-history", h.handleMyTrafficHistory)
 	auth.GET("/api/_auth_check", h.handleAuthCheck)
 
 	// 用户端下行消息通道（WebSocket，自带 access_token 鉴权，故不套 AuthMiddleware）。

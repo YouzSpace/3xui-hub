@@ -294,6 +294,25 @@ func ensureSchema(db *sql.DB) error {
 			PRIMARY KEY (id),
 			KEY user_traffic_daily_archive_user_id_date_index (user_id, date)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+		// 用户端流量详情的滚动历史。刻意不带外键：节点 / 用户删除后，展示记录仍要保留到
+		// 30 天窗口结束；旧审计归档 user_traffic_daily_archive 的职责不变。
+		`CREATE TABLE IF NOT EXISTS user_traffic_daily_history (
+			id bigint unsigned NOT NULL AUTO_INCREMENT,
+			user_id bigint unsigned NOT NULL,
+			node_id bigint unsigned NOT NULL,
+			user_name varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+			node_name varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+			date date NOT NULL COMMENT 'Asia/Shanghai 自然日',
+			up_delta bigint unsigned NOT NULL DEFAULT 0,
+			down_delta bigint unsigned NOT NULL DEFAULT 0,
+			weighted_delta bigint unsigned NOT NULL DEFAULT 0,
+			created_at timestamp NOT NULL,
+			updated_at timestamp NOT NULL,
+			PRIMARY KEY (id),
+			UNIQUE KEY uk_traffic_history_user_node_date (user_id, node_id, date),
+			KEY idx_traffic_history_user_date (user_id, date),
+			KEY idx_traffic_history_date (date)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 		// 订阅分发前置机（订阅入口容灾）：每行一台用户自己买的反向代理机。
 		// 老库升级自动补建空表；总开关默认 0、表为空时行为与升级前完全一致。
 		`CREATE TABLE IF NOT EXISTS sub_relays (
@@ -574,7 +593,7 @@ func ensureSchema(db *sql.DB) error {
 //
 // 只在「结构又变了」时改：由负责该次变更的人把它调成当天的 yyyymmdd，
 // 老版本的行保留在 schema_version 里作为升级历史。
-const schemaVersion = "20261216"
+const schemaVersion = "20261230"
 
 // ensureIndex 幂等加索引。
 //

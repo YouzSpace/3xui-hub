@@ -30,6 +30,7 @@ import (
 	"controlhub-server/internal/subscription"
 	"controlhub-server/internal/task"
 	"controlhub-server/internal/tgbot"
+	"controlhub-server/internal/userinspect"
 	"controlhub-server/internal/ws"
 
 	"github.com/gin-gonic/gin"
@@ -53,6 +54,17 @@ func main() {
 	}
 	if db != nil {
 		defer db.Close()
+	}
+
+	// 本地 AI 只读巡查入口：--inspect-users / --inspect-user / --inspect-audit / --inspect-mcp。
+	// 必须在 collector、调度器、HTTP 启动之前拦截，避免巡查命令顺带启动后台循环或监听端口。
+	if handled, code := userinspect.RunCLI(
+		context.Background(), userinspect.NewService(db), os.Args[1:], os.Stdin, os.Stdout, os.Stderr,
+	); handled {
+		if db != nil {
+			_ = db.Close()
+		}
+		os.Exit(code)
 	}
 
 	// Telegram 通知（节点离线/支付到账/备份推送，全局共享一个实例）

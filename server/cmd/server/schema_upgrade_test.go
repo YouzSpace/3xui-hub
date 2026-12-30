@@ -61,8 +61,9 @@ func TestEnsureSchemaUpgradeAddsTutorialIconAndKeepsData(t *testing.T) {
 		t.Fatalf("旧文档 icon 应保持 NULL（自动匹配），实际 %q", icon.String)
 	}
 
-	if n := countOf(t, db, "SELECT COUNT(*) FROM data_migrations"); n != 1 {
-		t.Fatalf("data_migrations 应只有 1 条内置迁移记录，实际 %d 条", n)
+	wantMigrations := len(builtinDataMigrations())
+	if n := countOf(t, db, "SELECT COUNT(*) FROM data_migrations"); n != wantMigrations {
+		t.Fatalf("data_migrations 应有 %d 条内置迁移记录，实际 %d 条", wantMigrations, n)
 	}
 	if n := countOf(t, db, "SELECT COUNT(*) FROM schema_version WHERE version = '"+schemaVersion+"'"); n != 1 {
 		t.Fatalf("schema_version 缺少当前版本 %s 的记录", schemaVersion)

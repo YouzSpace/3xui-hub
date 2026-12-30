@@ -61,6 +61,11 @@ export function buildRoutes(adminUrlFn = adminUrl) {
         component: () => import('@/views/user/More.vue'),
       },
       {
+        path: 'traffic',
+        name: 'user-traffic',
+        component: () => import('@/views/user/TrafficDetail.vue'),
+      },
+      {
         path: 'balance',
         name: 'user-balance',
         component: () => import('@/views/user/Balance.vue'),

@@ -37,6 +37,48 @@
   --uu-font-sans: 'Inter', -apple-system, 'SF Pro Display', 'SF Pro Text', 'Segoe UI', system-ui, sans-serif;
   --uu-font-mono: 'DM Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 
+  /* ── 流量详情页（--td-*）：最终预览稿配色（浅色） ── */
+  --td-surface: #ffffff;
+  --td-surface-2: #f7f9fc;
+  --td-surface-3: #eef2f7;
+  --td-ink: #161922;
+  --td-ink-2: #555d6d;
+  --td-ink-3: #8991a0;
+  --td-line: #e4e8ef;
+  --td-line-soft: #eef1f5;
+  --td-blue: #1478ff;
+  --td-blue-deep: #0865dc;
+  --td-blue-soft: #d9eaff;
+  --td-blue-wash: #edf6ff;
+  --td-bar-hover: #9bc9ff;
+  --td-bar-active-top: #459dff;
+  --td-bar-today-top: #54a7ff;
+  --td-bar-today-active-top: #2f8eff;
+  --td-on-accent: #ffffff;
+  --td-green: #1fa66a;
+  --td-green-wash: #eaf8f1;
+  --td-amber: #ec9a1c;
+  --td-shadow: 0 12px 36px rgba(26, 43, 72, 0.07), 0 2px 8px rgba(26, 43, 72, 0.03);
+  --td-shadow-blue: 0 6px 16px rgba(20, 120, 255, 0.24);
+  --td-chart-grid: #e9edf3;
+  --td-chart-width: 1257px;
+  /* 桌面自定义滚动条：黑轨 + 蓝滑块；两个主题同色，仅每 12 秒轻微加亮一次 */
+  --td-scroll-track: #151b26;
+  --td-scroll-track-inset: rgba(255, 255, 255, 0.035);
+  --td-scroll-thumb: #1478ff;
+  --td-scroll-thumb-inset: rgba(255, 255, 255, 0.22);
+  --td-scroll-thumb-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  --td-scroll-thumb-inset-bright: rgba(255, 255, 255, 0.36);
+  --td-scroll-thumb-glow: rgba(20, 120, 255, 0.26);
+  --td-scroll-thumb-inset-soft: rgba(255, 255, 255, 0.26);
+  --td-node-0: #1478ff;
+  --td-node-1: #45a4ff;
+  --td-node-2: #6e75ff;
+  --td-node-3: #24b6a7;
+  --td-node-4: #f0a63c;
+  --td-node-5: #a7afbb;
+  --td-mono: 'SFMono-Regular', 'Cascadia Code', 'Roboto Mono', Consolas, monospace;
+
   /* ── 浅色主题（稿中 .navy） ── */
   --ground:         #F2F2F7;
   --mat-ultra-thin: #FFFFFF;
@@ -84,6 +126,36 @@ html.dark .uu-root {
   --nav-bg:  rgba(18,18,20,0.94);
   --tab-bg:  rgba(18,18,20,0.94);
   --nav-sep: rgba(84,84,88,0.65);
+
+  /* ── 流量详情页（--td-*）：深色主题（滚动条仍为黑轨蓝滑块，不随主题变色） ── */
+  --td-surface: #141922;
+  --td-surface-2: #191f2a;
+  --td-surface-3: #202735;
+  --td-ink: #f4f7fb;
+  --td-ink-2: #b6bfce;
+  --td-ink-3: #7f899a;
+  --td-line: #293140;
+  --td-line-soft: #222a37;
+  --td-blue: #4c9aff;
+  --td-blue-deep: #2d84f5;
+  --td-blue-soft: #22446e;
+  --td-blue-wash: #172a43;
+  --td-bar-hover: #6ab0ff;
+  --td-bar-active-top: #65b2ff;
+  --td-bar-today-top: #7abfff;
+  --td-bar-today-active-top: #4c9aff;
+  --td-green: #42c889;
+  --td-green-wash: #173326;
+  --td-amber: #ffb247;
+  --td-shadow: 0 18px 42px rgba(0, 0, 0, 0.24);
+  --td-shadow-blue: 0 6px 18px rgba(0, 0, 0, 0.32);
+  --td-chart-grid: #252d3a;
+  --td-node-0: #4c9aff;
+  --td-node-1: #6bb7ff;
+  --td-node-2: #8f95ff;
+  --td-node-3: #3fd0c0;
+  --td-node-4: #ffb454;
+  --td-node-5: #8b94a3;
 }
 
 /* ── iOS system material — 实色卡 + 细玻璃边框，卡片不用 backdrop-filter ── */

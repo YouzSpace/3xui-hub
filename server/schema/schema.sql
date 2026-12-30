@@ -611,6 +611,28 @@ CREATE TABLE `user_traffic_daily_archive` (
   KEY `user_traffic_daily_archive_user_id_date_index` (`user_id`,`date`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Table: user_traffic_daily_history
+-- 用户端流量详情的滚动历史（最近 30 个北京时间自然日）。
+-- 刻意不带外键：节点或用户删除后，展示记录仍保留到滚动窗口结束。
+-- 旧审计归档 user_traffic_daily_archive 保持原职责，不参与 30 天清理。
+CREATE TABLE `user_traffic_daily_history` (
+    `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+    `user_id` bigint unsigned NOT NULL,
+    `node_id` bigint unsigned NOT NULL,
+    `user_name` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+    `node_name` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+    `date` date NOT NULL COMMENT 'Asia/Shanghai 自然日',
+    `up_delta` bigint unsigned NOT NULL DEFAULT '0',
+    `down_delta` bigint unsigned NOT NULL DEFAULT '0',
+    `weighted_delta` bigint unsigned NOT NULL DEFAULT '0',
+    `created_at` timestamp NOT NULL,
+    `updated_at` timestamp NOT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_traffic_history_user_node_date` (`user_id`,`node_id`,`date`),
+    KEY `idx_traffic_history_user_date` (`user_id`,`date`),
+    KEY `idx_traffic_history_date` (`date`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- Table: sub_relays
 -- 订阅分发前置机（面板域名被墙时的订阅入口容灾）。每行一台用户自己买的反向代理机；
 -- 老库升级由 ensureSchema 幂等补建，默认空表 + 总开关关闭，行为与升级前一致。

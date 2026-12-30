@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"controlhub-server/internal/trafficday"
 )
 
 // 流量落账（HTTP push 通道）：逐行对齐 app/Services/TrafficSyncService.php
@@ -521,7 +523,10 @@ func recordUserTraffic(ctx context.Context, tx *sql.Tx, nodeID int64, deltaMap m
 	if err := accumulateUserTraffic(ctx, tx, "user_traffic_hourly", "hour_start", hourStart.Format("2006-01-02 15:04:05"), nodeID, rows); err != nil {
 		return err
 	}
-	return accumulateUserTraffic(ctx, tx, "user_traffic_daily", "date", date, nodeID, rows)
+	if err := accumulateUserTraffic(ctx, tx, "user_traffic_daily", "date", date, nodeID, rows); err != nil {
+		return err
+	}
+	return accumulateTrafficHistory(ctx, tx, nodeID, date, now, rows)
 }
 
 // accumulateUserTraffic 是累加型 upsert（小时表与天表共用）。
@@ -572,15 +577,7 @@ func sortInt64s(a []int64) {
 
 // businessLocation 读 PANEL_BUSINESS_TIMEZONE（缺省 Asia/Shanghai）。
 func businessLocation() *time.Location {
-	name := strings.TrimSpace(getenv("PANEL_BUSINESS_TIMEZONE"))
-	if name == "" {
-		name = "Asia/Shanghai"
-	}
-	loc, err := time.LoadLocation(name)
-	if err != nil {
-		return time.UTC
-	}
-	return loc
+	return trafficday.Location()
 }
 
 // ── 节点级流量锁（对齐 Laravel Cache::lock('traffic-sync:node:{id}', 120)）──

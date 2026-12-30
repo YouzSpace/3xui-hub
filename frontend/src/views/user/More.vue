@@ -44,6 +44,11 @@ const feedbackVisible = computed(() => {
   }
 })
 
+// 流量详情：纯第三方套餐没有本地流量记录，入口直接隐藏（后端同样返回 403 兜底）。
+const trafficVisible = computed(
+  () => !(user.value.plan_id && user.value.plan_include_local === false),
+)
+
 const openFeedback = () => {
   // 2026-11-06：配了 feedback_links（联系方式列表）→ 进二级页；
   // 没配 → 维持老行为（整行直接跳 feedback_link）。
@@ -251,6 +256,20 @@ onMounted(() => {
 
     <!-- 服务与支持 -->
     <ListGroup label="服务与支持">
+      <ListRow
+        v-if="trafficVisible"
+        label="流量详情"
+        sub="最近 30 天各节点用量与趋势"
+        @press="router.push({ name: 'user-traffic' })"
+      >
+        <template #icon><UserIcon name="traffic" :size="20" /></template>
+        <template #right>
+          <span class="mp-traffic-right">
+            <span class="mp-traffic-tag">30 天</span>
+            <UserIcon name="chevronRight" :size="16" />
+          </span>
+        </template>
+      </ListRow>
       <ListRow
         label="我的订单"
         sub="查看历史订单与支付状态"

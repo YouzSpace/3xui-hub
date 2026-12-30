@@ -44,6 +44,7 @@ const titles = {
   'user-contact': '反馈与联系',
   'user-invite': '邀请好友',
   'user-balance': '账户余额',
+  'user-traffic': '流量详情',
 }
 
 const pageTitle = computed(() => titles[route.name] ?? '')
@@ -60,6 +61,7 @@ const subPageBack = computed(() => ({
   'user-announcement': { name: 'user-more' },
   'user-orders': { name: 'user-shop' },
   'user-balance': { name: 'user-more' },
+  'user-traffic': { name: 'user-more' },
 }[route.name] || null))
 
 // 有历史记录就回上一页，否则按二级页自身的上级页兜底（直接分享链接打开时无历史）
@@ -76,7 +78,8 @@ const activeTab = computed(() => {
     route.name === 'user-more' ||
     route.name === 'user-announcement' ||
     route.name === 'user-contact' ||
-    route.name === 'user-balance'
+    route.name === 'user-balance' ||
+    route.name === 'user-traffic'
   ) return 'user-more'
   return 'user-dashboard'
 })
