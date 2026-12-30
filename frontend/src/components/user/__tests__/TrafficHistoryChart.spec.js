@@ -166,7 +166,7 @@ describe('TrafficHistoryChart.vue — 桌面自定义滚动条', () => {
   })
 
   it('轨道点击定位；只有滑块能拖动，拖动时普通箭头、结束后恢复', async () => {
-    const { wrapper, el, track, thumb, getLeft } = await mountWithLayout()
+    const { wrapper, track, thumb, getLeft } = await mountWithLayout()
     expect(document.body.classList.contains('is-td-scrollbar-dragging')).toBe(false)
 
     track.dispatchEvent(pointerEvent('pointerdown', { clientX: 34 }))

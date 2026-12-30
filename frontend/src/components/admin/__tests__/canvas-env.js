@@ -46,6 +46,9 @@ export function installCanvasEnv() {
   }))
 
   global.ResizeObserver = class {
+    constructor(callback) {
+      this.callback = callback
+    }
     observe() {}
     disconnect() {}
   }
