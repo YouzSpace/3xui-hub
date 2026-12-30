@@ -105,7 +105,7 @@ func TestEmailHash(t *testing.T) {
 
 // ---- 3. auditCodeMail 三个写入点的形态 ----
 
-func TestAuditCodeMailWritesMaskedRow(t *testing.T) {
+func TestAuditCodeMailWritesFullEmail(t *testing.T) {
 	st := &auditStore{}
 	h := newAuditHandler(t, st)
 
@@ -118,11 +118,8 @@ func TestAuditCodeMailWritesMaskedRow(t *testing.T) {
 	if row.Type != mailAuditTypeCode || row.Status != mailStatusSent || row.Scene != mailSceneEmailVerify {
 		t.Fatalf("审计字段不对: %+v", row)
 	}
-	if row.ToEmail != "a***@qq.com" {
-		t.Fatalf("to_email 必须是掩码 a***@qq.com，实际 %q", row.ToEmail)
-	}
-	if row.ToEmail == "a@qq.com" {
-		t.Fatal("绝不能落明文邮箱")
+	if row.ToEmail != "a@qq.com" {
+		t.Fatalf("to_email 应为完整邮箱 a@qq.com，实际 %q", row.ToEmail)
 	}
 	if row.ToEmailHash != h.emailHash("a@qq.com") {
 		t.Fatalf("to_email_hash 与 emailHash 不一致")
@@ -203,8 +200,8 @@ func TestPasswordResetSend_UnregisteredWritesSkipped(t *testing.T) {
 	if row.Error != "unregistered" {
 		t.Fatalf("error 应为 unregistered，实际 %q", row.Error)
 	}
-	if row.ToEmail != "***@qq.com" {
-		t.Fatalf("未注册也要掩码存: %q", row.ToEmail)
+	if row.ToEmail != "nobody@qq.com" {
+		t.Fatalf("未注册也要落完整邮箱: %q", row.ToEmail)
 	}
 }
 
@@ -244,8 +241,8 @@ func TestEmailVerifySend_SuccessWritesSent(t *testing.T) {
 	if row.Status != mailStatusSent || row.Scene != mailSceneEmailVerify || row.Type != mailAuditTypeCode {
 		t.Fatalf("成功审计字段不对: %+v", row)
 	}
-	if row.ToEmail != "***@qq.com" {
-		t.Fatalf("成功记录 to_email 应是掩码，实际 %q", row.ToEmail)
+	if row.ToEmail != "ok@qq.com" {
+		t.Fatalf("成功记录 to_email 应是完整邮箱，实际 %q", row.ToEmail)
 	}
 }
 

@@ -325,6 +325,8 @@ export const adminApi = {
   // 批次进度（前端每 5 秒轮询一次；queued/sending 只统计本批，不含别的批次和定时通知邮件）
   mailBatchProgress: (batchId) =>
     client.get('/admin-api/email/batch-progress', { params: { batch_id: batchId } }),
+  // 最近的发信任务（持久化进度，刷新后仍然能看）
+  mailBatchList: (limit) => client.get('/admin-api/email/batches', { params: { limit } }),
   getEmailSchedule: () => client.get('/admin-api/email/schedule-mail'),
   saveEmailSchedule: (data) => client.put('/admin-api/email/schedule-mail', data),
   // 发信日志

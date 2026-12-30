@@ -313,6 +313,22 @@ func ensureSchema(db *sql.DB) error {
 			UNIQUE KEY uk_sub_relays_addr (addr),
 			KEY idx_sub_relays_status (status)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+		// 手动发信任务（批次）：队列是内存 goroutine，刷新/重启后要还能看到
+		// 「总共多少封、已发多少、失败多少」—— 总数落库，成功/失败按 mail_logs
+		// 的 batch_id 聚合，两边拼出可持久化的任务进度。
+		`CREATE TABLE IF NOT EXISTS mail_batches (
+			id bigint unsigned NOT NULL AUTO_INCREMENT,
+			batch_id bigint unsigned NOT NULL,
+			kind varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'manual',
+			mode varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+			subject varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+			total int NOT NULL DEFAULT 0,
+			created_at timestamp NULL DEFAULT NULL,
+			updated_at timestamp NULL DEFAULT NULL,
+			PRIMARY KEY (id),
+			UNIQUE KEY mail_batches_batch_id_unique (batch_id),
+			KEY mail_batches_created_at_index (created_at)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='手动发信任务（进度持久化）'`,
 	}
 	for _, s := range stmts {
 		if _, err := db.Exec(s); err != nil {
@@ -574,7 +590,7 @@ func ensureSchema(db *sql.DB) error {
 //
 // 只在「结构又变了」时改：由负责该次变更的人把它调成当天的 yyyymmdd，
 // 老版本的行保留在 schema_version 里作为升级历史。
-const schemaVersion = "20261216"
+const schemaVersion = "20261230"
 
 // ensureIndex 幂等加索引。
 //

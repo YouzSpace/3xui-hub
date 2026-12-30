@@ -254,3 +254,81 @@ html.dark .email-warn-note { color: #fbbf24; }
   .email-table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
   .email-log-to, .email-log-subject { max-width: 120px; }
 }
+
+/* ===== 设置页：发信卡搬到独立 Tab 后左列满宽 ===== */
+.email-cols--single { grid-template-columns: minmax(0, 1fr); }
+
+/* ===== 手动发信（独立 Tab 组件 ManualMail.vue 复用本文件） ===== */
+.mm-card :deep(.ch-card-header), .mm-card .ch-card-header { align-items: center; }
+.mm-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
+.mm-sub { margin-top: 4px; font-size: var(--text-xs); color: var(--text-muted); font-weight: 400; line-height: 1.6; }
+.mm-grid { display: grid; grid-template-columns: minmax(0, 1fr) 310px; gap: var(--space-5); align-items: start; }
+.mm-form { min-width: 0; display: flex; flex-direction: column; gap: var(--space-4); }
+.mm-field { min-width: 0; }
+.mm-field-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; margin-bottom: var(--space-2); }
+.mm-field-head .email-label { margin-bottom: 0; }
+.mm-mode-tabs { display: inline-flex; gap: 2px; padding: 2px; border-radius: var(--radius-full); background: var(--bg-hover); }
+.mm-mode-tab {
+  border: none; background: transparent; color: var(--text-secondary);
+  font-size: var(--text-xs); padding: 5px 12px; border-radius: var(--radius-full);
+  cursor: pointer; white-space: nowrap; transition: background-color .15s, color .15s;
+}
+.mm-mode-tab:hover { color: var(--text-primary); }
+.mm-mode-tab.is-active { background: var(--accent, #0d9488); color: #fff; font-weight: var(--font-medium); }
+.mm-addresses {
+  width: 100%; box-sizing: border-box; padding: var(--space-3);
+  border: 1px solid var(--border-subtle); border-radius: var(--radius-md);
+  background: var(--bg-input); color: var(--text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--text-sm); line-height: 1.7; resize: vertical;
+}
+.mm-addresses:focus, .mm-body:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-muted); }
+.mm-hint { margin-top: var(--space-2); font-size: var(--text-xs); color: var(--text-muted); line-height: 1.7; }
+.mm-all-note { padding: var(--space-3); border-radius: var(--radius-md); background: var(--bg-hover); color: var(--text-secondary); margin-top: 0; }
+.mm-two { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: var(--space-4); }
+.mm-body { min-height: 220px; }
+.mm-vars { margin: var(--space-2) 0 0; }
+.mm-foot { display: flex; justify-content: flex-end; }
+
+.mm-side { position: sticky; top: var(--space-4); padding: var(--space-4); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-hover); min-width: 0; }
+.mm-side-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); margin-bottom: var(--space-3); }
+.mm-side-title { font-size: var(--text-sm); font-weight: var(--font-semibold); color: var(--text-primary); }
+.mm-pill { font-size: var(--text-xs); padding: 1px 8px; border-radius: var(--radius-full); border: 1px solid var(--border-subtle); color: var(--text-secondary); white-space: nowrap; }
+.mm-pill.is-running { color: var(--accent, #0d9488); border-color: var(--accent, #0d9488); }
+.mm-pill.is-ok { color: var(--success, #16a34a); border-color: var(--success, #16a34a); }
+.mm-pill.is-warn { color: var(--warning, #b45309); border-color: var(--warning, #b45309); }
+.mm-count { font-size: var(--text-lg); font-weight: var(--font-semibold); font-variant-numeric: tabular-nums; color: var(--text-primary); margin-bottom: var(--space-2); }
+.mm-track { height: 8px; background: var(--border-subtle); border-radius: var(--radius-full); overflow: hidden; }
+.mm-fill { display: block; height: 100%; background: var(--accent, #0d9488); border-radius: var(--radius-full); transition: width .25s ease-out; }
+.mm-meta { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); font-size: var(--text-xs); color: var(--text-muted); }
+.mm-failed { color: var(--danger, #dc2626); font-weight: var(--font-medium); }
+.mm-fail-hint { font-size: var(--text-xs); color: var(--danger, #dc2626); margin-top: var(--space-1); }
+.mm-interrupted { font-size: var(--text-xs); color: var(--warning, #b45309); margin-top: var(--space-2); line-height: 1.6; }
+.mm-estimate { font-size: var(--text-xs); color: var(--text-secondary); margin-top: var(--space-2); }
+.mm-restore { font-size: var(--text-xs); color: var(--text-muted); margin-top: var(--space-3); padding-top: var(--space-2); border-top: 1px solid var(--border-subtle); line-height: 1.6; }
+.mm-empty { font-size: var(--text-xs); color: var(--text-muted); line-height: 1.7; }
+
+/* ===== 日志 Tab：发送任务进度 ===== */
+.mm-task-card { margin-bottom: var(--space-4); }
+.mm-task-head { display: flex; align-items: baseline; gap: var(--space-2); flex-wrap: wrap; }
+.mm-task-sub { font-size: var(--text-xs); color: var(--text-muted); font-weight: 400; }
+.mail-tasks { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--space-3); margin-top: var(--space-3); }
+.mail-task { border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: var(--space-3); min-width: 0; background: var(--bg-card, transparent); }
+.mail-task-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2); margin-bottom: var(--space-2); }
+.mail-task-subject { font-size: var(--text-sm); font-weight: var(--font-medium); color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.mail-task-track { height: 6px; background: var(--bg-hover); border-radius: var(--radius-full); overflow: hidden; }
+.mail-task-fill { display: block; height: 100%; background: var(--accent, #0d9488); border-radius: var(--radius-full); transition: width .25s ease-out; }
+.mail-task-meta { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); font-size: var(--text-xs); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.mail-task-failed { color: var(--danger, #dc2626); }
+.mail-task-interrupted { font-size: var(--text-xs); color: var(--warning, #b45309); margin-top: var(--space-1); }
+
+@media (max-width: 900px) {
+  .mm-grid { grid-template-columns: minmax(0, 1fr); }
+  .mm-side { position: static; }
+}
+@media (max-width: 640px) {
+  .mm-two { grid-template-columns: 1fr; }
+  .mm-foot > button { width: 100%; }
+  .mm-mode-tabs { width: 100%; }
+  .mm-mode-tab { flex: 1 1 0; text-align: center; }
+}
