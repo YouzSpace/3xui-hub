@@ -3,8 +3,8 @@ package api
 // 用户端发码审计（任务 D）：验证码邮件 / 找回密码邮件记一条 mail_logs，
 // 管理员在「设置 → 操作审计」里按类型「验证码邮件」查看。
 //
-// 隐私铁律：mail_logs.to_email 只存掩码，完整邮箱以 HMAC-SHA256(小写 trim 后, APP_KEY)
-// 落 to_email_hash —— 库被拖走也还原不出收件人，但同一收件人的记录仍能对上。
+// to_email 落完整收件邮箱（管理员在「邮件日志」里需要按完整地址查/看记录）。
+// to_email_hash 仍保留 HMAC-SHA256(小写 trim 后, APP_KEY)，同一收件人的记录可以对齐。
 //
 // 审计失败绝不影响发信结果：写库出错只打日志，主流程照常返回。
 
@@ -58,6 +58,8 @@ type mailLogInserter interface {
 
 // maskEmail 给收件人邮箱打码：单字符本地部分保留首字符，其余一律 *** + @domain。
 //
+// 只用于日志行（如注册撞邮箱的告警）等不能落明文的地方；mail_logs 不再用它。
+//
 //	a@qq.com    → a***@qq.com
 //	ab@x.com    → ***@x.com
 //	@x.com      → ***（本地部分为空）
@@ -108,7 +110,7 @@ func (h *Handler) auditCodeMail(ctx context.Context, scene, status, email, ip, e
 	row := MailLogInsert{
 		Type:        mailAuditTypeCode,
 		Status:      status,
-		ToEmail:     maskEmail(email),
+		ToEmail:     strings.TrimSpace(email),
 		ToEmailHash: h.emailHash(email),
 		Subject:     subject,
 		Scene:       scene,

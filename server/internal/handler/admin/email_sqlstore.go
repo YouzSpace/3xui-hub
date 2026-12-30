@@ -392,6 +392,72 @@ func (s *mailSQLStore) MailBatchProgress(ctx context.Context, batchID int64) (*M
 	return p, nil
 }
 
+// CreateMailBatch 记一条手动发信任务（mail_batches）。
+func (s *mailSQLStore) CreateMailBatch(ctx context.Context, b MailBatch) error {
+	created := b.CreatedAt
+	if created == nil {
+		t := time.Now().UTC()
+		created = &t
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO mail_batches (batch_id, kind, mode, subject, total, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		b.BatchID, b.Kind, b.Mode, b.Subject, b.Total, *created, *created)
+	if err != nil {
+		return fmt.Errorf("写 mail_batches: %w", err)
+	}
+	return nil
+}
+
+// MailBatchList 取最近 limit 条发信任务（新的在前；按自增 id 兜底同一毫秒的先后）。
+func (s *mailSQLStore) MailBatchList(ctx context.Context, limit int64) ([]MailBatch, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT batch_id, kind, mode, COALESCE(subject, ''), total, created_at
+		 FROM mail_batches ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MailBatch
+	for rows.Next() {
+		var b MailBatch
+		var created sql.NullTime
+		if err := rows.Scan(&b.BatchID, &b.Kind, &b.Mode, &b.Subject, &b.Total, &created); err != nil {
+			return nil, err
+		}
+		if created.Valid {
+			t := created.Time
+			b.CreatedAt = &t
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// MailBatchByID 取单条发信任务；不存在返回 (nil, nil)。
+func (s *mailSQLStore) MailBatchByID(ctx context.Context, batchID int64) (*MailBatch, error) {
+	var b MailBatch
+	var created sql.NullTime
+	err := s.db.QueryRowContext(ctx,
+		`SELECT batch_id, kind, mode, COALESCE(subject, ''), total, created_at
+		 FROM mail_batches WHERE batch_id = ? LIMIT 1`, batchID).
+		Scan(&b.BatchID, &b.Kind, &b.Mode, &b.Subject, &b.Total, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if created.Valid {
+		t := created.Time
+		b.CreatedAt = &t
+	}
+	return &b, nil
+}
+
 // parseInt64Strict 严格解析十进制整数。
 func parseInt64Strict(s string) (int64, error) {
 	var n int64

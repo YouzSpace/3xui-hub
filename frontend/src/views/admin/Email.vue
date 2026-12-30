@@ -19,6 +19,9 @@
       </button>
     </div>
 
+    <!-- 手动发信：始终挂载、按 tab 显隐（active 控制轮询），切 Tab 不丢草稿 -->
+    <ManualMail v-show="tab === 'manual'" :active="tab === 'manual'" />
+
     <template v-if="tab === 'settings'">
       <Card class="email-card">
         <template #header><h2>注册验证方式</h2></template>
@@ -68,9 +71,9 @@
     </Card>
 
 
-      <!-- 其余卡片（发送测试/SMTP/模板/批量发信）两栏均分，归「设置」Tab，仍受邮箱验证开关控制 -->
+      <!-- 其余卡片（验证码发送/发送测试/模板）归「设置」Tab，仍受邮箱验证开关控制 -->
       <template v-if="form.register_email_verify">
-      <div class="email-cols">
+      <div class="email-cols email-cols--single">
 
         <div class="email-col">
 
@@ -121,110 +124,6 @@
           </Card>
         </div>
 
-        <div class="email-col">
-
-          <Card class="email-card">
-            <template #header><h2>批量发信</h2></template>
-            <p class="email-hint">
-              <Badge variant="warning">注意</Badge>
-              群发会立刻进入发送队列，无法撤回。发信前建议先「单发」给自己试一封。
-            </p>
-
-            <div class="email-grid">
-              <div>
-                <label class="email-label">发送方式</label>
-                <Select v-model="batch.mode" :options="sendModeOptions" />
-              </div>
-              <div v-if="batch.mode === 'single'">
-                <label class="email-label">收件人（邮箱或用户 ID）</label>
-                <Input v-model="batch.single_query" placeholder="a@example.com 或 12" />
-              </div>
-              <template v-else-if="batch.mode === 'filter'">
-                <div>
-                  <label class="email-label">用户状态</label>
-                  <Select v-model="batch.user_status" :options="userStatusOptions" />
-                </div>
-                <div>
-                  <label class="email-label">限定套餐（可选，可多选）</label>
-                  <MultiSelect
-                    v-model="batch.plan_ids"
-                    :options="batchPlanOptions"
-                    placeholder="不限套餐"
-                  />
-                </div>
-              </template>
-            </div>
-
-            <!-- 全量：说清「发给谁」，避免误以为包含被封禁账号 -->
-            <p v-if="batch.mode === 'all'" class="email-hint email-all-note">
-              <Badge variant="info">全量</Badge>
-              发给所有已启用账号（含未购买过套餐、已过期、已超量的人）；<strong>被封禁的账号不会收到</strong>。
-            </p>
-
-            <div class="email-mt">
-              <label class="email-label">邮件标题</label>
-              <Input v-model="batch.subject" placeholder="例如：您的套餐即将到期" />
-            </div>
-
-            <div class="email-vars">
-              <span class="email-vars-label">正文可用变量：</span>
-              <code v-for="v in VARS" :key="v" class="email-var">{{ v }}</code>
-            </div>
-
-            <textarea
-              v-model="batch.body"
-              class="email-template"
-              rows="6"
-              placeholder="邮件内容，支持上方变量"
-            ></textarea>
-
-            <div v-if="batchResult" class="email-result">
-              <p class="email-hint">
-                <Badge variant="success">已入队</Badge>
-                批次 <code>{{ batchResult.batch_id }}</code>，共 {{ batchResult.total }} 封<template v-if="batchResult.rate_limited">（每分钟 {{ batchResult.rate_limited }} 封）</template>。
-              </p>
-
-              <!-- 预计时长：入队时后端算好（两套限速里更慢的那个）。发完后不再显示，
-                   免得「发送完成」旁边还挂一句还能发多久。 -->
-              <p v-if="!batchDone && batchEstimateText" class="email-hint email-estimate">
-                <Badge variant="info">预计</Badge>
-                {{ batchEstimateText }}
-              </p>
-
-              <div v-if="batchProgress" class="email-progress">
-                <div class="email-progress-head">
-                  <span class="email-progress-count">已发 {{ batchProgress.sent }} / {{ batchProgress.total }}</span>
-                  <span v-if="batchProgress.failed > 0" class="email-progress-failed">
-                    失败 {{ batchProgress.failed }} 封
-                  </span>
-                </div>
-                <div
-                  class="email-progress-track"
-                  role="progressbar"
-                  :aria-valuenow="batchPercent"
-                  aria-valuemin="0"
-                  aria-valuemax="100"
-                >
-                  <span class="email-progress-fill" :style="{ width: batchPercent + '%' }"></span>
-                </div>
-                <p v-if="batchDone" class="email-progress-done">
-                  发送完成（成功 {{ batchProgress.sent }} / 失败 {{ batchProgress.failed }}）
-                </p>
-                <p v-if="batchProgress.failed > 0" class="email-progress-hint email-progress-hint--failed">
-                  失败 {{ batchProgress.failed }} 封，去「日志」Tab 看原因
-                </p>
-                <p class="email-progress-hint">进度可在「日志」Tab 查看。</p>
-              </div>
-            </div>
-
-            <div class="email-save-wrap">
-              <Button :loading="batchSending" @click="onBatchSend">
-                {{ batch.mode === 'single' ? '发送' : '加入队列群发' }}
-              </Button>
-            </div>
-          </Card>
-        </div>
-
       </div>
       </template>
     </template>
@@ -233,7 +132,7 @@
     <template v-if="tab === 'limits'">
       <Card class="email-card">
         <template #header><h2>发信速度限制</h2></template>
-        <p class="email-hint"><Badge variant="info">提示</Badge> 控制群发节奏，防止一次发太多被邮箱服务商判定为垃圾邮件。「批量发信」和「按月定时发信」共用这一份设置。</p>
+        <p class="email-hint"><Badge variant="info">提示</Badge> 控制群发节奏，防止一次发太多被邮箱服务商判定为垃圾邮件。「手动发信」和「按月定时发信」共用这一份设置。</p>
         <div class="email-switch-row">
           <span class="email-switch-label">限制发送速度</span>
           <label class="email-switch">
@@ -455,7 +354,7 @@
         <p class="email-hint">
           <Badge variant="info">提示</Badge>
           选好内容和发送时间后，每月到点系统自动发一封（同自动通知一样走 5 分钟扫描任务，每个自然月只发一轮）。
-          收件人与内容同「批量发信」一套；发送速度按「限制」页的统一设置。默认关闭。
+          收件人与内容同「手动发信」一套；发送速度按「限制」页的统一设置。默认关闭。
         </p>
 
         <div class="email-switch-row">
@@ -526,6 +425,44 @@
 
     <!-- 日志 Tab：发信记录，独立显示（不受邮箱验证开关控制） -->
     <template v-if="tab === 'logs'">
+      <Card class="email-card email-card-full mm-task-card">
+        <template #header>
+          <div class="mm-task-head">
+            <h2>发送任务</h2>
+            <span class="mm-task-sub">进度保存在服务器，刷新页面也不会丢</span>
+          </div>
+        </template>
+        <p v-if="taskLoading && tasks.length === 0" class="email-empty">加载中…</p>
+        <p v-else-if="tasks.length === 0" class="email-empty">还没有发信任务。在「手动发信」发送后，这里会显示进度。</p>
+        <div v-else class="mail-tasks">
+          <div v-for="t in tasks" :key="t.batch_id" class="mail-task" :data-batch-id="t.batch_id">
+            <div class="mail-task-head">
+              <span class="mail-task-subject" :title="t.subject">{{ t.subject || '（未填写标题）' }}</span>
+              <Badge :variant="mailTaskVariant(t.status)">{{ mailTaskStatusText[t.status] || t.status }}</Badge>
+            </div>
+            <div
+              class="mail-task-track"
+              role="progressbar"
+              :aria-valuenow="mailTaskPercent(t)"
+              aria-valuemin="0"
+              aria-valuemax="100"
+            >
+              <span class="mail-task-fill" :style="{ width: mailTaskPercent(t) + '%' }"></span>
+            </div>
+            <p class="mail-task-meta">
+              <span>已发 {{ t.sent }} / {{ t.total }}</span>
+              <span v-if="t.failed > 0" class="mail-task-failed">失败 {{ t.failed }} 封</span>
+              <span v-if="!t.done && t.remaining > 0">剩余 {{ t.remaining }} 封</span>
+              <span>{{ mailTaskModeText[t.mode] || t.mode || '—' }}</span>
+              <span>{{ fmtLogTime(t.created_at) }}</span>
+            </p>
+            <p v-if="t.status === 'interrupted'" class="mail-task-interrupted">
+              发送中断，还有 {{ t.remaining }} 封未发（服务重启过？）
+            </p>
+          </div>
+        </div>
+      </Card>
+
       <Card class="email-card email-card-full">
         <template #header><h2>发信日志</h2></template>
         <div class="email-grid">
@@ -550,13 +487,13 @@
             </thead>
             <tbody>
               <tr v-for="l in logs" :key="l.id">
-                <td class="mono">{{ new Date(l.created_at).toLocaleString('zh-CN', { hour12: false }) }}</td>
+                <td class="mono">{{ fmtLogTime(l.created_at) }}</td>
                 <td>{{ logTypeText[l.type] || l.type }}</td>
                 <td>{{ l.scene ? (logSceneText[l.scene] || l.scene) : '—' }}</td>
                 <td class="mono email-log-to" :title="l.to_email">{{ l.to_email }}</td>
                 <td class="email-log-subject" :title="l.subject">{{ l.subject }}</td>
                 <td>
-                  <Badge :variant="l.status === 'sent' ? 'success' : 'danger'">{{ logStatusText[l.status] || l.status }}</Badge>
+                  <Badge :variant="logStatusVariant(l.status)">{{ logStatusText[l.status] || l.status }}</Badge>
                   <p v-if="l.error" class="email-log-error" :title="l.error">{{ l.error }}</p>
                 </td>
               </tr>
@@ -647,14 +584,16 @@ import MultiSelect from '@/components/ui/MultiSelect.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Icon from '@/components/ui/Icon.vue'
 import Modal from '@/components/ui/Modal.vue'
+import ManualMail from '@/components/admin/ManualMail.vue'
 
 const toast = useToast()
 const route = useRoute()
 const router = useRouter()
 
-// 模块导航：设置 / 限制 / 账号池 / 定时 / 日志。当前 Tab 走 URL ?tab= 持久化，刷新/切走再回来不丢。
+// 模块导航：设置 / 手动发信 / 限制 / 账号池 / 定时 / 日志。当前 Tab 走 URL ?tab= 持久化，刷新/切走再回来不丢。
 const tabs = [
   { key: 'settings', label: '设置' },
+  { key: 'manual', label: '手动发信' },
   { key: 'limits', label: '限制' },
   { key: 'pool', label: '账号池' },
   { key: 'scheduled', label: '定时' },
@@ -672,16 +611,14 @@ const switchTab = (key) => {
   if (key === 'logs') {
     logPage.value = 1
     loadLogs()
+    loadTasks()
+  } else {
+    stopTaskPoll()
   }
+  // 套餐列表（「按条件筛选」的套餐多选）：用到才拉，省掉进页面的一个请求
+  if (key === 'scheduled') loadPlans()
   // 账号池同理：别处刚加过号，切过来要看到最新的
   if (key === 'pool') loadPool()
-  // 站内切 Tab 不触发 keep-alive 生命周期，进度轮询得在这里单独停/续：
-  // 「设置」页之外看不到进度条，还轮询就是白打接口。
-  if (key !== 'settings') {
-    stopBatchPolling()
-  } else {
-    resumeBatchPolling()
-  }
 }
 
 // 限流默认值：与后端 config/panel.php 的 ratelimit 段、后台校验规则保持一致。
@@ -1201,117 +1138,20 @@ const saveNotifyCfg = async () => {
   }
 }
 
-// ============ 批量发信 ============
-const batch = ref({
-  mode: 'filter',        // filter=按条件群发 / all=全部用户（不含封禁） / single=单发
-  subject: '',
-  body: '',
-  plan_ids: [],
-  include_no_plan: false,
-  user_status: 'normal',
-  single_query: '',
-})
-const batchSending = ref(false)
-const batchResult = ref(null)
-// 批次进度（轮询 /admin-api/email/batch-progress；后端按 batch_id 只算本批）
-const batchProgress = ref(null)
-const batchDone = ref(false)
 const planOptions = ref([])
+let plansLoaded = false
 
 const loadPlans = async () => {
+  if (plansLoaded) return
   try {
     // 套餐选择器要一次看到全部套餐（分页只回前 50 条且是「数组+pagination」结构），
     // 与 Users.vue 同口径：显式 all=1，接口直接返回数组
     const plans = await adminApi.listPlans({ all: 1 })
     planOptions.value = Array.isArray(plans) ? plans : []
+    plansLoaded = true
   } catch (e) {
     planOptions.value = []
   }
-}
-
-// 预计时长文案：estimate_seconds 由后端按「两套限速里更慢的那个」算好；
-// 0/空 = 不限速，队列立刻抽干 → 「立即发完」。超过 60 秒向上取整到分钟，
-// 避免出现「预计 0 分钟」（59 秒）或「预计 1.7 分钟」这种难读的数字。
-const batchEstimateText = computed(() => {
-  const sec = Math.max(0, Number(batchResult.value?.estimate_seconds) || 0)
-  if (sec <= 0) return '立即发完'
-  if (sec < 60) return `预计 ${sec} 秒内发完`
-  return `预计 ${Math.ceil(sec / 60)} 分钟内发完`
-})
-
-// 已发+失败占总量的百分比（分母取 total，含还排队和正在发的）。
-// total 恒 > 0（入队成功至少 1 封），这里仍兜一下 0 防 NaN 宽度。
-const batchPercent = computed(() => {
-  const p = batchProgress.value
-  const total = Number(p?.total) || 0
-  if (total <= 0) return 0
-  const finished = (Number(p.sent) || 0) + (Number(p.failed) || 0)
-  return Math.max(0, Math.min(100, Math.round((finished / total) * 100)))
-})
-
-// ===== 批次进度轮询 =====
-// 每 5 秒拉一次 batch-progress；done 后停表（后端 queued/sending 归零才算完）。
-// 定时器与在飞请求都要能撤：切 Tab / 离开页面后不许再回写已卸载组件的状态；
-// 卸载时清表，切回「设置」Tab 且还没发完时再续上。
-let batchTimer = null
-let batchPollSeq = 0
-
-const stopBatchPolling = () => {
-  if (batchTimer) {
-    clearTimeout(batchTimer)
-    batchTimer = null
-  }
-  // 序号一变，在飞请求的响应到达后被丢弃
-  batchPollSeq++
-}
-
-const scheduleBatchPoll = () => {
-  stopBatchPolling()
-  if (batchDone.value || !batchResult.value?.batch_id) return
-  const seq = batchPollSeq
-  batchTimer = setTimeout(() => {
-    batchTimer = null
-    if (seq !== batchPollSeq) return
-    pollBatchProgress(seq)
-  }, 5000)
-}
-
-const pollBatchProgress = async (seq) => {
-  const batchId = batchResult.value?.batch_id
-  if (!batchId) return
-  try {
-    const p = await adminApi.mailBatchProgress(batchId)
-    // 期间已切走 / 已开始新批次 → 这份响应作废
-    if (seq !== batchPollSeq) return
-    if (p) {
-      batchProgress.value = p
-      // done 以后不再重排；先把状态落下来再判，避免最后一帧不显示 100%
-      if (p.done === true) {
-        batchDone.value = true
-        return
-      }
-    }
-  } catch (e) {
-    // 轮询失败保持静默（下一轮会自己重试）；不打扰正在看页面的人
-    if (seq !== batchPollSeq) return
-  }
-  scheduleBatchPoll()
-}
-
-const startBatchPolling = () => {
-  stopBatchPolling()
-  batchProgress.value = null
-  batchDone.value = false
-  if (!batchResult.value?.batch_id) return
-  // 立刻拉一次：total 在入队响应里就有，不用干等 5 秒才出现进度条
-  pollBatchProgress(batchPollSeq)
-}
-
-// 从暂停状态续上（切回「设置」Tab）：不清已有进度，立刻刷新一次，
-// 免得用户回来先看到 5 秒前的旧数字。
-const resumeBatchPolling = () => {
-  if (batchDone.value || !batchResult.value?.batch_id || batchTimer) return
-  pollBatchProgress(batchPollSeq)
 }
 
 // 把「限定套餐」的多选值拆成后端要的两个字段：
@@ -1321,33 +1161,6 @@ const splitPlanSelection = (ids) => {
   const arr = Array.isArray(ids) ? ids : []
   const planIds = arr.filter((id) => Number(id) > 0).map((id) => Number(id))
   return { plan_ids: planIds, include_no_plan: arr.some((id) => Number(id) === 0) }
-}
-
-const onBatchSend = async () => {
-  if (!batch.value.subject.trim()) return toast.error('请填写邮件标题')
-  if (!batch.value.body.trim()) return toast.error('请填写邮件内容')
-  if (batch.value.mode === 'single' && !batch.value.single_query.trim()) {
-    return toast.error('请填写要发给谁（邮箱或用户 ID）')
-  }
-  batchSending.value = true
-  // 旧批次的进度先停表并清空，别把上一批的「发送完成」留给这一批
-  stopBatchPolling()
-  batchResult.value = null
-  batchProgress.value = null
-  batchDone.value = false
-  try {
-    const res = await adminApi.batchSendEmail({
-      ...batch.value,
-      ...splitPlanSelection(batch.value.plan_ids),
-    })
-    batchResult.value = res
-    toast.success(`已加入发送队列，共 ${res.total} 封`)
-    startBatchPolling()
-  } catch (e) {
-    toast.error(e?.message || '发送失败')
-  } finally {
-    batchSending.value = false
-  }
 }
 
 // ============ 按月定时发信 ============
@@ -1430,6 +1243,45 @@ const saveScheduleCfg = async () => {
   }
 }
 
+// ============ 发信任务（持久化进度） ============
+// 任务总量存在 mail_batches、成功/失败从 mail_logs 聚合 —— 刷新页面后列表仍然是真实进度。
+const tasks = ref([])
+const taskLoading = ref(false)
+let taskTimer = null
+const mailTaskStatusText = { running: '发送中', done: '已完成', interrupted: '已中断' }
+const mailTaskModeText = { single: '指定收件人', filter: '按条件筛选', all: '全部用户' }
+const mailTaskVariant = (s) => (s === 'done' ? 'success' : s === 'interrupted' ? 'warning' : 'info')
+const mailTaskPercent = (t) => {
+  const total = Number(t?.total) || 0
+  if (total <= 0) return 0
+  const n = (Number(t.sent) || 0) + (Number(t.failed) || 0)
+  return Math.max(0, Math.min(100, Math.round((n / total) * 100)))
+}
+const stopTaskPoll = () => {
+  if (taskTimer) {
+    clearTimeout(taskTimer)
+    taskTimer = null
+  }
+}
+const loadTasks = async (silent = false) => {
+  stopTaskPoll()
+  if (!silent) taskLoading.value = true
+  try {
+    const res = await adminApi.mailBatchList(10)
+    tasks.value = Array.isArray(res?.items) ? res.items : []
+    if (tab.value === 'logs' && tasks.value.some((t) => t.status === 'running')) {
+      taskTimer = setTimeout(() => {
+        taskTimer = null
+        if (tab.value === 'logs') loadTasks(true)
+      }, 5000)
+    }
+  } catch (e) {
+    if (!silent) tasks.value = []
+  } finally {
+    taskLoading.value = false
+  }
+}
+
 // ============ 发信日志 ============
 const logs = ref([])
 const logPage = ref(1)
@@ -1458,8 +1310,14 @@ const loadLogs = async () => {
   }
 }
 
-const logTypeText = { notify: '自动通知', batch: '批量发信', schedule: '按月发信', test: '测试邮件' }
-const logStatusText = { sent: '成功', failed: '失败' }
+const logTypeText = { notify: '自动通知', batch: '手动发信', schedule: '按月发信', test: '测试邮件', code: '验证码邮件' }
+const logStatusText = { sent: '成功', failed: '失败', skipped: '已跳过' }
+const logStatusVariant = (s) => (s === 'sent' ? 'success' : s === 'skipped' ? 'warning' : 'danger')
+const fmtLogTime = (v) => {
+  if (!v) return '—'
+  const d = new Date(v)
+  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString('zh-CN', { hour12: false })
+}
 const encryptionOptions = [
   { label: 'SSL (465)', value: 'ssl' },
   { label: 'TLS (587)', value: 'tls' },
@@ -1493,15 +1351,17 @@ const normalizeUserStatus = (v) => LEGACY_USER_STATUS[v] || (v === 'normal' || v
 const logTypeOptions = [
   { label: '全部', value: '' },
   { label: '自动通知', value: 'notify' },
-  { label: '批量发信', value: 'batch' },
+  { label: '手动发信', value: 'batch' },
   { label: '按月发信', value: 'schedule' },
   { label: '测试邮件', value: 'test' },
+  { label: '验证码邮件', value: 'code' },
 ]
 
 const logStatusOptions = [
   { label: '全部', value: '' },
   { label: '成功', value: 'sent' },
   { label: '失败', value: 'failed' },
+  { label: '已跳过', value: 'skipped' },
 ]
 
 // 批量发信「限定套餐」：与套餐下拉同源。
@@ -1519,6 +1379,8 @@ const logSceneText = {
   expiring: '即将到期',
   expired: '已到期',
   no_plan: '无套餐',
+  email_verify: '注册验证码',
+  password_reset: '找回密码',
 }
 
 // ===== 自动保存监听：值没变（加载/回读）不触发；真实修改停手 800ms 后提交 =====
@@ -1544,10 +1406,15 @@ watch(schedule, () => {
   scheduleTimer = setTimeout(saveScheduleCfg, 800)
 }, { deep: true })
 
-onMounted(() => { load(); loadNotify(); loadSchedule(); loadPlans(); loadLogs(); loadPool() })
-// 真正销毁时停表：定时器留着会继续打接口，
-// 在飞的响应还会回写一个用户已经看不到的页面状态。
-onUnmounted(() => stopBatchPolling())
+onMounted(() => {
+  load(); loadNotify(); loadSchedule(); loadPool()
+  if (tab.value === 'scheduled') loadPlans()
+  if (tab.value === 'logs') {
+    loadLogs()
+    loadTasks()
+  }
+})
+onUnmounted(() => stopTaskPoll())
 </script>
 
 <style scoped src="@/assets/styles/pages/admin/Email.css"></style>
