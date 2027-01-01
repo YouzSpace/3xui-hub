@@ -136,18 +136,30 @@ const selectedPlan = computed(() => plans.value.find(p => p.id === form.value.pl
 /**
  * @returns {{ label: string, value: number } | null}
  */
+const plansLoaded = ref(false)
+const plansLoadError = ref('')
+
 const deletedPlanOption = computed(() => {
   const u = editing.value
-  if (!u || !u.plan_id || form.value.plan_id !== u.plan_id) return null
+  if (!plansLoaded.value || !u || !u.plan_id || form.value.plan_id !== u.plan_id) return null
   if (plans.value.some((p) => p.id === u.plan_id)) return null
   return {
     label: `${u.plan_name || `套餐 #${u.plan_id}`}（已删除，现有用户可继续使用）`,
     value: u.plan_id,
   }
 })
+const fallbackCurrentPlanOption = computed(() => {
+  const u = editing.value
+  if (plansLoaded.value || !u || !u.plan_id || form.value.plan_id !== u.plan_id) return null
+  return {
+    label: u.plan_name || `套餐 #${u.plan_id}`,
+    value: u.plan_id,
+  }
+})
 const planOptions = computed(() => [
   { label: '不绑定套餐（无流量）', value: null },
   ...(deletedPlanOption.value ? [deletedPlanOption.value] : []),
+  ...(fallbackCurrentPlanOption.value ? [fallbackCurrentPlanOption.value] : []),
   ...plans.value.map((p) => ({
     label: `${p.name}（${p.type === 'period' ? `周期${p.months}个月` : '总量'}）`,
     value: p.id,
@@ -156,10 +168,14 @@ const planOptions = computed(() => [
 
 // 套餐选择器要一次看到全部套餐（分页会漏掉后面的选项），显式 all=1；不参与翻页取消
 const loadPlans = async () => {
+  plansLoadError.value = ''
   try {
     plans.value = await adminApi.listPlans({ all: 1 })
+    plansLoaded.value = true
   } catch (e) {
-    toast.error('套餐选择器加载失败：' + (e.message || '未知错误'))
+    plansLoaded.value = false
+    plansLoadError.value = e.message || '未知错误'
+    toast.error('套餐选择器加载失败：' + plansLoadError.value)
   }
 }
 
@@ -322,6 +338,10 @@ const openEdit = async (u) => {
 
 const save = async () => {
   if (saving.value || saved.value) return
+  if (plansLoadError.value) {
+    toast.error('套餐列表加载失败，请先重试加载套餐后再保存')
+    return
+  }
   saving.value = true
   try {
     // 用户协议已不再是可选项：后端渲染/订阅不再按 users.protocol 过滤，所有用户都拿到
@@ -668,7 +688,11 @@ onUnmounted(() => { stopSyncWatch(); stopSilentPoll(); document.removeEventListe
         </label>
         <label class="ch-field">
           <span>套餐模板</span>
-          <Select v-model="form.plan_id" :options="planOptions" />
+          <Select v-model="form.plan_id" :options="planOptions" :disabled="!!plansLoadError" />
+          <div v-if="plansLoadError" class="au-muted">
+            套餐列表加载失败：{{ plansLoadError }}
+            <Button variant="secondary" size="sm" @click="loadPlans">重试</Button>
+          </div>
         </label>
         <!-- 套餐预览 -->
         <div v-if="selectedPlan" class="au-plan-preview">
@@ -694,7 +718,7 @@ onUnmounted(() => { stopSyncWatch(); stopSilentPoll(); document.removeEventListe
       </div>
       <template #footer>
         <Button variant="secondary" size="sm" :disabled="saving" @click="modalOpen = false">取消</Button>
-        <Button variant="primary" size="sm" :loading="saving" :success="saved" @click="save">保存</Button>
+        <Button variant="primary" size="sm" :loading="saving" :success="saved" :disabled="!!plansLoadError" @click="save">保存</Button>
       </template>
     </Modal>
 

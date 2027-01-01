@@ -324,7 +324,7 @@ func (s *Service) activatePlan(ctx context.Context, userID uint64, planID int64)
 	)
 	err := s.db.QueryRowContext(ctx,
 		"SELECT id, name, type, is_active, months, monthly_traffic, period_traffic, total_traffic, "+
-			"price, COALESCE(reset_price,'0'), COALESCE(include_local,1) FROM plans WHERE id = ?",
+			"price, COALESCE(reset_price,'0'), COALESCE(include_local,1) FROM plans WHERE id = ? AND deleted_at IS NULL",
 		planID).Scan(&p.ID, &p.Name, &p.Type, &isActive, &months, &monthly, &period,
 		&total, &price, &resetPrice, &includeLocal)
 	if err != nil {
