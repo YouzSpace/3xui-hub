@@ -159,6 +159,30 @@ type MailBatchProgress struct {
 	QueueFailed int64
 }
 
+// MailBatch 是 mail_batches 一行（一条手动发信任务）。
+//
+// 排队中的封数只活在进程内存里，刷新页面 / 重启进程就没了；
+// 任务的总量、收件方式、标题落这张表，进度再由 mail_logs 的 sent/failed 现算，
+// 这样「刷新后还能看到发到哪了」不依赖浏览器里的 batchResult。
+type MailBatch struct {
+	BatchID   int64
+	Kind      string // manual
+	Mode      string // single / filter / all
+	Subject   string
+	Total     int64
+	CreatedAt *time.Time
+}
+
+// mailBatchStore 是「发信任务持久化」的可选能力。
+//
+// 不并进 MailStore：测试里的窄 fake 按需实现，不实现就退回到老的内存进度的行为，
+// 不会因为新增方法而让一堆现有 fake 编译不过。
+type mailBatchStore interface {
+	CreateMailBatch(ctx context.Context, b MailBatch) error
+	MailBatchList(ctx context.Context, limit int64) ([]MailBatch, error)
+	MailBatchByID(ctx context.Context, batchID int64) (*MailBatch, error)
+}
+
 // MailStore 是邮件域对数据库的全部依赖。
 type MailStore interface {
 	// SiteConfig 读写（键值表；缺失键读出空串，与 SiteConfig::getMany 一致）

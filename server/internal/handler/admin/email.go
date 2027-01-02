@@ -41,6 +41,8 @@ func (d *MailDomain) Register(r gin.IRouter) {
 	r.GET("/email/notify", d.mailNotifyConfig)
 	r.PUT("/email/notify", d.mailSaveNotifyConfig)
 	r.POST("/email/batch-send", d.mailBatchSend)
+	// 最近的发信任务（持久化进度，刷新 / 重启后仍然看得到）
+	r.GET("/email/batches", d.mailBatchList)
 	r.GET("/email/schedule-mail", d.mailScheduleConfig)
 	r.PUT("/email/schedule-mail", d.mailSaveScheduleConfig)
 	r.GET("/email/logs", d.mailLogs)
@@ -518,7 +520,8 @@ func (d *MailDomain) mailBatchSend(c *gin.Context) {
 	v.field("plan_ids.*", "nullable", "integer")
 	v.field("include_no_plan", "nullable", "boolean")
 	v.field("user_status", "nullable", "in:all,normal,depleted")
-	v.field("single_query", "nullable", "string", "max:255")
+	// 手动发信可一次填多个收件人（换行/逗号分隔，支持未注册邮箱）→ 别再用 255 卡长度
+	v.field("single_query", "nullable", "string", "max:8000")
 	if !v.passes() {
 		if err := v.storeFailure(); err != nil {
 			d.failServer(c, "校验批量发信", err)
@@ -552,7 +555,7 @@ func (d *MailDomain) mailBatchSend(c *gin.Context) {
 			if q == "" {
 				d.fail(c, "请填写要发给谁（邮箱或用户 ID）", 400)
 			} else {
-				d.fail(c, "没找到该用户", 404)
+				d.fail(c, resolveErr.Error(), 400)
 			}
 			return
 		}
@@ -561,9 +564,28 @@ func (d *MailDomain) mailBatchSend(c *gin.Context) {
 	}
 
 	now := d.now().UTC()
-	batchID := now.Year()*10000000000 + int(now.Month())*100000000 + now.Day()*1000000 +
-		now.Hour()*10000 + now.Minute()*100 + now.Second()
-	batchIDInt := int64(batchID)
+	// 批次号用微秒时间戳：旧版「YYYYMMDDHHmmss」同一秒连发会撞号；mail_batches
+	// 的 batch_id 有唯一约束，微秒值也仍在 JS 安全整数范围内（< 2^53）。
+	batchID := now.UnixMicro()
+	if batchID <= 0 {
+		batchID = time.Now().UTC().UnixMicro()
+	}
+	batchIDInt := batchID
+
+	// 任务先落库（总量/标题/方式），刷新或重启后进度还能画出来。
+	if bs, ok := d.store.(mailBatchStore); ok {
+		if err := bs.CreateMailBatch(ctxOf(c), MailBatch{
+			BatchID:   batchIDInt,
+			Kind:      "manual",
+			Mode:      mode,
+			Subject:   subject,
+			Total:     int64(len(recipients)),
+			CreatedAt: &now,
+		}); err != nil {
+			d.failServer(c, "创建发信任务", err)
+			return
+		}
+	}
 
 	rateEnabled, ratePerMinute := d.rateLimitConfig(ctxOf(c))
 	total := 0
@@ -572,13 +594,18 @@ func (d *MailDomain) mailBatchSend(c *gin.Context) {
 		if rateEnabled {
 			delay = (i / ratePerMinute) * 60
 		}
-		uid := user.ID
+		// 未注册邮箱（手动发信）没有 user_id：留 NULL，别记成 0 这条不存在的用户
+		var uidPtr *uint64
+		if user.ID != 0 {
+			uid := user.ID
+			uidPtr = &uid
+		}
 		job := MailJob{
 			ToEmail:      user.Email,
 			Subject:      subject,
 			HTMLBody:     d.renderForUser(ctxOf(c), bodyText, user, now),
 			Type:         mailLogTypeBatch,
-			UserID:       &uid,
+			UserID:       uidPtr,
 			BatchID:      &batchIDInt,
 			DelaySeconds: delay,
 		}
@@ -617,8 +644,9 @@ func (d *MailDomain) mailBatchSend(c *gin.Context) {
 
 // mailBatchProgress 对齐 GET /admin-api/email/batch-progress?batch_id=xxx。
 //
-// goroutine 队列不落库，所以「还剩几封」只能由队列内存水位 + 库里的既成事实拼出来：
-// sent/failed 数库，queued/sending 读队列。重启进程后 queued 归零、sent/failed 保留。
+// 队列是内存 goroutine：queued/sending 只能读内存水位。总量优先读 mail_batches
+// （持久化的任务总量），已发/失败按 mail_logs 聚合 —— 所以刷新页面、重启服务后
+// 「已发 / 总数」仍然在。老批次没有任务行时退回原来「水位当分母」的口径。
 func (d *MailDomain) mailBatchProgress(c *gin.Context) {
 	raw := ""
 	if s := queryString(c, "batch_id"); s != nil {
@@ -628,6 +656,16 @@ func (d *MailDomain) mailBatchProgress(c *gin.Context) {
 	if err != nil || batchID <= 0 {
 		d.failValidation(c, "batch_id 无效")
 		return
+	}
+
+	var task *MailBatch
+	if bs, ok := d.store.(mailBatchStore); ok {
+		b, berr := bs.MailBatchByID(ctxOf(c), batchID)
+		if berr != nil {
+			d.failServer(c, "查询发信任务", berr)
+			return
+		}
+		task = b
 	}
 
 	p, err := d.store.MailBatchProgress(ctxOf(c), batchID)
@@ -648,22 +686,116 @@ func (d *MailDomain) mailBatchProgress(c *gin.Context) {
 		}
 	}
 
-	// total 取「库里已发 + 本批队列里还排着的」：两者相加就是本批的总量，
-	// 比复算用户表更贴近实际（用户状态会变）。done 到位时 total == sent+failed。
 	total := p.Sent + p.Failed + queued + sending
+	remaining := queued + sending
+	done := queued == 0 && sending == 0
+	status := "done"
+	if !done {
+		status = "running"
+	}
+	if task != nil && task.Total > 0 {
+		total = task.Total
+		remaining = total - p.Sent - p.Failed
+		if remaining < 0 {
+			remaining = 0
+		}
+		done = remaining == 0
+		switch {
+		case done:
+			status = "done"
+		case queued+sending > 0:
+			status = "running"
+		default:
+			// 任务还没发完但队列已经空了（例如中途重启进程，内存队列丢失）。
+			status = "interrupted"
+		}
+	}
 	d.success(c, jo(
 		"batch_id", p.BatchID,
 		"total", total,
 		"sent", p.Sent,
 		"failed", p.Failed,
-		"remaining", queued+sending,
+		"remaining", remaining,
 		"queued", queued,
 		"sending", sending,
 		"queue_failed", qfailed,
-		"done", queued == 0 && sending == 0,
+		"done", done,
+		"status", status,
 		"first_at", nullableEloq(p.FirstAt),
 		"last_at", nullableEloq(p.LastAt),
 	))
+}
+
+// mailBatchList 返回最近的发信任务（GET /admin-api/email/batches?limit=20）。
+//
+// 每条任务：总量（mail_batches.total）+ 已发/失败（mail_logs 聚合）+ 队列实时水位。
+// 「刷新后还能看到进度」靠这张表；没有任务行的老批次不会出现在列表里。
+func (d *MailDomain) mailBatchList(c *gin.Context) {
+	limit := int64(20)
+	if s := queryString(c, "limit"); s != nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(*s)); err == nil && n > 0 {
+			limit = int64(n)
+		}
+	}
+	if limit > 50 {
+		limit = 50
+	}
+
+	bs, ok := d.store.(mailBatchStore)
+	if !ok {
+		d.success(c, jo("items", jsArr{}))
+		return
+	}
+	rows, err := bs.MailBatchList(ctxOf(c), limit)
+	if err != nil {
+		d.failServer(c, "查询发信任务", err)
+		return
+	}
+	items := make(jsArr, 0, len(rows))
+	for i := range rows {
+		b := rows[i]
+		p, perr := d.store.MailBatchProgress(ctxOf(c), b.BatchID)
+		if perr != nil {
+			d.failServer(c, "查询发信任务进度", perr)
+			return
+		}
+		var queued, sending int64
+		if stater, ok := d.queue.(MailQueueBatchStater); ok {
+			st := stater.BatchState(b.BatchID)
+			queued, sending = st.Queued, st.Sending
+		}
+		remaining := b.Total - p.Sent - p.Failed
+		if remaining < 0 {
+			remaining = 0
+		}
+		done := remaining == 0
+		status := "done"
+		if !done {
+			if queued+sending > 0 {
+				status = "running"
+			} else {
+				status = "interrupted"
+			}
+		}
+		items = append(items, jo(
+			"batch_id", b.BatchID,
+			"kind", b.Kind,
+			"mode", b.Mode,
+			"subject", b.Subject,
+			"total", b.Total,
+			"sent", p.Sent,
+			"failed", p.Failed,
+			"remaining", remaining,
+			"queued", queued,
+			"sending", sending,
+			"done", done,
+			"status", status,
+			"created_at", nullableISO(b.CreatedAt),
+			"first_at", nullableEloq(p.FirstAt),
+			"last_at", nullableEloq(p.LastAt),
+		))
+	}
+	d.success(c, jo("items", items))
 }
 
 // resolveRecipients 对齐 MailBatchService::resolveRecipients（找不到人返回 error）。
@@ -676,11 +808,7 @@ func (d *MailDomain) resolveRecipients(ctx context.Context, data map[string]any,
 		if q == "" {
 			return nil, errNoMailRecipient
 		}
-		user, err := d.store.MailUserByLogin(ctx, q)
-		if err != nil || user == nil {
-			return nil, errNoMailRecipient
-		}
-		return []MailUser{*user}, nil
+		return d.resolveManualRecipients(ctx, q)
 	}
 
 	filter := MailRecipientFilter{UserStatus: "normal"}
@@ -1218,11 +1346,11 @@ func (d *MailDomain) mailLogs(c *gin.Context) {
 	}
 
 	// 校验（对齐 $request->validate 的 query 规则）
-	if typ != "" && !containsString([]string{"notify", "batch", "test", "schedule"}, typ) {
+	if typ != "" && !containsString([]string{"notify", "batch", "test", "schedule", "code"}, typ) {
 		d.failValidation(c, "The selected type is invalid.")
 		return
 	}
-	if status != "" && !containsString([]string{"sent", "failed"}, status) {
+	if status != "" && !containsString([]string{"sent", "failed", "skipped"}, status) {
 		d.failValidation(c, "The selected status is invalid.")
 		return
 	}

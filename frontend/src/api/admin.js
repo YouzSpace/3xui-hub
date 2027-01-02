@@ -222,6 +222,11 @@ export const adminApi = {
   // data = { items:[{ id, user_id, user_name, node_id, node_name, date, up_delta, down_delta,
   //                   weighted_delta, archived_at }], total, page, per_page }（字节为原始字节数）
   trafficArchive: (params, config) => client.get('/admin-api/traffic-archive', { params, ...config }),
+  // 30 天流量记录（只读）：user_traffic_daily_history 里最近 30 个北京时间自然日的用户/节点日流量。
+  // params { user_id?, node_id?, date_from?, date_to?, page?, per_page? }（默认 1/50，上限 200）
+  // data = { items:[{ id, user_id, user_name, node_id, node_name, date, up_delta, down_delta,
+  //                   weighted_delta, updated_at }], total, page, per_page }（字节为原始字节数）
+  trafficHistory: (params, config) => client.get('/admin-api/traffic-history', { params, ...config }),
 
   // 余额兑换码（余额域，金额一律「分」）
   // 列表：params { status?, folder?, value_order?, page?, per_page? }
@@ -325,6 +330,8 @@ export const adminApi = {
   // 批次进度（前端每 5 秒轮询一次；queued/sending 只统计本批，不含别的批次和定时通知邮件）
   mailBatchProgress: (batchId) =>
     client.get('/admin-api/email/batch-progress', { params: { batch_id: batchId } }),
+  // 最近的发信任务（持久化进度，刷新后仍然能看）
+  mailBatchList: (limit) => client.get('/admin-api/email/batches', { params: { limit } }),
   getEmailSchedule: () => client.get('/admin-api/email/schedule-mail'),
   saveEmailSchedule: (data) => client.put('/admin-api/email/schedule-mail', data),
   // 发信日志

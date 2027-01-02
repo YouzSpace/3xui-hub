@@ -26,6 +26,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"controlhub-server/internal/trafficday"
 )
 
 // 保留期默认值。任一阈值配成 0 或负数 = 关闭该项清理。
@@ -47,6 +49,9 @@ const (
 	// 这类回执单条可达 40 KB（nodeapi.outputLimitClientList），历史全量没有读取价值 ——
 	// 对账只关心最新一份。
 	defaultClientListKeepPerNode = 50
+	// defaultTrafficHistoryRetainDays 用户端流量历史的滚动保留天数。
+	// 与展示窗口同为 30 个业务自然日（含今天），严格早于窗口首日的日期才清理。
+	defaultTrafficHistoryRetainDays = 30
 	// purgeBatchSize 单条 DELETE 的行数上限，避免长事务锁表。
 	purgeBatchSize = 2000
 )
@@ -126,6 +131,14 @@ func (r *commandRunner) runRetentionPurge(ctx context.Context, args map[string]s
 		note("node_api_commands(client_list)", n, err)
 	}
 
+	// 5) 用户端流量详情历史：按业务自然日保留最近 N 天（默认 30 天）。
+	// 只清产品历史表；旧审计归档 user_traffic_daily_archive 的职责不变。
+	if days := r.retainInt(ctx, "traffic_history.retain_days", "TRAFFIC_HISTORY_RETAIN_DAYS", defaultTrafficHistoryRetainDays); days > 0 {
+		cutoff := trafficday.RetentionCutoff(r.now(), trafficday.Location(), days)
+		n, err := r.purgeByDate(ctx, "user_traffic_daily_history", "date", cutoff, dryRun)
+		note("user_traffic_daily_history", n, err)
+	}
+
 	return firstErr
 }
 
@@ -172,6 +185,34 @@ func (r *commandRunner) purgeByTime(ctx context.Context, table, column, extra st
 	for {
 		res, err := r.deps.DB.ExecContext(ctx,
 			fmt.Sprintf("DELETE FROM %s WHERE %s LIMIT %d", table, where, purgeBatchSize), arg)
+		if err != nil {
+			return total, err
+		}
+		n, _ := res.RowsAffected()
+		total += n
+		if n < purgeBatchSize {
+			return total, nil
+		}
+	}
+}
+
+// purgeByDate 按 DATE 列分批删到 cutoff 之前（严格小于），返回删掉（或 dry-run 下将删）的行数。
+// table / column 只允许调用处传入本文件内的常量，不接受外部输入。
+func (r *commandRunner) purgeByDate(ctx context.Context, table, column, cutoff string, dryRun bool) (int64, error) {
+	where := column + " < ?"
+	if dryRun {
+		var n int64
+		if err := r.deps.DB.QueryRowContext(ctx,
+			fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE %s", table, where), cutoff).Scan(&n); err != nil {
+			return 0, err
+		}
+		return n, nil
+	}
+
+	var total int64
+	for {
+		res, err := r.deps.DB.ExecContext(ctx,
+			fmt.Sprintf("DELETE FROM %s WHERE %s LIMIT %d", table, where, purgeBatchSize), cutoff)
 		if err != nil {
 			return total, err
 		}

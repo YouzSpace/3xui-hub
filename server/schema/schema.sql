@@ -207,6 +207,21 @@ CREATE TABLE `mail_logs` (
   KEY `mail_logs_created_at_index` (`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Table: mail_batches（手动发信任务，进度持久化）
+CREATE TABLE `mail_batches` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `batch_id` bigint unsigned NOT NULL,
+  `kind` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'manual',
+  `mode` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  `subject` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `total` int NOT NULL DEFAULT 0,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `mail_batches_batch_id_unique` (`batch_id`),
+  KEY `mail_batches_created_at_index` (`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- Table: migrations
 CREATE TABLE `migrations` (
   `id` int unsigned NOT NULL AUTO_INCREMENT,
@@ -609,6 +624,28 @@ CREATE TABLE `user_traffic_daily_archive` (
   `archived_at` timestamp NULL DEFAULT NULL COMMENT '归档时间',
   PRIMARY KEY (`id`),
   KEY `user_traffic_daily_archive_user_id_date_index` (`user_id`,`date`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Table: user_traffic_daily_history
+-- 用户端流量详情的滚动历史（最近 30 个北京时间自然日）。
+-- 刻意不带外键：节点或用户删除后，展示记录仍保留到滚动窗口结束。
+-- 旧审计归档 user_traffic_daily_archive 保持原职责，不参与 30 天清理。
+CREATE TABLE `user_traffic_daily_history` (
+    `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+    `user_id` bigint unsigned NOT NULL,
+    `node_id` bigint unsigned NOT NULL,
+    `user_name` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+    `node_name` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+    `date` date NOT NULL COMMENT 'Asia/Shanghai 自然日',
+    `up_delta` bigint unsigned NOT NULL DEFAULT '0',
+    `down_delta` bigint unsigned NOT NULL DEFAULT '0',
+    `weighted_delta` bigint unsigned NOT NULL DEFAULT '0',
+    `created_at` timestamp NOT NULL,
+    `updated_at` timestamp NOT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_traffic_history_user_node_date` (`user_id`,`node_id`,`date`),
+    KEY `idx_traffic_history_user_date` (`user_id`,`date`),
+    KEY `idx_traffic_history_date` (`date`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Table: sub_relays

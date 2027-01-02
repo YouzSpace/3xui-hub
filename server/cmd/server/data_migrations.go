@@ -3,6 +3,9 @@ package main
 import (
 	"database/sql"
 	"fmt"
+	"time"
+
+	"controlhub-server/internal/trafficday"
 )
 
 // dataMigration 描述一次「升级启动时自动执行」的数据迁移。
@@ -31,6 +34,12 @@ func builtinDataMigrations() []dataMigration {
 			name:                   "20261213_cleanup_node_group_legacy",
 			appliedIfSchemaVersion: "20261213",
 			run:                    cleanupNodeGroupLegacy,
+		},
+		{
+			name: "20261230_backfill_user_traffic_daily_history",
+			run: func(db *sql.DB) error {
+				return backfillTrafficHistory(db, time.Now(), trafficday.Location(), trafficday.WindowDays)
+			},
 		},
 	}
 }

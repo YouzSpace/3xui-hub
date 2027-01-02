@@ -2,7 +2,7 @@
 /**
  * UserIcon — 用户端新 UI 图标（SVG 移植自设计稿 ui/new/src/App.tsx）。
  * name: home|cart|person|shield|copy|check|checkCircle|chevronLeft|chevronRight|chevronDown|
- *       bell|qr|refresh|sun|moon|logout|wifi|doc|globe|clock|clash|singbox|mail
+ *       bell|qr|refresh|sun|moon|logout|wifi|doc|globe|clock|clash|singbox|mail|traffic
  * filled: home/cart/person 实心态；dot: bell 红点；spin: refresh 旋转
  * size 覆盖默认尺寸（不传则用稿中原始尺寸）。
  */
@@ -134,6 +134,12 @@ const vb = computed(() => NATURAL[props.name] || 20)
       <rect x="12" y="3" width="2" height="2" fill="currentColor" />
       <rect x="3" y="12" width="2" height="2" fill="currentColor" />
       <path d="M10.5 10.5h2M14.5 10.5v2M10.5 14.5h4v-2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+    </g>
+
+    <!-- traffic（流量详情） -->
+    <g v-else-if="name === 'traffic'">
+      <path d="M3 17h14" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+      <path d="M6 17v-6M10 17V4.5M14 17V8.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
     </g>
 
     <!-- refresh -->

@@ -55,6 +55,26 @@
   white-space: nowrap;
   flex-shrink: 0;
 }
+
+/* 流量详情入口右侧：30 天标签 + 箭头（插槽内自带箭头，避免替换掉 ListRow 默认箭头） */
+.mp-traffic-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--lbl4);
+}
+.mp-traffic-tag {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--blue-t);
+  color: var(--blue);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
 /* 重置订阅入口：占整行、弱化样式（低频且危险的操作，不做成主按钮） */
 .mp-reset-row {
   border-top: 1px solid var(--sep);

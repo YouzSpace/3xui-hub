@@ -1,17 +1,18 @@
 <script setup>
 /**
- * Admin · 流量归档（只读取证）。
+ * Admin · 流量记录（最近 30 天滚动历史，只读）。
  *
- * 后端：internal/handler/admin/traffic_archive.go（GET /admin-api/traffic-archive）
- *  - 数据是删节点前搬进归档表的按天/按小时流量流水，节点删掉后仍保留；
+ * 后端：internal/handler/admin/traffic_history.go（GET /admin-api/traffic-history）
+ *  - 数据来自 user_traffic_daily_history：最近 30 个北京时间自然日、各用户/节点的每日流量，
+ *    随节点流量同步实时累加，保留任务自动滚动清理；
  *  - 三个筛选（用户 ID / 节点 ID / 日期范围）都可省略，日期是闭区间；
  *  - 每页默认 50 条、上限 200（后端口径）。
  *
- * 用途是「已用流量对不上」时对账，所以表格只呈现事实：流量三列按字节换算成可读单位，
- * 归档时没读到用户名/节点名的行显示「—」，不猜测补全。
+ * 用于后台对账，所以表格只呈现事实：流量三列按字节换算成可读单位，
+ * 记录时没读到用户名/节点名的行显示「—」，不猜测补全。
  *
  * 分页没用 usePagedList：那套约定是「data 是数组、分页信息挂在数组的 .pagination」，
- * 归档接口回的是 { items, total, page, per_page }，所以这里自管 page / total，
+ * 记录接口回的是 { items, total, page, per_page }，所以这里自管 page / total，
  * 翻页控件仍复用 Pagination 组件。
  */
 import { ref, computed, onMounted } from 'vue'
@@ -57,7 +58,7 @@ const load = async () => {
     for (const [k, v] of Object.entries(applied.value)) {
       if (v !== '') params[k] = v
     }
-    const res = await adminApi.trafficArchive(params)
+    const res = await adminApi.trafficHistory(params)
     if (seq !== loadSeq) return
     list.value = Array.isArray(res?.items) ? res.items : []
     total.value = Number(res?.total || 0)
@@ -104,9 +105,9 @@ onMounted(load)
   <div class="tarc">
     <div class="tarc-head">
       <div>
-        <h1 class="tarc-title">流量归档</h1>
+        <h1 class="tarc-title">流量记录</h1>
         <p class="tarc-sub">
-          删除节点时保存的流量记录。用户反馈「已用流量对不上」时，可在这里按用户、节点或日期查当时的记录。
+          最近 30 天各用户、各节点的每日流量记录（北京时间自然日，自动滚动保留）。可按用户、节点或日期筛选对账。
         </p>
       </div>
       <Button variant="secondary" size="sm" :loading="loading" @click="load">
@@ -152,7 +153,7 @@ onMounted(load)
               <th class="tarc-num">上行</th>
               <th class="tarc-num">下行</th>
               <th class="tarc-num">计费流量</th>
-              <th>归档时间</th>
+              <th>更新时间</th>
             </tr>
           </thead>
           <tbody>
@@ -169,7 +170,7 @@ onMounted(load)
               <td class="tarc-num cell-nowrap">{{ bytes(r.up_delta) }}</td>
               <td class="tarc-num cell-nowrap">{{ bytes(r.down_delta) }}</td>
               <td class="tarc-num cell-nowrap tarc-weighted">{{ bytes(r.weighted_delta) }}</td>
-              <td class="cell-nowrap cell-muted">{{ r.archived_at || '—' }}</td>
+              <td class="cell-nowrap cell-muted">{{ r.updated_at || '—' }}</td>
             </tr>
             <tr v-if="loadError">
               <td colspan="7" class="ch-empty">
@@ -180,7 +181,7 @@ onMounted(load)
             <tr v-else-if="!list.length">
               <td colspan="7" class="ch-empty">
                 <Skeleton v-if="loading" :rows="5" height="32px" />
-                <template v-else>{{ hasFilter ? '没有符合条件的记录' : '暂无归档记录' }}</template>
+                <template v-else>{{ hasFilter ? '没有符合条件的记录' : '暂无流量记录' }}</template>
               </td>
             </tr>
           </tbody>

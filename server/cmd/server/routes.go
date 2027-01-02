@@ -315,6 +315,8 @@ func registerRoutes(r *gin.Engine, app *httpx.App, col *collector.Collector, tgS
 	admin.NewRateLimitDomain(admin.NewSQLStore(db)).Register(adminGroup)
 	// 已删除节点的流量归档查询（只读，取证用）
 	admin.NewTrafficArchiveDomain(admin.TrafficArchiveDeps{Store: admin.NewTrafficArchiveSQLStore(db)}).Register(adminGroup)
+	// 最近 30 天用户/节点流量记录查询（只读，源 user_traffic_daily_history）
+	admin.NewTrafficHistoryDomain(admin.TrafficHistoryDeps{Store: admin.NewTrafficHistorySQLStore(db)}).Register(adminGroup)
 
 	// 教程 / 优惠码 / 站点配置（代理商城相关接口已下线，不再挂载）。
 	adminHandler.Register(adminGroup)

@@ -30,6 +30,7 @@ import (
 	"controlhub-server/internal/subscription"
 	"controlhub-server/internal/task"
 	"controlhub-server/internal/tgbot"
+	"controlhub-server/internal/userinspect"
 	"controlhub-server/internal/ws"
 
 	"github.com/gin-gonic/gin"
@@ -45,6 +46,29 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--version" {
 		fmt.Println(Version)
 		os.Exit(0)
+	}
+
+	// 本地 AI 只读巡查入口：--inspect-users / --inspect-user / --inspect-audit / --inspect-mcp。
+	// 必须在 bootstrap 之前拦截：只加载配置并打开数据库，不跑迁移，也不启动 collector、
+	// 调度器、HTTP 等任何后台服务；参数非法（含未知参数）的巡查调用也在这里报错退出。
+	if userinspect.IsInspectArgs(os.Args[1:]) {
+		cfg, err := config.Load(envOr("CONFIG_ENV", config.DefaultEnvPath))
+		if err != nil {
+			log.Fatalf("启动失败: %v", err)
+		}
+		db, err := store.Open(cfg.DB)
+		if err != nil {
+			log.Fatalf("启动失败: %v", err)
+		}
+		handled, code := userinspect.RunCLI(
+			context.Background(), userinspect.NewService(db), os.Args[1:], os.Stdin, os.Stdout, os.Stderr,
+		)
+		if db != nil {
+			_ = db.Close()
+		}
+		if handled {
+			os.Exit(code)
+		}
 	}
 
 	app, db, err := bootstrap()

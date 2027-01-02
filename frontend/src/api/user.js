@@ -23,6 +23,8 @@ export const userApi = {
   },
   captchaUrl: () => `/api/captcha?t=${Date.now()}`,
   me: () => client.get('/api/me'),
+  // 流量详情（懒加载二级页专用）：进入页面后才请求，最近 30 个北京时间自然日
+  trafficHistory: () => client.get('/api/me/traffic-history'),
   nodes: () => client.get('/api/nodes'),
   tutorials: () => client.get('/api/tutorials'),
   tutorial: (id) => client.get(`/api/tutorials/${id}`),
