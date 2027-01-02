@@ -6,8 +6,9 @@ package subscription
 // 不需要自己在链接后面加 ?clash / ?singbox。显式参数仍然优先（键存在即生效），
 // 所以老链接、第三方脚本的行为完全不变。
 //
-// 只做格式选择，不涉及节点内容；认不出的 UA（浏览器、v2rayN、Shadowrocket 等）
-// 一律返回 false，走原来的 base64 默认。
+// 只做格式选择，不涉及节点内容；认不出的 UA（浏览器、v2rayN 等）一律返回 false，
+// 走原来的 base64 默认。Shadowrocket 单独识别为内部 base64 变体 FormatShadowrocket
+// （仅 SS-2022 userinfo 编码不同，见 types.go 与 ss2022.UserInfoForShadowrocket）。
 
 import "strings"
 
@@ -29,6 +30,12 @@ var surgeUAHints = []string{
 	"surge", "surge-cli",
 }
 
+// shadowrocketUAHints 是 Shadowrocket 的 UA 特征串（小写包含匹配）。
+// 官方 UA 形如 "Shadowrocket/2.2.58 (iPhone; iOS 17.5; Scale/3.00)"。
+var shadowrocketUAHints = []string{
+	"shadowrocket",
+}
+
 // formatFromUA 按 User-Agent 推断订阅格式；认不出返回 ("", false)。
 func formatFromUA(ua string) (Format, bool) {
 	s := strings.ToLower(strings.TrimSpace(ua))
@@ -48,6 +55,11 @@ func formatFromUA(ua string) (Format, bool) {
 	for _, hint := range surgeUAHints {
 		if strings.Contains(s, hint) {
 			return FormatSurge, true
+		}
+	}
+	for _, hint := range shadowrocketUAHints {
+		if strings.Contains(s, hint) {
+			return FormatShadowrocket, true
 		}
 	}
 	return "", false

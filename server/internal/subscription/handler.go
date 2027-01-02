@@ -257,7 +257,8 @@ func (h *Handler) textStatus(c *gin.Context, status int, body string, code int, 
 // resolveFormat 决定用哪种订阅格式，优先级：
 //
 //  1. `?clash` / `?singbox` 显式参数（键存在即生效，`?clash=` 空值也算）
-//  2. User-Agent 自动识别（Clash 系 → clash，sing-box 系 → singbox）
+//  2. User-Agent 自动识别（Clash 系 → clash，sing-box 系 → singbox，Surge → surge，
+//     Shadowrocket → 内部 base64 变体 FormatShadowrocket）
 //  3. 默认 base64
 //
 // 显式参数保持原有语义，用户/脚本的旧链接行为完全不变。
@@ -283,7 +284,7 @@ func resolveFormat(query url.Values, ua string, enabled func(Format) bool) Forma
 	return FormatBase64
 }
 
-// isFormatEnabled 对应 isFormatEnabled()：base64 始终启用。
+// isFormatEnabled 对应 isFormatEnabled()：base64（含 Shadowrocket 变体）始终启用。
 func isFormatEnabled(format Format, cfg *siteConfigReader) bool {
 	switch format {
 	case FormatClash:

@@ -21,8 +21,10 @@ func TestFormatFromUA(t *testing.T) {
 		{"SFM/1.10.0 (macOS 15)", FormatSingbox, true},
 		{"Surge Mac/3000", FormatSurge, true},
 		{"Surge iOS/3119", FormatSurge, true},
+		{"Shadowrocket/2.2.40", FormatShadowrocket, true},
+		{"Shadowrocket/2.2.58 (iPhone; iOS 17.5; Scale/3.00)", FormatShadowrocket, true},
+		{"shadowrocket/2.2", FormatShadowrocket, true},
 		{"v2rayNG/1.9.0", "", false},
-		{"Shadowrocket/2.2.40", "", false},
 		{"Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "", false},
 		{"", "", false},
 	}
@@ -54,6 +56,15 @@ func TestResolveFormat(t *testing.T) {
 	}
 	if got := resolveFormat(url.Values{}, "Surge Mac/3000", always); got != FormatSurge {
 		t.Errorf("Surge UA 应出 surge，got=%q", got)
+	}
+	if got := resolveFormat(url.Values{}, "Shadowrocket/2.2.58 (iPhone; iOS 17.5; Scale/3.00)", always); got != FormatShadowrocket {
+		t.Errorf("Shadowrocket UA 应出 Shadowrocket base64 变体，got=%q", got)
+	}
+	if got := resolveFormat(url.Values{"clash": {""}}, "Shadowrocket/2.2.58", always); got != FormatClash {
+		t.Errorf("?clash 应优先于 Shadowrocket UA，got=%q", got)
+	}
+	if got := resolveFormat(url.Values{}, "v2rayNG/1.9.0", always); got != FormatBase64 {
+		t.Errorf("v2rayNG 应保持默认 base64，got=%q", got)
 	}
 	if got := resolveFormat(url.Values{"surge": {"1"}}, "Clash-Verge-Rev/2.5.2", always); got != FormatSurge {
 		t.Errorf("?surge 应优先于 Clash UA，got=%q", got)

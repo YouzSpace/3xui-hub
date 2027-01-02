@@ -53,7 +53,7 @@ func urisFor(t *testing.T, inbounds ...XrayInbound) []string {
 	t.Helper()
 	repo := newInboundRepo(inbounds...)
 	uris, err := xraySubscriptionURIs(testNode(), clientTargetsUser(), nil, nil, nil,
-		context.Background(), repo, ClientForFormat(FormatBase64), newSkipStats())
+		context.Background(), repo, FormatBase64, newSkipStats())
 	if err != nil {
 		t.Fatalf("取链接失败: %v", err)
 	}
@@ -180,7 +180,7 @@ func TestClientPortAllFormats(t *testing.T) {
 	// 1) base64 订阅：链接端口就是 30001。
 	t.Run("base64", func(t *testing.T) {
 		uris, err := xraySubscriptionURIs(node, user, nil, nil, nil,
-			context.Background(), repo, ClientForFormat(FormatBase64), newSkipStats())
+			context.Background(), repo, FormatBase64, newSkipStats())
 		if err != nil {
 			t.Fatalf("取链接失败: %v", err)
 		}
@@ -195,7 +195,7 @@ func TestClientPortAllFormats(t *testing.T) {
 	// 2) Clash：port 字段必须是 30001。
 	t.Run("clash", func(t *testing.T) {
 		uris, err := xraySubscriptionURIs(node, user, nil, nil, nil,
-			context.Background(), repo, ClientForFormat(FormatClash), newSkipStats())
+			context.Background(), repo, FormatClash, newSkipStats())
 		if err != nil {
 			t.Fatalf("取链接失败: %v", err)
 		}
@@ -213,7 +213,7 @@ func TestClientPortAllFormats(t *testing.T) {
 	// 3) sing-box：server_port 必须是 30001。
 	t.Run("singbox", func(t *testing.T) {
 		uris, err := xraySubscriptionURIs(node, user, nil, nil, nil,
-			context.Background(), repo, ClientForFormat(FormatSingbox), newSkipStats())
+			context.Background(), repo, FormatSingbox, newSkipStats())
 		if err != nil {
 			t.Fatalf("取链接失败: %v", err)
 		}

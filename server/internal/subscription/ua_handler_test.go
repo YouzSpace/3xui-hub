@@ -55,6 +55,7 @@ func TestShowFormatFromUserAgent(t *testing.T) {
 		{"flclash-ua", "FlClash/0.8.85", "", FormatClash, "text/yaml; charset=UTF-8"},
 		{"singbox-ua", "SFA/1.10.1 (Linux; Android 14)", "", FormatSingbox, "application/json; charset=UTF-8"},
 		{"surge-ua", "Surge Mac/3000", "", FormatSurge, "text/plain; charset=UTF-8"},
+		{"shadowrocket-ua", "Shadowrocket/2.2.58 (iPhone; iOS 17.5; Scale/3.00)", "", FormatShadowrocket, "text/plain; charset=UTF-8"},
 		{"browser-ua", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "", FormatBase64, "text/plain; charset=UTF-8"},
 		{"explicit-clash-beats-singbox-ua", "SFA/1.10.1", "clash", FormatClash, "text/yaml; charset=UTF-8"},
 	}
@@ -95,6 +96,16 @@ func TestShowFormatUAFallbackWhenDisabled(t *testing.T) {
 	}
 	if seen != FormatBase64 {
 		t.Fatalf("应回落 base64，got=%q", seen)
+	}
+
+	// Shadowrocket 变体始终可用，不受 Clash/Surge/sing-box 开关影响。
+	seen = ""
+	w = serveShowUA(t, h, "tok", "", "Shadowrocket/2.2.58 (iPhone; iOS 17.5; Scale/3.00)")
+	if w.Code != http.StatusOK {
+		t.Fatalf("Shadowrocket UA 不应报错，HTTP %d body=%s", w.Code, w.Body.String())
+	}
+	if seen != FormatShadowrocket {
+		t.Fatalf("Shadowrocket UA 应走 FormatShadowrocket，got=%q", seen)
 	}
 
 	// 显式 ?clash 保持原语义：未启用 → 400。

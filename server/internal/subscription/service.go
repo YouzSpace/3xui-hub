@@ -254,6 +254,8 @@ func (s *Service) generate(ctx context.Context, user *User, format Format) (gene
 		s.logSkipped(format, skipped)
 		return generateOutcome{body: body, partial: partial, skipped: skipped}, nil
 	default:
+		// base64 与 Shadowrocket 变体：两者正文都是 base64 链接列表，
+		// SS-2022 userinfo 的编码差异已在 getLinks 生成链接时按 format 处理。
 		body := s.generateBase64(user, plan, links, cfg)
 		s.logSkipped(format, skipped)
 		return generateOutcome{body: body, partial: partial, skipped: skipped}, nil
@@ -326,7 +328,6 @@ func (s *Service) loadPlan(ctx context.Context, user *User) (*Plan, error) {
 func (s *Service) getLinks(ctx context.Context, user *User, plan *Plan, cfg *siteConfigReader, st *renderStats, format Format, skipped *skipStats) ([]string, error) {
 	var links []string
 	email := clientEmail(user.ID)
-	client := ClientForFormat(format)
 
 	// 本地节点：是否包含公共线路由 groupdispatch.Scope.IncludePublic 决定（节点级过滤）。
 	//
@@ -345,7 +346,7 @@ func (s *Service) getLinks(ctx context.Context, user *User, plan *Plan, cfg *sit
 		}
 
 		for _, node := range nodes {
-			nodeLinks, err := s.fetchNodeLinks(ctx, node, user, plan, grants, strictMap, email, cfg, client, skipped)
+			nodeLinks, err := s.fetchNodeLinks(ctx, node, user, plan, grants, strictMap, email, cfg, format, skipped)
 			if err != nil {
 				// 单节点取数失败只跳过该节点（日志已在 fetchNodeLinks 里记），
 				// 但本次渲染残缺 → 不能进缓存。
@@ -371,8 +372,8 @@ func (s *Service) getLinks(ctx context.Context, user *User, plan *Plan, cfg *sit
 //
 // 返回 error 表示该节点本次取数失败（含请求取消/超时）：链接不可信，调用方只丢该节点，
 // 并把本次渲染标记为残缺。日志在这里统一记（带节点 id/名称），调用方不必重复打。
-func (s *Service) fetchNodeLinks(ctx context.Context, node Node, user *User, plan *Plan, grants *groupdispatch.Scope, strictMap map[int64]bool, email string, cfg *siteConfigReader, client clientmatrix.Client, skipped *skipStats) ([]string, error) {
-	uris, err := xraySubscriptionURIs(node, user, plan, grants, strictMap, ctx, s.repo, client, skipped)
+func (s *Service) fetchNodeLinks(ctx context.Context, node Node, user *User, plan *Plan, grants *groupdispatch.Scope, strictMap map[int64]bool, email string, cfg *siteConfigReader, format Format, skipped *skipStats) ([]string, error) {
+	uris, err := xraySubscriptionURIs(node, user, plan, grants, strictMap, ctx, s.repo, format, skipped)
 	if err != nil {
 		// 取入站失败不是「该节点没有入站」：必须留痕，否则用户看到订阅少节点却无从追查。
 		s.logf("[sub] 节点 %d/%s 取入站失败%s: %v", node.ID, node.Name, contextErrHint(err), err)
@@ -390,9 +391,11 @@ func (s *Service) fetchNodeLinks(ctx context.Context, node Node, user *User, pla
 // 有效地区 = COALESCE(入站地区, 节点地区)，与 planregion.InboundNodeFilter 同一口径。
 // 节点没有任何命中入站 → 该节点一条链接都不产出（调用方已按 SQL 过滤掉整台，这里兜底）。
 //
-// client 非空时按入站的 client_targets 过滤（issue #152）：目标集合不含该客户端就跳过，
+// 按入站的 client_targets 过滤（issue #152）：目标集合不含该格式对应客户端就跳过，
 // 并计入 skipped。**空 client_targets = 公共组 = 三个客户端都发**，老数据不受影响。
-func xraySubscriptionURIs(node Node, user *User, plan *Plan, grants *groupdispatch.Scope, strictMap map[int64]bool, ctx context.Context, repo Repository, client clientmatrix.Client, skipped *skipStats) ([]string, error) {
+// format 同时决定 SS-2022 的 userinfo 编码：Shadowrocket 用 base64url 兼容变体，
+// 其余格式维持标准 SIP022 百分号编码。
+func xraySubscriptionURIs(node Node, user *User, plan *Plan, grants *groupdispatch.Scope, strictMap map[int64]bool, ctx context.Context, repo Repository, format Format, skipped *skipStats) ([]string, error) {
 	host := phpTrim(node.Host)
 	hostV6 := node.HostV6()
 	// issue #88：只配了 host_v6、没配 host 的节点仍然可以有 v6 入口的链接，
@@ -409,6 +412,8 @@ func xraySubscriptionURIs(node Node, user *User, plan *Plan, grants *groupdispat
 		return nil, err
 	}
 
+	client := ClientForFormat(format)
+	shadowrocket := format == FormatShadowrocket
 	uris := make([]string, 0, len(inbounds))
 	for _, inbound := range inbounds {
 		if !groupdispatch.InboundVisible(grants, node.RegionID, node.ID, inbound.RegionID, strictMap, inbound.ID, node.DispatchMode == "full", node.UserDefaultAccess) {
@@ -438,7 +443,7 @@ func xraySubscriptionURIs(node Node, user *User, plan *Plan, grants *groupdispat
 				continue
 			}
 		}
-		uris = append(uris, XrayInboundURI(node, inbound, user, inboundHost))
+		uris = append(uris, xrayInboundURI(node, inbound, user, inboundHost, shadowrocket))
 	}
 	// PHP 侧 XrayDriver::getClientLinks 返回后还要过一遍 sanitizeLinks（过滤空串、去重）。
 	return sanitizeLinks(uris), nil
@@ -454,9 +459,9 @@ func inboundSecurityIsReality(inbound XrayInbound) bool {
 
 // ClientForFormat 把订阅格式映射成客户端名（issue #152 的矩阵行）。
 //
-// 三种格式与三个客户端一一对应：base64 给 Xray 裸内核，clash 给 mihomo，singbox 给 sing-box。
-// 四种格式与四个客户端一一对应：surge 给 Surge 客户端。
-// 这个映射是全链路唯一的：入站 client_targets、订阅过滤、跳过统计都用它。
+// base64 / Shadowrocket 变体给 Xray 裸内核，clash 给 mihomo，singbox 给 sing-box，
+// surge 给 Surge 客户端。这个映射是全链路唯一的：入站 client_targets、订阅过滤、
+// 跳过统计都用它。
 func ClientForFormat(format Format) clientmatrix.Client {
 	switch format {
 	case FormatClash:
@@ -465,6 +470,9 @@ func ClientForFormat(format Format) clientmatrix.Client {
 		return clientmatrix.SingBox
 	case FormatSurge:
 		return clientmatrix.Surge
+	case FormatShadowrocket:
+		// Shadowrocket 的 base64 变体与 Xray 裸内核共用同一套 client_targets 口径。
+		return clientmatrix.Xray
 	default:
 		return clientmatrix.Xray
 	}
